@@ -47,6 +47,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # answer length.
     "model_thinking": False,
     "auto_context": True,
+    # Load the chat model when the app opens, so chat and conversation mode answer at once.
+    "engine_autostart": True,
     "memory_vault": "",
     "max_steps_per_turn": 16,
     # How many helper agents may think at the same time. 1 = take turns (best on one
@@ -167,12 +169,12 @@ def validate_settings(value: dict[str, Any]) -> dict[str, Any]:
         raise SettingsError("model_thinking must be true or false.")
     if not isinstance(result["auto_context"], bool):
         raise SettingsError("auto_context must be true or false.")
+    if not isinstance(result["engine_autostart"], bool):
+        raise SettingsError("engine_autostart must be true or false.")
     vault = str(result.get("memory_vault") or "").strip().strip('"')
     if len(vault) > 1024 or "\x00" in vault:
         raise SettingsError("memory_vault is not a valid path.")
     if vault:
-        from pathlib import Path
-
         folder = Path(vault).expanduser()
         if not folder.is_absolute() or not folder.is_dir():
             raise SettingsError("The memory vault must be the full path of a folder that exists (your Obsidian vault).")
