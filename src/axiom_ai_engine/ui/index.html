@@ -140,6 +140,12 @@
       <label class="check"><input id="model_thinking" type="checkbox"> Let the model think first (slower; uses up the answer length)</label>
       <label class="check"><input id="auto_context" type="checkbox"> File brain: add the best passages from your folders to each question</label>
     </section>
+    <section class="card grid">
+      <h3>Assistant</h3>
+      <label>Name<input id="assistant_name" type="text" maxlength="40" placeholder="Sam"></label>
+      <label>Full name<input id="assistant_full_name" type="text" maxlength="80" placeholder="Axiom Synthetic Analyst Module"></label>
+      <label>App icon (.ico, Windows; applies at next start)<span class="row"><input id="app_icon" type="text" placeholder="Full path to a .ico file"><button id="app-icon-browse" type="button" class="ghost">Browse…</button></span></label>
+    </section>
     <section class="card" id="voice-card">
       <h3>Voice</h3>
       <p class="hint">Everything runs on this computer. Recordings are turned into text and never saved.</p>

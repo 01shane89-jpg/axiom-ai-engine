@@ -323,14 +323,22 @@ async function deleteConversation(id) {
   await refresh();
 }
 
+// The assistant's name (Settings > Assistant). The lead agent speaks under this name.
+function assistantName() { return (state.data?.settings?.assistant_name || "").trim(); }
+function aboutLine() {
+  const name = assistantName();
+  const full = (state.data?.settings?.assistant_full_name || "").trim();
+  return name && full ? `${name} stands for ${full}, the analyst that runs entirely on this computer. ` : "";
+}
+
 function renderConversation(conversation) {
   const box = $("messages");
   box.replaceChildren();
   $("chat-title").textContent = conversation ? conversation.title : "New chat";
   if (!conversation || !conversation.turns.length) {
     box.append(el("div", { class: "empty" },
-      el("h2", { text: "What should we work on?" }),
-      el("p", { text: "Add a folder on the left, then ask a question, ask for a document, or ask the team to write code. A lead agent plans the work and hands jobs to explorer, coder and reviewer helpers. Commands only run after you allow them." })));
+      el("h2", { text: assistantName() ? `Hi, I'm ${assistantName()}. What should we work on?` : "What should we work on?" }),
+      el("p", { text: `${aboutLine()}Add a folder on the left, then ask a question, ask for a document, or ask the team to write code. ${assistantName() || "A lead agent"} plans the work and hands jobs to explorer, coder and reviewer helpers. Commands only run after you allow them.` })));
     return;
   }
   for (const turn of conversation.turns) {
@@ -361,7 +369,7 @@ class TurnView {
   }
 
   agentTag(agent) {
-    return el("span", { class: `agent-tag ${agent === "lead" ? "lead" : ""}`, text: agent || "lead" });
+    return el("span", { class: `agent-tag ${agent === "lead" ? "lead" : ""}`, text: (!agent || agent === "lead") ? (assistantName() || "lead") : agent });
   }
 
   step(node) {
@@ -639,6 +647,9 @@ function fillSettings() {
   for (const name of NUMBER_FIELDS) $(name).value = settings[name];
   $("model_thinking").checked = Boolean(settings.model_thinking);
   $("auto_context").checked = settings.auto_context !== false;
+  $("assistant_name").value = settings.assistant_name || "";
+  $("assistant_full_name").value = settings.assistant_full_name || "";
+  $("app_icon").value = settings.app_icon || "";
   toggleEngineRows();
   renderModels();
   fillVoiceSettings();
@@ -701,6 +712,7 @@ $("external-model-load").addEventListener("click", async () => {
 });
 $("engine-browse").addEventListener("click", async () => { const path = await pickWith("pick_file"); if (path) $("engine-path").value = path; });
 $("model-browse").addEventListener("click", async () => { const path = await pickWith("pick_file"); if (path) $("model-path").value = path; });
+$("app-icon-browse").addEventListener("click", async () => { const path = await pickWith("pick_file"); if (path) $("app_icon").value = path; });
 $("model-add").addEventListener("click", () => addModel($("model-path").value));
 $("model-scan").addEventListener("click", async () => {
   const results = $("scan-results");
@@ -725,6 +737,9 @@ async function saveSettings() {
   for (const name of NUMBER_FIELDS) body[name] = Number($(name).value);
   body.model_thinking = $("model_thinking").checked;
   body.auto_context = $("auto_context").checked;
+  body.assistant_name = $("assistant_name").value;
+  body.assistant_full_name = $("assistant_full_name").value;
+  body.app_icon = $("app_icon").value;
   Object.assign(body, voiceSettingsBody());
   try {
     await api("POST", "/api/settings", body);
