@@ -691,10 +691,17 @@ def context_note(passages: list[dict[str, Any]]) -> str:
     )
 
 
+def lead_system(team: AgentTeam, memory: str = "", voice: bool = False) -> str:
+    """The lead's instructions for a turn. Kept identical from turn to turn (it changes
+    only when folders, skills, plugins or memory change), so the model's prompt cache
+    can reuse it instead of reading it again."""
+    return team.prompt("lead") + memory + (VOICE_RULES if voice else "")
+
+
 def run_turn(team: AgentTeam, run: Run, history: list[dict[str, Any]], text: str, on_done: Callable[[Run, list[dict[str, Any]]], None], *, voice: bool = False, memory: str = "", passages: list[dict[str, Any]] | None = None) -> None:
     """Run the lead agent for one message. Called on a background thread."""
 
-    system = team.prompt("lead") + memory + (VOICE_RULES if voice else "")
+    system = lead_system(team, memory, voice)
     # Models follow a reminder next to the question far better than one in the system
     # prompt, so a spoken turn also carries a short note. It is taken off again before
     # the conversation is saved.

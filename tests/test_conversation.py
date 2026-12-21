@@ -152,13 +152,53 @@ def test_the_voice_note_is_not_saved_in_the_conversation(parts):
     assert saved["history"][0] == {"role": "user", "content": "hi"}
 
 
-def test_warm_also_runs_one_tiny_transcription(app, monkeypatch):  # noqa: F811
-    server, services, _ = app
+def test_warm_prepares_each_audio_size_and_reads_the_chat_ahead(app, monkeypatch):  # noqa: F811
+    server, services, holder = app
     heard = []
     monkeypatch.setattr(services.stt, "ensure_started", lambda settings: None)
-    monkeypatch.setattr(services.stt, "transcribe", lambda audio, settings: heard.append(len(audio)) or {"text": "", "seconds": 0.6})
+    monkeypatch.setattr(services.stt, "transcribe", lambda audio, settings, **kw: heard.append((len(audio), kw.get("audio_ctx"))) or {"text": "", "seconds": 0.6})
     assert request(server, "POST", "/api/voice/warm", {})[0] == 200
-    assert heard and heard[0] < 40_000
+    assert [size for _length, size in heard] == [512, 768, 0] and heard[0][0] < 40_000
+    services.settings.update({"voice_fast_stt": False})
+    heard.clear()
+    assert request(server, "POST", "/api/voice/warm", {})[0] == 200
+    assert [size for _length, size in heard] == [0]
+
+    # With a chat open and the engine ready, the model reads the chat ahead of time.
+    primed = []
+
+    class Primer(ScriptedClient):
+        def prime(self, messages, tools=None):
+            primed.append((messages, [tool["function"]["name"] for tool in tools or []]))
+
+    holder["client"] = Primer([])
+    services.engine.state = "ready"
+    services.engine.mode = "external"
+    services.engine.external_url = "http://127.0.0.1:9"
+    chat = services.conversations.create()
+    services.conversations.save_turn(chat["id"], {"user": "hi", "final": "hello"}, [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "hello"}])
+    thread = services.prime_chat(chat["id"])
+    thread.join(5)
+    messages, tools = primed[0]
+    assert messages[0]["content"].endswith(VOICE_RULES) and messages[1:3] == [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "hello"}]
+    assert "remember" in tools
+    # The real spoken turn starts with exactly the same instructions, so the cache fits.
+    holder["client"] = ScriptedClient([answer("ok")])
+    run_id = json.loads(request(server, "POST", f"/api/conversations/{chat['id']}/messages", {"text": "next", "voice": True})[1])["run_id"]
+    for _ in range(50):
+        if json.loads(request(server, "GET", f"/api/runs/{run_id}/events?after=0&wait=1")[1])["done"]:
+            break
+    assert holder["client"].calls[0]["messages"][:3] == messages[:3]
+    assert holder["client"].calls[0]["tools"] == tools
+    assert services.prime_chat("c000000000000") is None
+
+
+def test_short_recordings_use_a_smaller_audio_window():
+    from axiom_ai_engine.voice import audio_context
+    assert audio_context(3.0, True) == 512
+    assert audio_context(12.0, True) == 768
+    assert audio_context(20.0, True) == 0
+    assert audio_context(3.0, False) == 0
 
 
 def test_voice_flag_reaches_the_turn_through_the_api(app):  # noqa: F811
@@ -200,7 +240,7 @@ def test_vad_script_is_served(app):  # noqa: F811
 def test_conversation_settings_are_checked():
     good = validate_settings({**DEFAULT_SETTINGS, "voice_conversation_pause": "1.5", "voice_barge_in": False})
     assert good["voice_conversation_pause"] == 1.5 and good["voice_barge_in"] is False
-    assert validate_settings({})["voice_conversation_pause"] == 1.0
+    assert validate_settings({})["voice_conversation_pause"] == 0.8
     for bad in ({"voice_conversation_pause": 0.1}, {"voice_conversation_pause": 9}, {"voice_conversation_pause": "soon"}, {"voice_barge_in": "yes"}):
         with pytest.raises(SettingsError):
             validate_settings({**DEFAULT_SETTINGS, **bad})
