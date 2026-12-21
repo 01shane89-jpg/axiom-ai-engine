@@ -383,7 +383,12 @@ class AgentTeam:
 
     def prompt(self, role: str) -> str:
         extra = self.extras()
-        return system_prompt(role, self.folders.list(), files_on=extra["files_on"], skills=extra["skills"], plugin_names=extra["plugin_names"])
+        name = str(self.settings.get("assistant_name") or "").strip()
+        full = str(self.settings.get("assistant_full_name") or "").strip()
+        intro = ""
+        if role == "lead" and name:
+            intro = f"Your name is {name}" + (f", short for {full}" if full else "") + f". When the person says {name}, they mean you.\n"
+        return intro + system_prompt(role, self.folders.list(), files_on=extra["files_on"], skills=extra["skills"], plugin_names=extra["plugin_names"])
 
     # ---- the loop ------------------------------------------------------------------
     def run_loop(self, role: str, messages: list[dict[str, Any]], run: Run, agent: str, *, stream: bool = False) -> str:

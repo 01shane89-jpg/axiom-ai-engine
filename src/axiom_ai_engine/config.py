@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import threading
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,11 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # first one the server lists.
     "external_model": "",
     "theme": "light",  # light | gray | dark, the same three as OSAP
+    # The assistant's own name (empty = no name). Used in chat and told to the model.
+    "assistant_name": "Sam",
+    "assistant_full_name": "Axiom Synthetic Analyst Module",
+    # A .ico file for the app window and taskbar (Windows). Empty = the default icon.
+    "app_icon": "",
     "active_model_id": "",
     "context_size": 16384,
     # -1 = auto: llama.cpp fits as many layers on the graphics card as its free memory
@@ -176,6 +182,18 @@ def validate_settings(value: dict[str, Any]) -> dict[str, Any]:
     result["memory_vault"] = vault
     if result.get("theme") not in {"light", "gray", "dark"}:
         result["theme"] = "light"
+    name = " ".join(str(result["assistant_name"] or "").split())
+    if len(name) > 40 or not re.fullmatch(r"[^\W\d_][\w .'-]*|", name):
+        raise SettingsError("The assistant's name can be up to 40 letters (spaces, - and ' allowed).")
+    result["assistant_name"] = name
+    full = " ".join(str(result["assistant_full_name"] or "").split())
+    if len(full) > 80 or "\x00" in full:
+        raise SettingsError("The assistant's full name can be up to 80 characters.")
+    result["assistant_full_name"] = full
+    icon = str(result["app_icon"] or "").strip()
+    if icon and (len(icon) > 1024 or "\x00" in icon or not icon.lower().endswith(".ico") or not Path(icon).is_absolute()):
+        raise SettingsError("The app icon must be the full path to a .ico file.")
+    result["app_icon"] = icon
     _validate_voice(result)
     return result
 
