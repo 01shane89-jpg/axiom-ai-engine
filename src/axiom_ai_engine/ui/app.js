@@ -282,18 +282,25 @@ $("open-memory").addEventListener("click", async () => {
   chatBox.value = "";
   chatBox.placeholder = chat ? "- Kelsea is spelled K-E-L-S-E-A" : "Start or open a chat to keep facts for it.";
   $("memory-always").value = state.data?.memory || "";
+  $("memory-vault").value = state.data?.settings?.memory_vault || "";
   $("memory-error").textContent = "";
   if (chat) {
     try { chatBox.value = (await api("GET", `/api/conversations/${chat.id}`)).memory || ""; } catch (error) { $("memory-error").textContent = error.message; }
   }
   $("memory-dialog").showModal();
 });
+$("memory-vault-browse").addEventListener("click", async () => { const path = await pickWith("pick_folder"); if (path) $("memory-vault").value = path; });
 $("memory-save").addEventListener("click", async (event) => {
   event.preventDefault();
   const chat = currentChat();
   try {
     if (chat) await api("POST", `/api/conversations/${chat.id}/memory`, { text: $("memory-chat").value });
-    await api("POST", "/api/memory", { text: $("memory-always").value });
+    const vault = $("memory-vault").value.trim();
+    const vaultChanged = vault !== (state.data?.settings?.memory_vault || "");
+    // Set the vault first: the "All chats" facts then live in its note. When the vault
+    // changes, the facts shown here are added to that note rather than replacing it.
+    if (vaultChanged) await api("POST", "/api/settings", { memory_vault: vault });
+    await api("POST", "/api/memory", { text: $("memory-always").value, merge: vaultChanged });
     $("memory-dialog").close();
     await refresh();
   } catch (error) { $("memory-error").textContent = error.message; }

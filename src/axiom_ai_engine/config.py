@@ -41,6 +41,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # answer length.
     "model_thinking": False,
     "auto_context": True,
+    "memory_vault": "",
     "max_steps_per_turn": 16,
     # How many helper agents may think at the same time. 1 = take turns (best on one
     # laptop graphics card). More needs more graphics memory.
@@ -159,6 +160,19 @@ def validate_settings(value: dict[str, Any]) -> dict[str, Any]:
         raise SettingsError("model_thinking must be true or false.")
     if not isinstance(result["auto_context"], bool):
         raise SettingsError("auto_context must be true or false.")
+    vault = str(result.get("memory_vault") or "").strip().strip('"')
+    if len(vault) > 1024 or "\x00" in vault:
+        raise SettingsError("memory_vault is not a valid path.")
+    if vault:
+        from pathlib import Path
+
+        folder = Path(vault).expanduser()
+        if not folder.is_absolute() or not folder.is_dir():
+            raise SettingsError("The memory vault must be the full path of a folder that exists (your Obsidian vault).")
+        if folder.resolve() == Path(folder.resolve().anchor):
+            raise SettingsError("A whole drive cannot be the memory vault. Pick a folder.")
+        vault = str(folder.resolve())
+    result["memory_vault"] = vault
     if result.get("theme") not in {"light", "gray", "dark"}:
         result["theme"] = "light"
     _validate_voice(result)
