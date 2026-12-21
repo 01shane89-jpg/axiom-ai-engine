@@ -67,7 +67,23 @@ button:disabled { opacity: .5; cursor: default; }
 .main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .topbar { display: flex; justify-content: space-between; align-items: center; padding: 12px 22px; border-bottom: 1px solid var(--line); gap: 12px; }
 .topbar h1 { font-size: var(--fs-4); margin: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.engine { display: flex; gap: 10px; align-items: center; }
+.chat-head { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-width: 8em; flex: 1 1 auto; overflow: hidden; }
+.chat-head h1 { max-width: 100%; }
+.chat-meta { display: flex; align-items: center; gap: 8px; font-size: var(--fs-1); }
+.chat-meta button.link { padding: 0; min-height: 24px; }
+.chat-project { background: transparent; border: 1px solid var(--line); border-radius: 6px; padding: 1px 6px; color: var(--muted); min-height: 24px; max-width: 16em; font-size: var(--fs-1); }
+.project-list { display: flex; flex-direction: column; gap: 2px; }
+.project-list details > summary { list-style: none; display: flex; align-items: center; gap: 4px; padding: 5px 6px; border-radius: 8px; cursor: pointer; font-weight: 600; min-height: 32px; }
+.project-list details > summary::-webkit-details-marker { display: none; }
+.project-list details > summary::before { content: "▸"; color: var(--muted); width: 1em; }
+.project-list details[open] > summary::before { content: "▾"; }
+.project-list details > summary:hover { background: var(--panel-2); }
+.project-list .project-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.project-list .count { color: var(--muted); font-weight: 400; font-size: var(--fs-1); }
+.project-list .side-list { margin-left: 14px; }
+.project-list .side-list .hint { padding: 4px 8px; }
+.engine { display: flex; gap: 8px; align-items: center; flex-shrink: 0; }
+.engine button, .engine .pill { white-space: nowrap; }
 .pill { font-size: var(--fs-2); padding: 3px 10px; border-radius: 999px; background: var(--panel-2); border: 1px solid var(--line); }
 .pill.ready::before { content: "● "; color: var(--ok); }
 .pill.starting::before { content: "◌ "; color: var(--warn); }
@@ -161,7 +177,7 @@ button.convo[data-phase="speaking"] { border-color: var(--ok); color: var(--ok);
 .pill.paused::before { content: "‖ "; color: var(--warn); }
 .jobs .job > button { grid-column: 2; grid-row: 1; align-self: start; padding: 0 4px; }
 .jobs #job-list { max-height: 30vh; overflow-y: auto; }
-.model-picker { max-width: 280px; min-height: 34px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel-2); padding: 5px 10px; }
+.model-picker { max-width: 230px; min-height: 34px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel-2); padding: 5px 10px; }
 .pill.switching::before { content: "◌ "; }
 
 /* ---- AXIOM touches ---- */
