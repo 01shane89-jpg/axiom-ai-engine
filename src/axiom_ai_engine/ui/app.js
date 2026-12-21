@@ -85,7 +85,7 @@ function renderEngine() {
   const engine = state.data.engine;
   const pill = $("engine-status");
   pill.className = `pill ${engine.state}`;
-  const labels = { ready: `Ready · ${engine.model}`, starting: "Loading model…", failed: "Engine problem", stopped: "Engine stopped" };
+  const labels = { ready: `Ready · ${engine.model}`, starting: "Loading model…", failed: "Engine problem", stopped: "Engine stopped", paused: "Paused for a job" };
   pill.textContent = labels[engine.state] || engine.state;
   pill.title = engine.error || "";
   const toggle = $("engine-toggle");
@@ -349,6 +349,44 @@ $("folder-save").addEventListener("click", async (event) => {
 async function removeFolder(folder) {
   await api("DELETE", `/api/folders/${folder.id}`);
   await refresh();
+}
+
+// ---- jobs ----------------------------------------------------------------------
+// Long work (pictures, video) runs one job at a time on the graphics card. The list
+// shows each job's stage and progress; AI-started jobs carry the "*" marker.
+let jobTimer = null;
+function renderJobs(jobs) {
+  const list = $("job-list");
+  list.replaceChildren();
+  const shown = (jobs || []).slice(0, 8);
+  $("jobs-heading").hidden = !shown.length;
+  for (const job of shown) {
+    const pct = Math.round((job.progress || 0) * 100);
+    const words = { queued: "Waiting", running: `${job.stage} · ${pct}%`, complete: "Done", failed: `Failed: ${job.error}`, cancelled: "Cancelled" };
+    const item = el("li", { class: `job ${job.state}` },
+      el("span", { class: "job-title", text: `${job.by_ai ? "* " : ""}${job.title}` }),
+      el("span", { class: "job-stage", text: words[job.state] || job.state }));
+    if (job.state === "running") {
+      const bar = el("progress", { max: "100", value: String(pct), "aria-label": `${job.title} progress` });
+      item.append(bar);
+    }
+    if (job.state === "queued" || job.state === "running") {
+      item.append(el("button", { class: "link", type: "button", text: "Cancel", "aria-label": `Cancel ${job.title}`, onclick: async () => {
+        try { await api("POST", `/api/jobs/${job.id}/cancel`); await pollJobs(); } catch (error) { alertInline(error.message); }
+      } }));
+    }
+    list.append(item);
+  }
+}
+async function pollJobs() {
+  clearTimeout(jobTimer);
+  try {
+    const { jobs } = await api("GET", "/api/jobs");
+    renderJobs(jobs);
+    if (jobs.some((job) => job.state === "queued" || job.state === "running")) {
+      jobTimer = setTimeout(async () => { await pollJobs(); await refresh(); }, 1500);
+    }
+  } catch (error) { /* the chat keeps working */ }
 }
 
 // ---- settings ------------------------------------------------------------------
@@ -764,4 +802,4 @@ $("voice-test").addEventListener("click", async () => {
   if (await saveSettings()) speak("Hello. This is how I will sound when I read my answers to you.");
 });
 
-refresh().then(() => { renderConversation(null); renderSpeakToggle(); }).catch((error) => alertInline(error.message));
+refresh().then(() => { renderConversation(null); renderSpeakToggle(); pollJobs(); }).catch((error) => alertInline(error.message));
