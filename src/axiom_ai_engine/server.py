@@ -33,7 +33,7 @@ from .llm import ChatClient, LLMError
 from .plugins import PluginBroker, PluginError
 from .skills import SkillError, SkillLibrary
 from .models import ModelError, ModelLibrary, default_search_folders, find_gguf_files, find_llama_server
-from .store import ConversationStore
+from .store import ConversationStore, ProjectStore
 from .voice import MAX_AUDIO_BYTES, SpeechToText, TextToSpeech, VoiceError, kokoro_available, speech_chunks
 
 MAX_BODY_BYTES = 2 * 1024 * 1024
@@ -93,6 +93,7 @@ class Services:
         self.commands = CommandRunner(self.files)
         self.audit = AuditLog(home)
         self.conversations = ConversationStore(home)
+        self.projects = ProjectStore(home)
         self.library = ModelLibrary(home)
         self.skills = SkillLibrary(home)
         self.plugins = PluginBroker(home)
@@ -122,6 +123,7 @@ class Services:
             "models": [asdict(entry) for entry in self.library.list()],
             "folders": [asdict(grant) for grant in self.folders.list()],
             "conversations": self.conversations.list(),
+            "projects": self.projects.list(),
             "jobs": self.jobs.list()[:20],
             "switching": dict(self.switching),
         }
@@ -361,9 +363,47 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
         services.audit.record("folder_removed", folder_id=folder_id)
         return {"removed": removed}
 
+    def project_or_none(value: Any) -> str | None:
+        if value in (None, ""):
+            return None
+        if not isinstance(value, str) or not services.projects.exists(value):
+            raise ApiError(400, "That project doesn't exist.")
+        return value
+
     @route("POST", "/api/conversations")
     def new_conversation(body: dict, query: dict) -> Any:
-        return services.conversations.create()
+        return services.conversations.create(project_id=project_or_none(body.get("project_id")))
+
+    @route("POST", "/api/conversations/(?P<conversation_id>c[0-9a-f]{12})")
+    def update_conversation(body: dict, query: dict, conversation_id: str) -> Any:
+        changes: dict[str, Any] = {}
+        if "title" in body:
+            changes["title"] = body["title"]
+        if "project_id" in body:
+            changes["project_id"] = project_or_none(body["project_id"])
+        if not changes:
+            raise ApiError(400, "Nothing to change.")
+        conversation = services.conversations.update(conversation_id, **changes)
+        services.audit.record("chat_updated", conversation_id=conversation_id, renamed="title" in changes, project_id=conversation.get("project_id"))
+        return {"id": conversation["id"], "title": conversation["title"], "project_id": conversation.get("project_id")}
+
+    @route("POST", "/api/projects")
+    def new_project(body: dict, query: dict) -> Any:
+        project = services.projects.create(body.get("name"))
+        services.audit.record("project_created", project_id=project["id"])
+        return project
+
+    @route("POST", "/api/projects/(?P<project_id>p[0-9a-f]{10})")
+    def rename_project(body: dict, query: dict, project_id: str) -> Any:
+        return services.projects.rename(project_id, body.get("name"))
+
+    @route("DELETE", "/api/projects/(?P<project_id>p[0-9a-f]{10})")
+    def delete_project(body: dict, query: dict, project_id: str) -> Any:
+        if not services.projects.delete(project_id):
+            raise KeyError("Unknown project.")
+        moved = services.conversations.clear_project(project_id)
+        services.audit.record("project_deleted", project_id=project_id, chats_kept=moved)
+        return {"deleted": True, "chats_kept": moved}
 
     @route("GET", "/api/conversations/(?P<conversation_id>c[0-9a-f]{12})")
     def get_conversation(body: dict, query: dict, conversation_id: str) -> Any:

@@ -4,7 +4,7 @@
 
 const TOKEN = document.querySelector('meta[name="axiom-token"]').content;
 const $ = (id) => document.getElementById(id);
-const state = { data: null, conversationId: null, runId: null, after: 0, polling: false };
+const state = { data: null, conversationId: null, runId: null, after: 0, polling: false, closedProjects: new Set() };
 
 async function api(method, path, body) {
   const options = { method, headers: { "X-Axiom-Token": TOKEN } };
@@ -61,15 +61,39 @@ async function refresh() {
   renderEngine();
 }
 
+function chatRow(chat) {
+  return el("li", { class: chat.id === state.conversationId ? "active" : "" },
+    el("button", { class: "item", type: "button", text: chat.title, title: chat.title, onclick: () => openConversation(chat.id) }),
+    el("button", { class: "icon", type: "button", text: "✕", "aria-label": `Delete chat ${chat.title}`, onclick: () => deleteConversation(chat.id) }));
+}
+
+// A button inside a project's summary line must not also open or close the project.
+const inSummary = (handler) => (event) => { event.preventDefault(); event.stopPropagation(); handler(); };
+
 function renderSidebar() {
-  const chats = $("chat-list");
-  chats.replaceChildren();
-  for (const chat of state.data.conversations) {
-    const li = el("li", { class: chat.id === state.conversationId ? "active" : "" },
-      el("button", { class: "item", type: "button", text: chat.title, title: chat.title, onclick: () => openConversation(chat.id) }),
-      el("button", { class: "icon", type: "button", text: "✕", "aria-label": `Delete chat ${chat.title}`, onclick: () => deleteConversation(chat.id) }));
-    chats.append(li);
+  const projects = state.data.projects || [];
+  const known = new Set(projects.map((project) => project.id));
+  const box = $("project-list");
+  box.replaceChildren();
+  if (!projects.length) box.append(el("p", { class: "hint", text: "Group chats into projects. Use + New, or the project menu at the top of a chat." }));
+  for (const project of projects) {
+    const chats = state.data.conversations.filter((chat) => chat.project_id === project.id);
+    const list = el("ul", { class: "side-list" }, ...chats.map(chatRow));
+    if (!chats.length) list.append(el("li", { class: "hint", text: "No chats yet." }));
+    const details = el("details", { open: !state.closedProjects.has(project.id) },
+      el("summary", {},
+        el("span", { class: "project-name", text: project.name, title: project.name }),
+        el("span", { class: "count", text: String(chats.length) }),
+        el("button", { class: "icon", type: "button", text: "+", title: "New chat in this project", "aria-label": `New chat in ${project.name}`, onclick: inSummary(() => newConversation(project.id)) }),
+        el("button", { class: "icon", type: "button", text: "✎", title: "Rename project", "aria-label": `Rename project ${project.name}`, onclick: inSummary(() => renameProject(project)) }),
+        el("button", { class: "icon", type: "button", text: "✕", title: "Delete project", "aria-label": `Delete project ${project.name}`, onclick: inSummary(() => deleteProject(project)) })),
+      list);
+    details.addEventListener("toggle", () => { if (details.open) state.closedProjects.delete(project.id); else state.closedProjects.add(project.id); });
+    box.append(details);
   }
+  const chats = $("chat-list");
+  chats.replaceChildren(...state.data.conversations.filter((chat) => !chat.project_id || !known.has(chat.project_id)).map(chatRow));
+  renderChatHead();
   const folders = $("folder-list");
   folders.replaceChildren();
   if (!state.data.folders.length) folders.append(el("li", { class: "hint", text: "No folders yet. The AI can only work in folders you add." }));
@@ -158,9 +182,99 @@ function alertInline(message) {
   $("composer-hint").textContent = message;
 }
 
+// ---- naming: one small dialog for renaming chats and projects ----------------------
+function askName({ title, label = "Name", value = "", save = "Save", text = "", input = true }) {
+  return new Promise((resolve) => {
+    const dialog = $("name-dialog");
+    $("name-dialog-title").textContent = title;
+    $("name-dialog-text").textContent = text;
+    $("name-dialog-text").hidden = !text;
+    $("name-label").hidden = !input;
+    $("name-label").firstChild.textContent = label;
+    $("name-input").value = value;
+    $("name-save").textContent = save;
+    $("name-error").textContent = "";
+    const done = () => { dialog.removeEventListener("close", done); resolve(dialog.returnValue === "default" ? (input ? $("name-input").value.trim() : true) : null); };
+    dialog.addEventListener("close", done);
+    dialog.returnValue = "";
+    dialog.showModal();
+    if (input) { $("name-input").focus(); $("name-input").select(); }
+  });
+}
+$("name-form").addEventListener("submit", (event) => {
+  if (!$("name-label").hidden && !$("name-input").value.trim()) { event.preventDefault(); $("name-error").textContent = "Type a name first."; }
+});
+
+// ---- projects: named groups of chats ------------------------------------------------
+async function createProject() {
+  const name = await askName({ title: "New project", label: "Project name", save: "Create" });
+  if (!name) return null;
+  try {
+    const project = await api("POST", "/api/projects", { name });
+    await refresh();
+    return project;
+  } catch (error) { alertInline(error.message); return null; }
+}
+
+async function renameProject(project) {
+  const name = await askName({ title: "Rename project", label: "Project name", value: project.name });
+  if (!name || name === project.name) return;
+  try { await api("POST", `/api/projects/${project.id}`, { name }); await refresh(); } catch (error) { alertInline(error.message); }
+}
+
+async function deleteProject(project) {
+  const ok = await askName({ title: `Delete "${project.name}"?`, text: "Its chats are kept. They move back to the Chats list.", save: "Delete project", input: false });
+  if (!ok) return;
+  try { await api("DELETE", `/api/projects/${project.id}`); await refresh(); } catch (error) { alertInline(error.message); }
+}
+
+function currentChat() {
+  return (state.data?.conversations || []).find((chat) => chat.id === state.conversationId) || null;
+}
+
+function renderChatHead() {
+  const chat = currentChat();
+  const picker = $("chat-project");
+  $("rename-chat").hidden = !chat;
+  picker.hidden = !chat;
+  if (!chat) return;
+  const projects = state.data.projects || [];
+  picker.replaceChildren(
+    el("option", { value: "", text: "No project" }),
+    ...projects.map((project) => el("option", { value: project.id, text: `Project: ${project.name}` })),
+    el("option", { value: "__new", text: "New project…" }));
+  picker.value = projects.some((project) => project.id === chat.project_id) ? chat.project_id : "";
+}
+
+$("chat-project").addEventListener("change", async () => {
+  const chat = currentChat();
+  if (!chat) return;
+  let target = $("chat-project").value;
+  if (target === "__new") {
+    const project = await createProject();
+    if (!project) { renderChatHead(); return; }
+    target = project.id;
+  }
+  try { await api("POST", `/api/conversations/${chat.id}`, { project_id: target || null }); await refresh(); } catch (error) { alertInline(error.message); renderChatHead(); }
+});
+
+$("rename-chat").addEventListener("click", async () => {
+  const chat = currentChat();
+  if (!chat) return;
+  const title = await askName({ title: "Rename chat", label: "Chat name", value: chat.title });
+  if (!title || title === chat.title) return;
+  try {
+    await api("POST", `/api/conversations/${chat.id}`, { title });
+    $("chat-title").textContent = title;
+    await refresh();
+  } catch (error) { alertInline(error.message); }
+});
+$("chat-title").addEventListener("dblclick", () => $("rename-chat").click());
+$("add-project").addEventListener("click", createProject);
+
 // ---- conversations ---------------------------------------------------------------
-async function newConversation() {
-  const conversation = await api("POST", "/api/conversations");
+async function newConversation(projectId = null) {
+  const conversation = await api("POST", "/api/conversations", projectId ? { project_id: projectId } : {});
   state.conversationId = conversation.id;
   await refresh();
   renderConversation(conversation);
@@ -421,7 +535,7 @@ $("input").addEventListener("keydown", (event) => {
   if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); $("composer").requestSubmit(); }
 });
 $("stop").addEventListener("click", () => state.runId && api("POST", `/api/runs/${state.runId}/stop`).catch(() => {}));
-$("new-chat").addEventListener("click", newConversation);
+$("new-chat").addEventListener("click", () => newConversation(null));
 
 // ---- folders -------------------------------------------------------------------
 async function pickWith(method) {

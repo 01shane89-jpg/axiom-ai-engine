@@ -1,4 +1,4 @@
-"""Conversations, saved on this computer only."""
+"""Conversations and the projects that group them, saved on this computer only."""
 
 from __future__ import annotations
 
@@ -13,6 +13,18 @@ from uuid import uuid4
 from .fileio import atomic_write_json
 
 _ID = re.compile(r"^c[0-9a-f]{12}$")
+_PROJECT_ID = re.compile(r"^p[0-9a-f]{10}$")
+MAX_TITLE = 120
+
+
+def clean_name(value: Any, what: str) -> str:
+    """A chat title or project name: one line, not empty, not too long."""
+    text = " ".join(str(value or "").split())
+    if not text:
+        raise ValueError(f"Give the {what} a name.")
+    if len(text) > MAX_TITLE:
+        raise ValueError(f"Keep the {what} name under {MAX_TITLE} characters.")
+    return text
 
 
 class ConversationStore:
@@ -26,9 +38,9 @@ class ConversationStore:
             raise KeyError("Unknown conversation.")
         return self.root / f"{conversation_id}.json"
 
-    def create(self, title: str = "New chat") -> dict[str, Any]:
+    def create(self, title: str = "New chat", project_id: str | None = None) -> dict[str, Any]:
         now = datetime.now(timezone.utc).isoformat()
-        conversation = {"id": f"c{uuid4().hex[:12]}", "title": title, "created_at": now, "updated_at": now, "turns": [], "history": []}
+        conversation = {"id": f"c{uuid4().hex[:12]}", "title": title, "created_at": now, "updated_at": now, "project_id": project_id, "turns": [], "history": []}
         with self._lock:
             atomic_write_json(self._path(conversation["id"]), conversation)
         return conversation
@@ -46,7 +58,7 @@ class ConversationStore:
                 data = json.loads(path.read_text(encoding="utf-8"))
             except (OSError, json.JSONDecodeError):
                 continue
-            items.append({"id": data["id"], "title": data.get("title", "Chat"), "updated_at": data.get("updated_at", "")})
+            items.append({"id": data["id"], "title": data.get("title", "Chat"), "updated_at": data.get("updated_at", ""), "project_id": data.get("project_id")})
         return sorted(items, key=lambda item: item["updated_at"], reverse=True)
 
     def save_turn(self, conversation_id: str, turn: dict[str, Any], history: list[dict[str, Any]]) -> None:
@@ -54,10 +66,37 @@ class ConversationStore:
             conversation = self.get(conversation_id)
             conversation["turns"].append(turn)
             conversation["history"] = history
-            if conversation.get("title") in ("New chat", "") and turn.get("user"):
+            if not conversation.get("title_set") and conversation.get("title") in ("New chat", "") and turn.get("user"):
                 conversation["title"] = turn["user"].strip().splitlines()[0][:60] or "Chat"
             conversation["updated_at"] = datetime.now(timezone.utc).isoformat()
             atomic_write_json(self._path(conversation_id), conversation)
+
+    def update(self, conversation_id: str, *, title: Any = None, project_id: Any = ...) -> dict[str, Any]:
+        """Rename a chat and/or move it into a project (project_id None = no project).
+        Does not touch its turns, and does not count as new activity."""
+        with self._lock:
+            conversation = self.get(conversation_id)
+            if title is not None:
+                conversation["title"] = clean_name(title, "chat")
+                conversation["title_set"] = True
+            if project_id is not ...:
+                conversation["project_id"] = project_id
+            atomic_write_json(self._path(conversation_id), conversation)
+        return conversation
+
+    def clear_project(self, project_id: str) -> int:
+        moved = 0
+        with self._lock:
+            for path in self.root.glob("c*.json"):
+                try:
+                    data = json.loads(path.read_text(encoding="utf-8"))
+                except (OSError, json.JSONDecodeError):
+                    continue
+                if data.get("project_id") == project_id:
+                    data["project_id"] = None
+                    atomic_write_json(path, data)
+                    moved += 1
+        return moved
 
     def delete(self, conversation_id: str) -> bool:
         path = self._path(conversation_id)
@@ -65,3 +104,56 @@ class ConversationStore:
             path.unlink()
             return True
         return False
+
+
+class ProjectStore:
+    """Named groups of chats. Deleting a project keeps its chats; they just leave it."""
+
+    def __init__(self, home: Path) -> None:
+        self.path = home / "projects.json"
+        self._lock = threading.Lock()
+
+    def _load(self) -> list[dict[str, Any]]:
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return []
+        projects = data.get("projects") if isinstance(data, dict) else None
+        return [item for item in projects or [] if isinstance(item, dict) and _PROJECT_ID.match(str(item.get("id", "")))]
+
+    def list(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return sorted(self._load(), key=lambda item: str(item.get("name", "")).lower())
+
+    def exists(self, project_id: str) -> bool:
+        return any(item["id"] == project_id for item in self.list())
+
+    def create(self, name: Any) -> dict[str, Any]:
+        project = {"id": f"p{uuid4().hex[:10]}", "name": clean_name(name, "project"), "created_at": datetime.now(timezone.utc).isoformat()}
+        with self._lock:
+            projects = self._load()
+            if len(projects) >= 500:
+                raise ValueError("That's a lot of projects. Delete some first.")
+            projects.append(project)
+            atomic_write_json(self.path, {"projects": projects})
+        return project
+
+    def rename(self, project_id: str, name: Any) -> dict[str, Any]:
+        name = clean_name(name, "project")
+        with self._lock:
+            projects = self._load()
+            for item in projects:
+                if item["id"] == project_id:
+                    item["name"] = name
+                    atomic_write_json(self.path, {"projects": projects})
+                    return item
+        raise KeyError("Unknown project.")
+
+    def delete(self, project_id: str) -> bool:
+        with self._lock:
+            projects = self._load()
+            kept = [item for item in projects if item["id"] != project_id]
+            if len(kept) == len(projects):
+                return False
+            atomic_write_json(self.path, {"projects": kept})
+        return True
