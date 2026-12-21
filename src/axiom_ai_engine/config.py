@@ -58,6 +58,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "voice_system_voice": "",
     "voice_piper_path": "",
     "voice_piper_model": "",
+    "voice_indonesian_model": "",
     "voice_kokoro_model": "",
     "voice_kokoro_voices": "",
     "voice_kokoro_voice": "af_heart",
@@ -80,7 +81,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "voice_barge_in": True,
 }
 
-VOICE_PATH_KEYS = ("voice_stt_path", "voice_stt_model", "voice_piper_path", "voice_piper_model", "voice_kokoro_model", "voice_kokoro_voices", "voice_voicea_python", "voice_voicea_folder")
+VOICE_PATH_KEYS = ("voice_stt_path", "voice_stt_model", "voice_piper_path", "voice_piper_model", "voice_indonesian_model", "voice_kokoro_model", "voice_kokoro_voices", "voice_voicea_python", "voice_voicea_folder")
 VOICE_BOOL_KEYS = ("voice_stt_gpu", "voice_speak_replies", "voice_auto_send", "voice_barge_in", "voice_voicea_gpu", "voice_fast_stt")
 TTS_MODES = ("system", "piper", "kokoro", "voicea", "off")
 

@@ -650,7 +650,7 @@ VOICE_RULES = (
     "\n\nThe person is talking with you out loud in conversation mode, and your answer will be "
     "spoken. Answer in one to three short sentences in plain spoken words: no lists, tables, "
     "headings, code or links, unless they ask for detail or for something to be written down "
-    "(then write it to a draft and say where it is)."
+    "(then write it to a draft and say where it is). Answer in the language the person spoke."
 )
 
 

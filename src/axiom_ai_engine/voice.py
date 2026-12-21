@@ -501,6 +501,24 @@ class LocalVoiceServer:
             self._stop_locked()
 
 
+# Common Indonesian words that are rare in English. Enough of them in a sentence means
+# it is Indonesian, and an Indonesian voice reads it (Kokoro has none).
+INDONESIAN_WORDS = set(
+    "yang dan ini itu dengan untuk tidak ada saya anda kamu akan dari pada juga sudah bisa apa kami kita "
+    "mereka karena atau tetapi tapi sangat lebih harus belum sedang terima kasih selamat pagi siang sore malam "
+    "bagaimana berapa siapa mengapa kenapa dia aku adalah oleh dalam seperti hari bukan sekarang nanti boleh "
+    "mau ingin sini sana tahu baik banyak sedikit semua jadi lagi saja hanya masih punya buat sama".split()
+)
+
+
+def looks_indonesian(text: str) -> bool:
+    words = re.findall(r"[a-zA-Z]+", str(text or "").lower())
+    if not words:
+        return False
+    hits = sum(1 for word in words if word in INDONESIAN_WORDS)
+    return hits >= 2 and hits / len(words) >= 0.2 or (len(words) <= 3 and hits >= 1 and hits == len(words))
+
+
 class TextToSpeech:
     """Makes WAV audio from text with Piper, Kokoro or your own voice. "system" voices
     play in the window."""
@@ -547,6 +565,10 @@ class TextToSpeech:
             raise VoiceError("That is too much text to speak at once.")
         mode = settings.get("voice_tts")
         speed = float(settings.get("voice_speed") or 1.0)
+        indonesian = str(settings.get("voice_indonesian_model") or "")
+        if indonesian and mode != "off" and looks_indonesian(text):
+            # Indonesian is read by its own Piper voice, whatever the main voice is.
+            return self._piper(text, {**settings, "voice_piper_model": indonesian}, speed)
         if mode == "kokoro":
             with self._lock:
                 engine = self._kokoro_engine(settings)

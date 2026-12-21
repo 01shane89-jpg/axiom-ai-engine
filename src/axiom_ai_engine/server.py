@@ -588,7 +588,7 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
         kokoro_ready = bool(settings["voice_kokoro_model"] and settings["voice_kokoro_voices"]) and kokoro_available()
         names = services.tts.kokoro_voices(settings) if kokoro_ready else []
         return {
-            "current": {"voice_tts": settings["voice_tts"], "voice_kokoro_voice": settings["voice_kokoro_voice"]},
+            "current": {"voice_tts": settings["voice_tts"], "voice_kokoro_voice": settings["voice_kokoro_voice"], "voice_indonesian_model": settings["voice_indonesian_model"]},
             "kokoro": {"ready": bool(names), "voices": [describe_kokoro_voice(name) for name in names]},
             "voicea": {"configured": bool(settings["voice_voicea_python"] and settings["voice_voicea_folder"]), **services.tts.voicea.status()},
         }
