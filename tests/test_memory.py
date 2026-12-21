@@ -20,9 +20,14 @@ def ready(services):
 
 def send(server, conversation_id, text):
     run_id = json.loads(request(server, "POST", f"/api/conversations/{conversation_id}/messages", {"text": text})[1])["run_id"]
-    for _ in range(50):
-        if json.loads(request(server, "GET", f"/api/runs/{run_id}/events?after=0&wait=1")[1])["done"]:
+    # Follow the events (after=seen) so each poll really waits; a fixed count of
+    # after=0 polls returns at once and can run out on a slow runner.
+    seen, deadline = 0, time.monotonic() + 30
+    while time.monotonic() < deadline:
+        reply = json.loads(request(server, "GET", f"/api/runs/{run_id}/events?after={seen}&wait=1")[1])
+        if reply["done"]:
             return run_id
+        seen += len(reply["events"])
     raise AssertionError("turn did not finish")
 
 
