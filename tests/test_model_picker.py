@@ -120,3 +120,38 @@ def test_switch_refuses_while_a_job_holds_the_card(tmp_path, lmstudio, monkeypat
             services.use_model()
     finally:
         services.jobs.stop()
+
+
+def test_gguf_block_count_is_read_from_header(tmp_path):
+    import struct
+
+    def s(text):
+        data = text.encode()
+        return struct.pack("<Q", len(data)) + data
+
+    header = b"GGUF" + struct.pack("<IQQ", 3, 0, 3)
+    header += s("general.architecture") + struct.pack("<I", 8) + s("qwen3")
+    header += s("tokenizer.ggml.scores") + struct.pack("<IIQ", 9, 6, 3) + struct.pack("<3f", 0, 1, 2)
+    header += s("qwen3.block_count") + struct.pack("<II", 4, 64)
+    path = tmp_path / "m.gguf"
+    path.write_bytes(header)
+    from axiom_ai_engine.models import gguf_block_count
+    assert gguf_block_count(path) == 64
+    path.write_bytes(b"GGUF" + b"\x00" * 10)
+    assert gguf_block_count(path) == 0
+
+
+def test_auto_gpu_split():
+    from axiom_ai_engine.config import DEFAULT_SETTINGS
+    from axiom_ai_engine.engine import build_args, estimate_gpu_layers
+
+    gb = 1024**3
+    assert estimate_gpu_layers(int(5.2 * gb), 32, 7.9) == 999  # 9B fits whole
+    split = estimate_gpu_layers(int(15.7 * gb), 64, 7.9)  # 27B on an 8 GB card
+    assert 15 <= split <= 30
+    assert estimate_gpu_layers(int(15.7 * gb), 64, 0) == 0
+    settings = {**DEFAULT_SETTINGS}
+    assert settings["gpu_layers"] == -1
+    assert build_args("llama-server", "m.gguf", 1, settings)[-2:] == ["--fit", "on"]
+    assert build_args("llama-server", "m.gguf", 1, settings, auto_layers=22)[-2:] == ["--n-gpu-layers", "22"]
+    assert build_args("llama-server", "m.gguf", 1, {**settings, "gpu_layers": 99}, auto_layers=22)[-2:] == ["--n-gpu-layers", "99"]

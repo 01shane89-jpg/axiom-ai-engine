@@ -69,8 +69,43 @@ def list_external_models(url: str) -> list[str]:
     return external_model_ids(payload)
 
 
-def build_args(engine_path: str, model_path: str, port: int, settings: dict[str, Any]) -> list[str]:
+_FIT_SUPPORT: dict[str, bool] = {}
+
+
+def supports_fit(engine_path: str) -> bool:
+    """True when this llama-server can size the GPU/CPU split itself (--fit)."""
+    if engine_path not in _FIT_SUPPORT:
+        kwargs: dict[str, Any] = {"capture_output": True, "text": True, "timeout": 20}
+        if sys.platform == "win32":
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        try:
+            result = subprocess.run([engine_path, "--help"], **kwargs)
+            _FIT_SUPPORT[engine_path] = "--fit" in (result.stdout + result.stderr)
+        except (OSError, subprocess.SubprocessError):
+            _FIT_SUPPORT[engine_path] = False
+    return _FIT_SUPPORT[engine_path]
+
+
+def estimate_gpu_layers(model_bytes: int, block_count: int, free_vram_gb: float, reserve_gb: float = 2.5) -> int:
+    """Fallback split for older llama.cpp builds: how many layers fit in free graphics memory.
+
+    reserve_gb covers the context cache and working buffers. Returns 999 (all) when the
+    whole model fits, 0 when no card memory is known.
+    """
+    if free_vram_gb <= 0 or block_count <= 0:
+        return 0
+    budget = (free_vram_gb - reserve_gb) * 1024**3
+    if model_bytes <= budget:
+        return 999
+    per_layer = model_bytes / (block_count + 2)
+    return max(0, int(budget // per_layer))
+
+
+def build_args(engine_path: str, model_path: str, port: int, settings: dict[str, Any], *, auto_layers: int | None = None) -> list[str]:
+    """auto_layers: when gpu_layers is -1, None means llama.cpp fits the split itself (--fit on);
+    a number is the engine's own estimate for builds without --fit."""
     slots = int(settings.get("parallel_agents", 1))
+    layers = int(settings["gpu_layers"])
     args = [
         engine_path,
         "--model", model_path,
@@ -79,10 +114,15 @@ def build_args(engine_path: str, model_path: str, port: int, settings: dict[str,
         # llama-server shares the context between slots, so give each slot the full size.
         "--ctx-size", str(int(settings["context_size"]) * slots),
         "--parallel", str(slots),
-        "--n-gpu-layers", str(int(settings["gpu_layers"])),
         "--jinja",
         "--alias", "local",
     ]
+    if layers >= 0:
+        args += ["--n-gpu-layers", str(layers)]
+    elif auto_layers is None:
+        args += ["--fit", "on"]
+    else:
+        args += ["--n-gpu-layers", str(auto_layers)]
     if int(settings.get("cpu_moe_layers") or 0) > 0:
         args += ["--n-cpu-moe", str(int(settings["cpu_moe_layers"]))]
     if int(settings.get("threads") or 0) > 0:
@@ -173,7 +213,12 @@ class EngineManager:
                 return self.status()
             self.port = free_port()
             self.model_name = model.name
-            args = build_args(str(engine), model.path, self.port, settings)
+            auto_layers = None
+            if int(settings["gpu_layers"]) < 0 and not supports_fit(str(engine)):
+                from .hardware import free_vram_gb
+                from .models import gguf_block_count
+                auto_layers = estimate_gpu_layers(model.bytes, gguf_block_count(Path(model.path)), free_vram_gb())
+            args = build_args(str(engine), model.path, self.port, settings, auto_layers=auto_layers)
             self._log = (self.home / "engine.log").open("ab")
             kwargs: dict[str, Any] = {"stdout": self._log, "stderr": subprocess.STDOUT, "stdin": subprocess.DEVNULL, "cwd": str(engine.parent)}
             if sys.platform == "win32":

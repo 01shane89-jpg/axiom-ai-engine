@@ -26,7 +26,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "external_model": "",
     "active_model_id": "",
     "context_size": 16384,
-    "gpu_layers": 99,
+    # -1 = auto: llama.cpp fits as many layers on the graphics card as its free memory
+    # allows and keeps the rest in normal memory. A number forces that many layers.
+    "gpu_layers": -1,
     # For mixture-of-experts models (Qwen3 Coder 30B A3B, gpt-oss): how many layers keep
     # their experts in normal memory instead of the graphics card. Lets a big model run
     # on an 8 GB card. 0 = everything on the card.
@@ -67,7 +69,7 @@ TTS_MODES = ("system", "piper", "kokoro", "off")
 
 SETTING_LIMITS: dict[str, tuple[int, int]] = {
     "context_size": (2048, 262144),
-    "gpu_layers": (0, 999),
+    "gpu_layers": (-1, 999),
     "cpu_moe_layers": (0, 200),
     "threads": (0, 256),
     "max_output_tokens": (64, 32768),

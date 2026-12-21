@@ -55,6 +55,22 @@ def _nvidia_gpus() -> list[dict[str, Any]]:
     return gpus
 
 
+def free_vram_gb() -> float:
+    """Free memory on the first NVIDIA card right now (0 when unknown)."""
+    tool = shutil.which("nvidia-smi")
+    if not tool and sys.platform == "win32":
+        candidate = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "nvidia-smi.exe")
+        tool = candidate if os.path.exists(candidate) else None
+    if not tool:
+        return 0.0
+    for line in _run([tool, "--query-gpu=memory.free", "--format=csv,noheader,nounits"]).strip().splitlines():
+        try:
+            return round(int(line.strip()) / 1024, 2)
+        except ValueError:
+            continue
+    return 0.0
+
+
 def _windows_gpus() -> list[dict[str, Any]]:
     if sys.platform != "win32":
         return []

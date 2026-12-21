@@ -96,7 +96,7 @@
     <section class="card grid">
       <h3>Tuning</h3>
       <label>Context size (tokens)<input id="context_size" type="number" min="2048" max="262144" step="1024"></label>
-      <label>Layers on graphics card<input id="gpu_layers" type="number" min="0" max="999"></label>
+      <label>Layers on graphics card (-1 = automatic: fit what the card holds, rest in memory)<input id="gpu_layers" type="number" min="-1" max="999"></label>
       <label>Expert layers kept in memory (MoE models)<input id="cpu_moe_layers" type="number" min="0" max="200"></label>
       <label>Helpers thinking at once<input id="parallel_agents" type="number" min="1" max="4"></label>
       <label>Steps per agent per message<input id="max_steps_per_turn" type="number" min="1" max="60"></label>

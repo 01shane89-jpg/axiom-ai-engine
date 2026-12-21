@@ -486,7 +486,7 @@ $("open-settings").addEventListener("click", async () => {
     $("hardware-text").textContent = `${gpu}; ${hw.ram_gb} GB of memory; ${hw.cpu_threads} processor threads. Suggested model: ${hw.suggestion.name} (about ${hw.suggestion.file_gb} GB). ${hw.suggestion.why}`;
     $("apply-tuning")?.remove();
     const apply = el("button", { id: "apply-tuning", class: "link", type: "button", text: "Use the suggested tuning" });
-    apply.addEventListener("click", () => { $("gpu_layers").value = 99; $("cpu_moe_layers").value = hw.suggestion.cpu_moe_layers || 0; apply.textContent = "Applied. Press Save."; });
+    apply.addEventListener("click", () => { $("gpu_layers").value = -1; $("cpu_moe_layers").value = hw.suggestion.cpu_moe_layers || 0; apply.textContent = "Applied. Press Save."; });
     $("hardware-text").after(apply);
   } catch (error) { $("hardware-text").textContent = "Could not read the hardware."; }
 });
