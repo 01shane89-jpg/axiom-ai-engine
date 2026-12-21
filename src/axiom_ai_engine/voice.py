@@ -511,6 +511,74 @@ INDONESIAN_WORDS = set(
 )
 
 
+def piper_phoneme_ids(phonemes: str, config: dict[str, Any]) -> list[int]:
+    """Piper's id sequence: ^ _ p1 _ p2 _ ... $. Newer voices (Piper 1.5) also have
+    two-letter sounds like "aɪ"; those are matched first, longest first."""
+    id_map: dict[str, list[int]] = config.get("phoneme_id_map") or {}
+    multi = sorted((key for key in id_map if len(key) > 1), key=len, reverse=True)
+    pad = id_map.get("_", [0])
+    ids: list[int] = list(id_map.get("^", [1])) + list(pad)
+    index = 0
+    while index < len(phonemes):
+        token = next((key for key in multi if phonemes.startswith(key, index)), phonemes[index])
+        index += len(token)
+        if token in id_map:
+            ids.extend(id_map[token])
+            ids.extend(pad)
+    ids.extend(id_map.get("$", [2]))
+    return ids
+
+
+class PiperOnnx:
+    """Runs a Piper .onnx voice in Python (onnxruntime + espeak-ng, both already
+    installed with Kokoro). Needed for voices made with Piper 1.5, which the 2023
+    piper.exe cannot load ("aɪ is not a single codepoint")."""
+
+    def __init__(self, model: Path) -> None:
+        try:
+            import numpy
+            import onnxruntime
+            from kokoro_onnx.tokenizer import Tokenizer
+        except ImportError as error:
+            raise VoiceError("This voice needs Kokoro's parts installed. Run: pip install kokoro-onnx") from error
+        config_path = Path(str(model) + ".json")
+        try:
+            self.config = json.loads(config_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as error:
+            raise VoiceError(f"The voice's settings file is missing: {config_path.name}") from error
+        Tokenizer()  # points phonemizer at the espeak-ng that ships with Kokoro
+        self.numpy = numpy
+        self.session = onnxruntime.InferenceSession(str(model), providers=["CPUExecutionProvider"])
+        self.inputs = {item.name for item in self.session.get_inputs()}
+        self.lock = threading.Lock()
+
+    def phonemize(self, text: str) -> str:
+        import phonemizer
+        from kokoro_onnx.tokenizer import _espeak_lock
+
+        language = (self.config.get("espeak") or {}).get("voice") or "en-us"
+        with _espeak_lock:
+            return phonemizer.phonemize(text, language, preserve_punctuation=True, with_stress=True).strip()
+
+    def speak(self, text: str, speed: float = 1.0) -> bytes:
+        numpy = self.numpy
+        inference = self.config.get("inference") or {}
+        ids = piper_phoneme_ids(self.phonemize(text), self.config)
+        feed: dict[str, Any] = {
+            "input": numpy.array([ids], dtype=numpy.int64),
+            "input_lengths": numpy.array([len(ids)], dtype=numpy.int64),
+            "scales": numpy.array([inference.get("noise_scale", 0.667), float(inference.get("length_scale", 1.0)) / max(0.25, speed), inference.get("noise_w", 0.8)], dtype=numpy.float32),
+        }
+        if "sid" in self.inputs:
+            feed["sid"] = numpy.array([int(self.config.get("default_speaker_id") or 0)], dtype=numpy.int64)
+        with self.lock:
+            try:
+                audio = self.session.run(None, feed)[0]
+            except Exception as error:  # noqa: BLE001
+                raise VoiceError(f"The voice could not speak that: {error}") from error
+        return float_samples_to_wav(audio, int((self.config.get("audio") or {}).get("sample_rate", 22050)))
+
+
 def looks_indonesian(text: str) -> bool:
     words = re.findall(r"[a-zA-Z]+", str(text or "").lower())
     if not words:
@@ -528,6 +596,7 @@ class TextToSpeech:
         self._lock = threading.Lock()
         self._kokoro = None
         self._kokoro_files: tuple[str, str] = ("", "")
+        self._onnx_voices: dict[str, Any] = {}
         self.voicea = LocalVoiceServer(home)
 
     def _kokoro_engine(self, settings: dict[str, Any]) -> Any:
@@ -567,8 +636,9 @@ class TextToSpeech:
         speed = float(settings.get("voice_speed") or 1.0)
         indonesian = str(settings.get("voice_indonesian_model") or "")
         if indonesian and mode != "off" and looks_indonesian(text):
-            # Indonesian is read by its own Piper voice, whatever the main voice is.
-            return self._piper(text, {**settings, "voice_piper_model": indonesian}, speed)
+            # Indonesian is read by its own Piper voice, whatever the main voice is. It runs
+            # in Python, so no piper.exe is needed (and Piper 1.5 voices work).
+            return self._piper_onnx(Path(indonesian), text, speed)
         if mode == "kokoro":
             with self._lock:
                 engine = self._kokoro_engine(settings)
@@ -584,6 +654,15 @@ class TextToSpeech:
         if mode == "voicea":
             return self.voicea.speak(text, settings)
         raise VoiceError("Spoken replies use the system voice, which plays in the window.")
+
+    def _piper_onnx(self, model: Path, text: str, speed: float) -> bytes:
+        if not model.is_file() or model.suffix.lower() != ".onnx":
+            raise VoiceError("Pick the Indonesian voice (.onnx) in Settings > Voice.")
+        with self._lock:
+            if self._onnx_voices.get(str(model)) is None:
+                self._onnx_voices = {str(model): PiperOnnx(model)}  # keep one loaded
+            engine = self._onnx_voices[str(model)]
+        return engine.speak(text, speed)
 
     def _piper(self, text: str, settings: dict[str, Any], speed: float) -> bytes:
         program = Path(str(settings.get("voice_piper_path") or ""))

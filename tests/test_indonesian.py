@@ -19,7 +19,7 @@ def test_indonesian_is_recognised_and_english_is_not():
 def test_indonesian_text_goes_to_the_indonesian_voice(home, monkeypatch):
     tts = TextToSpeech(home)
     used = []
-    monkeypatch.setattr(tts, "_piper", lambda text, settings, speed: used.append(settings["voice_piper_model"]) or b"RIFF")
+    monkeypatch.setattr(tts, "_piper_onnx", lambda model, text, speed: used.append(model.as_posix()) or b"RIFF")
     settings = {**validate_settings({}), "voice_tts": "kokoro", "voice_indonesian_model": "C:/voices/id_ID-news_tts-medium.onnx"}
     monkeypatch.setattr(tts, "_kokoro_engine", lambda settings: (_ for _ in ()).throw(voice.VoiceError("kokoro used")))
     assert tts.synthesize("Terima kasih, sampai jumpa besok.", settings) == b"RIFF"
@@ -42,3 +42,11 @@ def test_indonesian_text_goes_to_the_indonesian_voice(home, monkeypatch):
     except voice.VoiceError:
         pass
     assert used == []
+
+
+def test_piper_ids_use_two_letter_sounds_first():
+    config = {"phoneme_id_map": {"^": [1], "_": [0], "$": [2], "a": [10], "ɪ": [11], "aɪ": [20], "k": [5]}}
+    assert voice.piper_phoneme_ids("kaɪ", config) == [1, 0, 5, 0, 20, 0, 2]
+    assert voice.piper_phoneme_ids("ka", config) == [1, 0, 5, 0, 10, 0, 2]
+    # Unknown sounds are skipped rather than failing the whole line.
+    assert voice.piper_phoneme_ids("k?", config) == [1, 0, 5, 0, 2]
