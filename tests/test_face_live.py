@@ -16,6 +16,9 @@ import wave
 
 import pytest
 
+from pathlib import Path
+
+from axiom_ai_engine import face_live
 from axiom_ai_engine.face_live import FaceError, LiveFace, check_runtime, pad_wav_to_frames
 from test_server import app, request  # noqa: F401  (fixture)
 
@@ -64,13 +67,17 @@ def make_wav(seconds: float, rate: int = 24000) -> bytes:
 
 
 @pytest.fixture
-def runtime(tmp_path):
+def runtime(tmp_path, monkeypatch):
     folder = tmp_path / "avatar-ditto"
     (folder / "live").mkdir(parents=True)
     (folder / "live" / "face.py").write_text(FAKE_FACE)
     scripts = folder / ".venv" / ("Scripts" if os.name == "nt" else "bin")
     scripts.mkdir(parents=True)
-    os.symlink(sys.executable, scripts / ("python.exe" if os.name == "nt" else "python"))
+    (scripts / ("python.exe" if os.name == "nt" else "python")).write_bytes(b"")
+    # The runtime's own Python is found by path; run this Python in its place (Windows
+    # can't make the link a real runtime would have).
+    found = face_live.runtime_python
+    monkeypatch.setattr(face_live, "runtime_python", lambda path: found(path) and Path(sys.executable))
     return folder
 
 
@@ -110,6 +117,9 @@ def test_runtime_folder_is_checked(tmp_path, runtime):
         check_runtime(str(tmp_path))  # no live/face.py
     python, live = check_runtime(str(runtime))
     assert live == runtime / "live" and python.exists()
+    (runtime / ".venv").rename(runtime / "no-venv")
+    with pytest.raises(FaceError):
+        check_runtime(str(runtime))  # no Python in the runtime
 
 
 def test_reply_frames_follow_the_sound_in_order(home, runtime):
