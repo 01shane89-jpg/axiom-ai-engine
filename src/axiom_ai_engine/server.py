@@ -28,6 +28,7 @@ from .config import SettingsError, SettingsStore
 from .engine import EngineError, EngineManager, list_external_models
 from .folders import FileTools, FolderError, FolderRegistry
 from .hardware import detect
+from .jobs import GpuArbiter, Handler, JobError, JobQueue
 from .llm import ChatClient, LLMError
 from .models import ModelError, ModelLibrary, default_search_folders, find_gguf_files
 from .store import ConversationStore
@@ -74,7 +75,7 @@ def _compact_history(history: list[dict[str, Any]], limit: int = 4000) -> list[d
 
 
 class Services:
-    def __init__(self, home: Path, *, client_factory: Callable[[str, str, dict[str, Any]], ChatClient] | None = None) -> None:
+    def __init__(self, home: Path, *, client_factory: Callable[[str, str, dict[str, Any]], ChatClient] | None = None, job_handlers: dict[str, Handler] | None = None) -> None:
         self.home = home
         self.settings = SettingsStore(home)
         self.folders = FolderRegistry(home)
@@ -86,6 +87,8 @@ class Services:
         self.engine = EngineManager(home, self.library)
         self.stt = SpeechToText(home)
         self.tts = TextToSpeech(home)
+        self.arbiter = GpuArbiter(self.engine.yield_gpu, self.engine.resume_after_gpu)
+        self.jobs = JobQueue(home, self.arbiter, job_handlers)
         self.runs: dict[str, Run] = {}
         self.active_by_conversation: dict[str, str] = {}
         self._lock = threading.Lock()
@@ -106,6 +109,7 @@ class Services:
             "models": [asdict(entry) for entry in self.library.list()],
             "folders": [asdict(grant) for grant in self.folders.list()],
             "conversations": self.conversations.list(),
+            "jobs": self.jobs.list()[:20],
         }
 
     def start_chat(self, conversation_id: str, text: str) -> Run:
@@ -115,6 +119,8 @@ class Services:
         if len(text) > 100_000:
             raise ApiError(400, "That message is too long.")
         conversation = self.conversations.get(conversation_id)
+        if self.engine.status()["state"] == "paused":
+            raise ApiError(409, "The graphics card is busy with a job (see Jobs). Chat comes back when it finishes.")
         if self.engine.status()["state"] != "ready":
             raise ApiError(409, "Start the engine first (top right).")
         settings = self.settings.load()
@@ -318,6 +324,20 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
             raise ApiError(400, str(error)) from error
         return RawResponse(audio, "audio/wav")
 
+    @route("GET", "/api/jobs")
+    def list_jobs(body: dict, query: dict) -> Any:
+        return {"jobs": services.jobs.list(), "gpu_busy_with": services.arbiter.busy_with()}
+
+    @route("GET", "/api/jobs/(?P<job_id>j[0-9a-f]{12})")
+    def get_job(body: dict, query: dict, job_id: str) -> Any:
+        return services.jobs.get(job_id)
+
+    @route("POST", "/api/jobs/(?P<job_id>j[0-9a-f]{12})/cancel")
+    def cancel_job(body: dict, query: dict, job_id: str) -> Any:
+        job = services.jobs.cancel(job_id)
+        services.audit.record("job_cancel", job_id=job_id, kind=job["kind"])
+        return job
+
     @route("GET", "/api/audit")
     def audit_tail(body: dict, query: dict) -> Any:
         return {"entries": services.audit.tail()}
@@ -409,7 +429,7 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
                         self._json(error.status, {"error": error.message})
                     except KeyError as error:
                         self._json(HTTPStatus.NOT_FOUND, {"error": str(error).strip("'")})
-                    except (ValueError, LLMError) as error:
+                    except (ValueError, LLMError, JobError) as error:
                         self._json(HTTPStatus.BAD_REQUEST, {"error": str(error)})
                     return
             self._json(HTTPStatus.NOT_FOUND, {"error": "Not found."})

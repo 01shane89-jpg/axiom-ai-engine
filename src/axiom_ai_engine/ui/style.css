@@ -116,3 +116,13 @@ button.mic.working { opacity: 0.7; }
 #speak-toggle[aria-pressed="true"] { border-color: var(--ok); color: var(--ok); }
 .row.end { align-items: flex-end; }
 .row.end button { margin-bottom: 10px; }
+
+/* ---- jobs ---- */
+.jobs .job { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; padding: 6px 8px; }
+.jobs .job-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.jobs .job-stage { grid-column: 1 / -1; color: var(--muted); font-size: var(--fs-1); }
+.jobs .job.failed .job-stage { color: var(--bad); }
+.jobs progress { grid-column: 1 / -1; width: 100%; height: 6px; }
+.pill.paused::before { content: "‖ "; color: var(--warn); }
+.jobs .job > button { grid-column: 2; grid-row: 1; align-self: start; padding: 0 4px; }
+.jobs #job-list { max-height: 30vh; overflow-y: auto; }

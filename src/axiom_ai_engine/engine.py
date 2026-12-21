@@ -103,6 +103,8 @@ class EngineManager:
         self.model_name = ""
         self.mode = "managed"
         self.external_url = ""
+        self._last_settings: dict[str, Any] | None = None
+        self.paused_for_job = False
 
     @property
     def base_url(self) -> str:
@@ -115,10 +117,32 @@ class EngineManager:
             self.state, self.error = "failed", f"The engine stopped unexpectedly (code {self._process.returncode}). See engine.log."
         return {"state": self.state, "error": self.error, "mode": self.mode, "model": self.model_name, "url": self.base_url if self.state == "ready" else ""}
 
+    def yield_gpu(self) -> bool:
+        """Unload the chat model so a job can use the graphics card. True if it was loaded."""
+
+        if self.mode != "managed" or self.state not in ("starting", "ready"):
+            return False
+        self.stop()
+        self.paused_for_job = True
+        self.state = "paused"
+        return True
+
+    def resume_after_gpu(self) -> None:
+        if not self.paused_for_job:
+            return
+        self.paused_for_job = False
+        self.state = "stopped"
+        if self._last_settings is not None:
+            self.start(self._last_settings)
+
     def start(self, settings: dict[str, Any], *, wait: bool = False) -> dict[str, Any]:
         with self._lock:
             if self.state in ("starting", "ready"):
                 return self.status()
+            if self.state == "paused":
+                self.error = "The graphics card is busy with a job. Chat comes back when it finishes."
+                return self.status()
+            self._last_settings = dict(settings)
             self.mode = settings["engine_mode"]
             self.error = ""
             if self.mode == "external":
@@ -197,4 +221,5 @@ class EngineManager:
                 self._log.close()
                 self._log = None
             self.state, self.error = "stopped", ""
+            self.paused_for_job = False
             return self.status()

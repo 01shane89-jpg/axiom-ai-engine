@@ -60,6 +60,7 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         return 0
     finally:
+        services.jobs.stop()
         services.engine.stop()
         services.stt.stop()
         server.stop()
