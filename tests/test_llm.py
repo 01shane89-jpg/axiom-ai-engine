@@ -49,3 +49,35 @@ def test_client_refuses_remote_servers_and_reports_unreachable():
     client = ChatClient("http://127.0.0.1:9", timeout=2)
     with pytest.raises(LLMError):
         client.chat([{"role": "user", "content": "hi"}])
+
+
+class CutOffModel(BaseHTTPRequestHandler):
+    seen: list = []
+
+    def log_message(self, *args):
+        return
+
+    def do_POST(self):
+        CutOffModel.seen.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+        reply = {"choices": [{"message": {"content": "", "reasoning_content": "hmm " * 50}, "finish_reason": "length"}]}
+        data = json.dumps(reply).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+def test_thinking_is_off_by_default_and_an_empty_cut_off_answer_is_an_error():
+    server = HTTPServer(("127.0.0.1", 0), CutOffModel)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{server.server_address[1]}"
+        with pytest.raises(LLMError, match="whole answer length"):
+            ChatClient(url, max_tokens=64).chat([{"role": "user", "content": "hi"}])
+        assert CutOffModel.seen[0]["chat_template_kwargs"] == {"enable_thinking": False}
+        with pytest.raises(LLMError, match="think first"):
+            ChatClient(url, max_tokens=64, thinking=True).chat([{"role": "user", "content": "hi"}])
+        assert CutOffModel.seen[1]["chat_template_kwargs"] == {"enable_thinking": True}
+    finally:
+        server.shutdown()

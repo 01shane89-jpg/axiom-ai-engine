@@ -455,6 +455,7 @@ function fillSettings() {
   $("external-url").value = settings.external_url;
   $("external-model").value = settings.external_model || "";
   for (const name of NUMBER_FIELDS) $(name).value = settings[name];
+  $("model_thinking").checked = Boolean(settings.model_thinking);
   toggleEngineRows();
   renderModels();
   fillVoiceSettings();
@@ -539,6 +540,7 @@ async function saveSettings() {
     active_model_id: chosen ? chosen.value : state.data.settings.active_model_id,
   };
   for (const name of NUMBER_FIELDS) body[name] = Number($(name).value);
+  body.model_thinking = $("model_thinking").checked;
   Object.assign(body, voiceSettingsBody());
   try {
     await api("POST", "/api/settings", body);

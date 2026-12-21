@@ -15,7 +15,7 @@ class LLMError(RuntimeError):
 
 
 class ChatClient:
-    def __init__(self, base_url: str, model: str = "local", *, temperature: float = 0.3, max_tokens: int = 2048, timeout: float = 600) -> None:
+    def __init__(self, base_url: str, model: str = "local", *, temperature: float = 0.3, max_tokens: int = 2048, timeout: float = 600, thinking: bool = False) -> None:
         parts = urlsplit(base_url)
         if parts.scheme != "http" or parts.hostname not in {"127.0.0.1", "localhost", "::1"}:
             raise LLMError("The model must run on this computer.")
@@ -24,6 +24,9 @@ class ChatClient:
         self.temperature = temperature
         self.max_tokens = max_tokens
         self.timeout = timeout
+        # Reasoning models (Qwen3 and later) think before answering. Off by default: the
+        # thinking counts against the answer length and can use all of it.
+        self.thinking = thinking
 
     def chat(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None) -> dict[str, Any]:
         body: dict[str, Any] = {
@@ -32,6 +35,7 @@ class ChatClient:
             "temperature": self.temperature,
             "max_tokens": self.max_tokens,
             "stream": False,
+            "chat_template_kwargs": {"enable_thinking": self.thinking},
         }
         if tools:
             body["tools"] = tools
@@ -58,6 +62,12 @@ class ChatClient:
             message = payload["choices"][0]["message"]
         except (KeyError, IndexError, TypeError) as error:
             raise LLMError("The model server's answer had no message.") from error
+        finish = (payload["choices"][0] or {}).get("finish_reason")
+        if finish == "length" and not (message.get("content") or "").strip() and not message.get("tool_calls"):
+            raise LLMError(
+                f"The model used its whole answer length ({self.max_tokens} tokens) before writing anything"
+                + (", most likely on thinking. Turn off \"Let the model think first\" or raise \"Longest answer\" in Settings." if self.thinking else ". Raise \"Longest answer\" in Settings.")
+            )
         calls = []
         for index, call in enumerate(message.get("tool_calls") or []):
             function = call.get("function") or {}
