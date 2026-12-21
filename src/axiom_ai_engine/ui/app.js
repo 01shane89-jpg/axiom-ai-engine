@@ -1187,6 +1187,7 @@ function playBlob(blob) {
     if (voice.url) URL.revokeObjectURL(voice.url);
     voice.url = URL.createObjectURL(blob);
     voice.audio = new Audio(voice.url);
+    AxiomAvatar.follow(voice.audio);
     voice.audioDone = resolve;
     voice.audio.onended = resolve;
     voice.audio.onerror = resolve;
@@ -1340,3 +1341,24 @@ $("voice-test").addEventListener("click", async () => {
 });
 
 refresh().then(() => { renderConversation(null); renderSpeakToggle(); pollJobs(); loadModelChoices(); }).catch((error) => alertInline(error.message));
+
+// The avatar in the top bar shows what the engine is doing. Click it to show it bigger.
+function avatarMode() {
+  const engine = state.data?.engine?.state;
+  if (voice.speaking) return "speaking";
+  if (voice.recording || convo.phase === "listening" || convo.phase === "hearing") return "listening";
+  if (state.runId || voice.busy || convo.phase === "thinking" || engine === "starting") return "thinking";
+  return engine === "ready" ? "idle" : "off";
+}
+
+function setAvatarBig(big) {
+  const button = $("avatar");
+  button.classList.toggle("big", big);
+  button.setAttribute("aria-pressed", big ? "true" : "false");
+  button.title = big ? "Show the avatar smaller" : "Show the avatar bigger";
+  try { localStorage.setItem("axiom-avatar-big", big ? "1" : "0"); } catch (error) { /* not saved */ }
+}
+
+$("avatar").addEventListener("click", () => setAvatarBig(!$("avatar").classList.contains("big")));
+try { setAvatarBig(localStorage.getItem("axiom-avatar-big") === "1"); } catch (error) { setAvatarBig(false); }
+AxiomAvatar.mount($("avatar-canvas"), avatarMode);
