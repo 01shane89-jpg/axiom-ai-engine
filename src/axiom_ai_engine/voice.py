@@ -353,6 +353,7 @@ class LocalVoiceServer:
         self.port = 0
         self.state = "stopped"
         self.detail = ""
+        self.script = Path(__file__).with_name("qwen_tts_server.py")
 
     def status(self) -> dict[str, Any]:
         return {"state": self.state, "detail": self.detail}
@@ -390,8 +391,7 @@ class LocalVoiceServer:
             if not running or signature != self._signature:
                 self._stop_locked()
                 self.port = free_port()
-                script = Path(__file__).with_name("qwen_tts_server.py")
-                args = [str(python), str(script), "--folder", str(folder), "--port", str(self.port)]
+                args = [str(python), str(self.script), "--folder", str(folder), "--port", str(self.port)]
                 if speaker:
                     args += ["--speaker", speaker]
                 if settings.get("voice_voicea_gpu"):
