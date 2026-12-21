@@ -34,7 +34,7 @@ from .plugins import PluginBroker, PluginError
 from .skills import SkillError, SkillLibrary
 from .models import ModelError, ModelLibrary, default_search_folders, find_gguf_files, find_llama_server
 from .store import ConversationStore, ProjectStore
-from .voice import MAX_AUDIO_BYTES, SpeechToText, TextToSpeech, VoiceError, kokoro_available, silent_wav, speech_chunks
+from .voice import KOKORO_NAME, MAX_AUDIO_BYTES, SpeechToText, TextToSpeech, VoiceError, describe_kokoro_voice, kokoro_available, silent_wav, speech_chunks
 
 MAX_BODY_BYTES = 2 * 1024 * 1024
 STATIC_FILES = {
@@ -256,9 +256,13 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
     @route("POST", "/api/settings")
     def post_settings(body: dict, query: dict) -> Any:
         try:
-            return services.settings.update(body)
+            saved = services.settings.update(body)
         except SettingsError as error:
             raise ApiError(400, str(error)) from error
+        if saved["voice_tts"] != "voicea":
+            # Your own voice holds several GB of memory while it runs; free it when unused.
+            services.tts.voicea.stop()
+        return saved
 
     @route("POST", "/api/engine/start")
     def engine_start(body: dict, query: dict) -> Any:
@@ -503,10 +507,36 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
     def voice_script(body: dict, query: dict) -> Any:
         return {"chunks": speech_chunks(str(body.get("text") or "")[:200_000])}
 
+    @route("GET", "/api/voice/voices")
+    def voice_list(body: dict, query: dict) -> Any:
+        settings = services.settings.load()
+        kokoro_ready = bool(settings["voice_kokoro_model"] and settings["voice_kokoro_voices"]) and kokoro_available()
+        names = services.tts.kokoro_voices(settings) if kokoro_ready else []
+        return {
+            "current": {"voice_tts": settings["voice_tts"], "voice_kokoro_voice": settings["voice_kokoro_voice"]},
+            "kokoro": {"ready": bool(names), "voices": [describe_kokoro_voice(name) for name in names]},
+            "voicea": {"configured": bool(settings["voice_voicea_python"] and settings["voice_voicea_folder"]), **services.tts.voicea.status()},
+        }
+
     @route("POST", "/api/voice/speak")
     def voice_speak(body: dict, query: dict) -> Any:
+        settings = services.settings.load()
+        # "try": hear a voice before picking it, without saving anything.
+        trial = body.get("try")
+        if trial is not None:
+            if not isinstance(trial, dict):
+                raise ApiError(400, "try must be an object.")
+            mode = trial.get("voice_tts", settings["voice_tts"])
+            if mode not in ("kokoro", "piper", "voicea"):
+                raise ApiError(400, "Only Kokoro, Piper or your own voice can be tried here.")
+            settings = {**settings, "voice_tts": mode}
+            if "voice_kokoro_voice" in trial:
+                name = str(trial["voice_kokoro_voice"] or "")
+                if not KOKORO_NAME.match(name):
+                    raise ApiError(400, "Kokoro voice names look like 'af_heart'.")
+                settings["voice_kokoro_voice"] = name
         try:
-            audio = services.tts.synthesize(str(body.get("text") or ""), services.settings.load())
+            audio = services.tts.synthesize(str(body.get("text") or ""), settings)
         except VoiceError as error:
             raise ApiError(400, str(error)) from error
         return RawResponse(audio, "audio/wav")

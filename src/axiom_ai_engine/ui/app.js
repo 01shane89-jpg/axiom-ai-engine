@@ -752,6 +752,105 @@ async function renderExtensions() {
   }
 }
 
+// ---- voices: pick and hear the voice that reads answers -----------------------------
+const SAMPLE_LINES = {
+  "American English": "Hello. This is how I will sound when I read my answers to you.",
+  "British English": "Hello. This is how I will sound when I read my answers to you.",
+  Spanish: "Hola. Así sonaré cuando lea mis respuestas.",
+  French: "Bonjour. Voici ma voix quand je lis mes réponses.",
+  Hindi: "नमस्ते। मैं आपके उत्तर इस आवाज़ में पढ़ूँगा।",
+  Italian: "Ciao. Questa è la mia voce quando leggo le risposte.",
+  Japanese: "こんにちは。これが答えを読むときの私の声です。",
+  "Brazilian Portuguese": "Olá. Esta é a minha voz quando leio as respostas.",
+  "Mandarin Chinese": "你好。这是我朗读回答时的声音。",
+};
+const OWN_VOICE_LINE = "Hello. This is my own voice, reading the answer to you.";
+
+async function useVoice(changes) {
+  try {
+    await api("POST", "/api/settings", { ...state.data.settings, ...changes });
+    await refresh();
+    $("voices-error").textContent = "";
+  } catch (error) { $("voices-error").textContent = error.message; }
+}
+
+async function tryVoice(button, text, trial) {
+  const label = button.textContent;
+  button.disabled = true;
+  button.textContent = "…";
+  try {
+    stopSpeaking();
+    voice.speakToken += 1;
+    voice.speaking = true;
+    $("stop-speaking").hidden = false;
+    await playBlob(await apiSpeech(text, trial));
+  } catch (error) { $("voices-error").textContent = error.message; }
+  finally {
+    voice.speaking = false;
+    $("stop-speaking").hidden = true;
+    button.disabled = false;
+    button.textContent = label;
+  }
+}
+
+function voiceRow({ id, label, detail, checked, onpick, onplay }) {
+  const radio = el("input", { type: "radio", name: "answer-voice", id, checked });
+  radio.addEventListener("change", () => { if (radio.checked) onpick(); });
+  const row = el("li", { class: "voice-row" }, radio, el("label", { for: id, text: label }));
+  if (detail) row.append(el("span", { class: "hint", text: detail }));
+  if (onplay) {
+    const play = el("button", { class: "ghost play", type: "button", text: "▶", "aria-label": `Hear ${label}` });
+    play.addEventListener("click", () => onplay(play));
+    row.append(play);
+  }
+  return row;
+}
+
+async function renderVoices() {
+  const data = await api("GET", "/api/voice/voices");
+  const current = data.current;
+  const box = $("voice-groups");
+  box.replaceChildren();
+  const own = el("ul", { class: "voice-list" }, voiceRow({
+    id: "voice-own", label: "Your own voice",
+    detail: !data.voicea.configured ? "Not set up yet: Settings > Voice > Your own voice." : data.voicea.state === "ready" ? "Loaded." : data.voicea.state === "failed" ? data.voicea.detail : "Loads the first time it speaks (can take a few minutes). Slow on the processor: better for reading answers than for conversation mode.",
+    checked: current.voice_tts === "voicea",
+    onpick: () => useVoice({ voice_tts: "voicea" }),
+    onplay: data.voicea.configured ? (button) => tryVoice(button, OWN_VOICE_LINE, { voice_tts: "voicea" }) : null,
+  }));
+  box.append(el("section", { class: "card" }, el("h3", { text: "Your own voice" }), own));
+  const groups = new Map();
+  for (const item of data.kokoro.voices) {
+    if (!groups.has(item.language)) groups.set(item.language, []);
+    groups.get(item.language).push(item);
+  }
+  const kokoro = el("section", { class: "card" }, el("h3", { text: "Kokoro voices" }));
+  if (!data.kokoro.ready) kokoro.append(el("p", { class: "hint", text: "Kokoro isn't set up yet: Settings > Voice > Voice for answers > Kokoro." }));
+  for (const [language, items] of groups) {
+    const list = el("ul", { class: "voice-list" });
+    for (const item of items) {
+      list.append(voiceRow({
+        id: `voice-${item.name}`, label: `${item.label}${item.gender ? ` (${item.gender})` : ""}`,
+        checked: current.voice_tts === "kokoro" && current.voice_kokoro_voice === item.name,
+        onpick: () => useVoice({ voice_tts: "kokoro", voice_kokoro_voice: item.name }),
+        onplay: (button) => tryVoice(button, SAMPLE_LINES[item.language] || SAMPLE_LINES["American English"], { voice_tts: "kokoro", voice_kokoro_voice: item.name }),
+      }));
+    }
+    kokoro.append(el("details", { open: language === "American English" || language === "British English" || items.some((item) => item.name === current.voice_kokoro_voice) }, el("summary", { text: `${language} · ${items.length}` }), list));
+  }
+  box.append(kokoro);
+  const windows = el("ul", { class: "voice-list" },
+    voiceRow({ id: "voice-system", label: "Windows voice", detail: "Built into Windows. Pick which one in Settings > Voice.", checked: current.voice_tts === "system", onpick: () => useVoice({ voice_tts: "system" }) }),
+    voiceRow({ id: "voice-off", label: "No spoken answers", checked: current.voice_tts === "off", onpick: () => useVoice({ voice_tts: "off" }) }));
+  box.append(el("section", { class: "card" }, el("h3", { text: "Other" }), windows));
+}
+
+$("open-voices").addEventListener("click", async () => {
+  $("voices-error").textContent = "";
+  try { await renderVoices(); } catch (error) { alertInline(error.message); return; }
+  $("voices-dialog").showModal();
+});
+
 $("open-extensions").addEventListener("click", async () => {
   $("extensions-error").textContent = "";
   try { await renderExtensions(); } catch (error) { alertInline(error.message); return; }
@@ -793,8 +892,8 @@ async function apiAudio(path, blob) {
   return payload;
 }
 
-async function apiSpeech(text) {
-  const response = await fetch("/api/voice/speak", { method: "POST", headers: { "X-Axiom-Token": TOKEN, "Content-Type": "application/json" }, body: JSON.stringify({ text }) });
+async function apiSpeech(text, trial = null) {
+  const response = await fetch("/api/voice/speak", { method: "POST", headers: { "X-Axiom-Token": TOKEN, "Content-Type": "application/json" }, body: JSON.stringify(trial ? { text, try: trial } : { text }) });
   if (!response.ok) {
     const payload = await response.json().catch(() => ({}));
     throw new Error(payload.error || `Request failed (${response.status})`);
@@ -1187,8 +1286,8 @@ $("speak-toggle").addEventListener("click", async () => {
   } catch (error) { alertInline(error.message); }
 });
 
-const VOICE_TEXT_FIELDS = ["voice_stt_path", "voice_stt_model", "voice_language", "voice_piper_path", "voice_piper_model", "voice_kokoro_model", "voice_kokoro_voices", "voice_kokoro_voice"];
-const VOICE_CHECK_FIELDS = ["voice_stt_gpu", "voice_auto_send", "voice_speak_replies", "voice_barge_in"];
+const VOICE_TEXT_FIELDS = ["voice_stt_path", "voice_stt_model", "voice_language", "voice_piper_path", "voice_piper_model", "voice_kokoro_model", "voice_kokoro_voices", "voice_kokoro_voice", "voice_voicea_python", "voice_voicea_folder", "voice_voicea_speaker"];
+const VOICE_CHECK_FIELDS = ["voice_stt_gpu", "voice_auto_send", "voice_speak_replies", "voice_barge_in", "voice_voicea_gpu"];
 
 function fillSystemVoices(selected) {
   const select = $("voice_system_voice");

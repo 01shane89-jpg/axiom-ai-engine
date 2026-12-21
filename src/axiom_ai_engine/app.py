@@ -64,6 +64,7 @@ def main(argv: list[str] | None = None) -> int:
         services.plugins.stop_all()
         services.engine.stop()
         services.stt.stop()
+        services.tts.voicea.stop()
         server.stop()
 
 

@@ -6,7 +6,9 @@ Speech in: whisper.cpp's ``whisper-server``, started by the app on 127.0.0.1 and
 * ``system``: the voices already in Windows, spoken by the window itself (no setup).
 * ``piper``: Piper's ``piper.exe`` with a ``.onnx`` voice.
 * ``kokoro``: Kokoro (``pip install kokoro-onnx``) with ``kokoro-v1.0.onnx`` and
-  ``voices-v1.0.bin``. The most natural of the three.
+  ``voices-v1.0.bin``. Natural, fast, about fifty voices in several languages.
+* ``voicea``: your own Qwen3-TTS voice (for example a clone of your voice), run by
+  ``qwen_tts_server.py`` with that voice's own Python. Slow on a processor.
 
 Nothing is downloaded and nothing leaves the computer. Recordings are held in memory
 only for the moment it takes to turn them into text; they are never written to disk.
@@ -320,14 +322,156 @@ def kokoro_available() -> bool:
     return True
 
 
+# Kokoro voice names start with a language letter and f (woman) or m (man): af_heart is
+# an American English woman's voice.
+KOKORO_LANGUAGES = {
+    "a": ("en-us", "American English"), "b": ("en-gb", "British English"), "e": ("es", "Spanish"),
+    "f": ("fr-fr", "French"), "h": ("hi", "Hindi"), "i": ("it", "Italian"), "j": ("ja", "Japanese"),
+    "p": ("pt-br", "Brazilian Portuguese"), "z": ("cmn", "Mandarin Chinese"),
+}
+KOKORO_NAME = re.compile(r"^[a-z]{2}_[a-z0-9]{1,24}$")
+
+
+def describe_kokoro_voice(name: str) -> dict[str, str]:
+    language = KOKORO_LANGUAGES.get(name[:1], ("en-us", "Other"))
+    gender = {"f": "woman", "m": "man"}.get(name[1:2], "")
+    return {"name": name, "label": name.split("_", 1)[-1].replace("_", " ").title(), "language": language[1], "lang": language[0], "gender": gender}
+
+
+VOICEA_START_TIMEOUT_SECONDS = 600  # loading a 1.7B model on a processor takes a while
+VOICEA_REQUEST_TIMEOUT_SECONDS = 300
+
+
+class LocalVoiceServer:
+    """Runs qwen_tts_server.py with the voice's own Python and keeps it loaded."""
+
+    def __init__(self, home: Path) -> None:
+        self.home = home
+        self._lock = threading.Lock()
+        self._process: subprocess.Popen[bytes] | None = None
+        self._signature: tuple[str, ...] = ()
+        self.port = 0
+        self.state = "stopped"
+        self.detail = ""
+        self.script = Path(__file__).with_name("qwen_tts_server.py")
+
+    def status(self) -> dict[str, Any]:
+        return {"state": self.state, "detail": self.detail}
+
+    def _check(self, settings: dict[str, Any]) -> tuple[Path, Path]:
+        python = Path(str(settings.get("voice_voicea_python") or ""))
+        folder = Path(str(settings.get("voice_voicea_folder") or ""))
+        if not settings.get("voice_voicea_python") or not python.is_file() or not python.name.lower().startswith("python"):
+            raise VoiceError("Set the Python that has your voice installed (python.exe in its .venv) in Settings > Voice.")
+        if not settings.get("voice_voicea_folder") or not (folder / "model").is_dir():
+            raise VoiceError("Set your voice's folder (the one with model\\ in it) in Settings > Voice.")
+        return python, folder
+
+    def _health(self, timeout: float = 2.0) -> tuple[int, dict[str, Any]]:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        try:
+            with opener.open(f"http://127.0.0.1:{self.port}/health", timeout=timeout) as response:
+                return response.status, json.loads(response.read() or b"{}")
+        except urllib.error.HTTPError as error:
+            try:
+                return error.code, json.loads(error.read() or b"{}")
+            except json.JSONDecodeError:
+                return error.code, {}
+        except (urllib.error.URLError, OSError, json.JSONDecodeError):
+            return 0, {}
+
+    def ensure_started(self, settings: dict[str, Any]) -> None:
+        with self._lock:
+            python, folder = self._check(settings)
+            speaker = str(settings.get("voice_voicea_speaker") or "")
+            signature = (str(python), str(folder), speaker, str(bool(settings.get("voice_voicea_gpu"))))
+            running = self._process is not None and self._process.poll() is None
+            if running and signature == self._signature and self.state == "ready":
+                return
+            if not running or signature != self._signature:
+                self._stop_locked()
+                self.port = free_port()
+                args = [str(python), str(self.script), "--folder", str(folder), "--port", str(self.port)]
+                if speaker:
+                    args += ["--speaker", speaker]
+                if settings.get("voice_voicea_gpu"):
+                    args.append("--gpu")
+                log = (self.home / "voice-a.log").open("ab")
+                kwargs: dict[str, Any] = {"stdout": log, "stderr": subprocess.STDOUT, "stdin": subprocess.DEVNULL, "cwd": str(folder)}
+                if sys.platform == "win32":
+                    kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                try:
+                    self._process = subprocess.Popen(args, **kwargs)
+                except OSError as error:
+                    raise VoiceError(f"Could not start your voice: {error}") from error
+                finally:
+                    log.close()
+                self._signature = signature
+                self.state = "starting"
+                self.detail = ""
+            deadline = time.monotonic() + VOICEA_START_TIMEOUT_SECONDS
+            while time.monotonic() < deadline:
+                if self._process is None or self._process.poll() is not None:
+                    self.state = "failed"
+                    self.detail = "Your voice stopped while loading. See voice-a.log in the app's data folder."
+                    raise VoiceError(self.detail)
+                code, body = self._health()
+                if code == 200:
+                    self.state = "ready"
+                    return
+                if code == 500:
+                    self.state = "failed"
+                    self.detail = str(body.get("error") or "Your voice could not load.")[:300]
+                    self._stop_locked()
+                    raise VoiceError(f"Your voice could not load: {self.detail}")
+                time.sleep(0.5)
+            self.state = "failed"
+            self.detail = "Your voice took too long to load."
+            raise VoiceError(self.detail)
+
+    def speak(self, text: str, settings: dict[str, Any]) -> bytes:
+        self.ensure_started(settings)
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/speak", data=json.dumps({"text": text}).encode("utf-8"),
+            headers={"Content-Type": "application/json"}, method="POST",
+        )
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        try:
+            with opener.open(request, timeout=VOICEA_REQUEST_TIMEOUT_SECONDS) as response:
+                data = response.read(MAX_AUDIO_BYTES + 1)
+        except urllib.error.HTTPError as error:
+            detail = error.read().decode("utf-8", errors="replace")[:300]
+            raise VoiceError(f"Your voice could not speak that: {detail}") from error
+        except (urllib.error.URLError, OSError) as error:
+            raise VoiceError(f"Could not reach your voice ({error}).") from error
+        inspect_wav(data)
+        return data
+
+    def _stop_locked(self) -> None:
+        if self._process is not None and self._process.poll() is None:
+            self._process.terminate()
+            try:
+                self._process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                self._process.kill()
+        self._process = None
+        self.state = "stopped"
+
+    def stop(self) -> None:
+        with self._lock:
+            self._stop_locked()
+
+
 class TextToSpeech:
-    """Makes WAV audio from text with Piper or Kokoro. "system" voices play in the window."""
+    """Makes WAV audio from text with Piper, Kokoro or your own voice. "system" voices
+    play in the window."""
 
     def __init__(self, home: Path) -> None:
         self.home = home
         self._lock = threading.Lock()
         self._kokoro = None
         self._kokoro_files: tuple[str, str] = ("", "")
+        self.voicea = LocalVoiceServer(home)
 
     def _kokoro_engine(self, settings: dict[str, Any]) -> Any:
         model = str(settings.get("voice_kokoro_model") or "")
@@ -368,7 +512,7 @@ class TextToSpeech:
             with self._lock:
                 engine = self._kokoro_engine(settings)
                 voice = str(settings.get("voice_kokoro_voice") or "af_heart")
-                lang = "en-gb" if voice[:1] == "b" else "en-us"
+                lang = describe_kokoro_voice(voice)["lang"]
                 try:
                     samples, rate = engine.create(text, voice=voice, speed=speed, lang=lang)
                 except Exception as error:  # noqa: BLE001
@@ -376,6 +520,8 @@ class TextToSpeech:
             return float_samples_to_wav(samples, int(rate))
         if mode == "piper":
             return self._piper(text, settings, speed)
+        if mode == "voicea":
+            return self.voicea.speak(text, settings)
         raise VoiceError("Spoken replies use the system voice, which plays in the window.")
 
     def _piper(self, text: str, settings: dict[str, Any], speed: float) -> bytes:

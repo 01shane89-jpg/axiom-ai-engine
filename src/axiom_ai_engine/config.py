@@ -60,6 +60,13 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "voice_kokoro_model": "",
     "voice_kokoro_voices": "",
     "voice_kokoro_voice": "af_heart",
+    # Your own Qwen3-TTS voice: the python.exe of its environment, its folder (with
+    # model\ in it), the speaker name of a fine-tuned model, and whether it may use the
+    # graphics card (off: the chat model needs it).
+    "voice_voicea_python": "",
+    "voice_voicea_folder": "",
+    "voice_voicea_speaker": "",
+    "voice_voicea_gpu": False,
     "voice_speed": 1.0,
     # Read answers out loud when a turn finishes.
     "voice_speak_replies": False,
@@ -71,9 +78,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "voice_barge_in": True,
 }
 
-VOICE_PATH_KEYS = ("voice_stt_path", "voice_stt_model", "voice_piper_path", "voice_piper_model", "voice_kokoro_model", "voice_kokoro_voices")
-VOICE_BOOL_KEYS = ("voice_stt_gpu", "voice_speak_replies", "voice_auto_send", "voice_barge_in")
-TTS_MODES = ("system", "piper", "kokoro", "off")
+VOICE_PATH_KEYS = ("voice_stt_path", "voice_stt_model", "voice_piper_path", "voice_piper_model", "voice_kokoro_model", "voice_kokoro_voices", "voice_voicea_python", "voice_voicea_folder")
+VOICE_BOOL_KEYS = ("voice_stt_gpu", "voice_speak_replies", "voice_auto_send", "voice_barge_in", "voice_voicea_gpu")
+TTS_MODES = ("system", "piper", "kokoro", "voicea", "off")
 
 SETTING_LIMITS: dict[str, tuple[int, int]] = {
     "context_size": (2048, 262144),
@@ -166,7 +173,11 @@ def _validate_voice(result: dict[str, Any]) -> None:
         if not isinstance(result[key], bool):
             raise SettingsError(f"{key} must be true or false.")
     if result["voice_tts"] not in TTS_MODES:
-        raise SettingsError("Spoken replies must be system, piper, kokoro or off.")
+        raise SettingsError("Spoken replies must be system, piper, kokoro, voicea or off.")
+    speaker = str(result["voice_voicea_speaker"] or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_\-]{0,40}", speaker):
+        raise SettingsError("The voice's speaker name can only use letters, numbers, - and _.")
+    result["voice_voicea_speaker"] = speaker
     language = str(result["voice_language"] or "auto").strip().lower()
     if not re.fullmatch(r"auto|[a-z]{2,3}", language):
         raise SettingsError("Language must be 'auto' or a code like 'en' or 'ja'.")

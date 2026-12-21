@@ -23,6 +23,7 @@
     <ul id="job-list" class="side-list jobs"></ul>
     <div class="side-footer">
       <button id="open-settings" class="ghost wide" type="button">⚙ Settings</button>
+      <button id="open-voices" class="ghost wide" type="button">Voices</button>
       <button id="open-extensions" class="ghost wide" type="button">Skills &amp; plugins</button>
       <button id="open-activity" class="ghost wide" type="button">Activity log</button>
     </div>
@@ -148,6 +149,7 @@
           <option value="system">Windows voices (no setup)</option>
           <option value="kokoro">Kokoro (most natural; needs its two files)</option>
           <option value="piper">Piper (fast; needs piper.exe and a voice)</option>
+          <option value="voicea">Your own voice (Qwen3-TTS; slow on the processor)</option>
           <option value="off">Off</option>
         </select>
       </label>
@@ -165,10 +167,26 @@
       <label data-tts="piper">Piper voice (.onnx)
         <span class="row"><input id="voice_piper_model" type="text"><button type="button" class="ghost" data-pick="voice_piper_model">Browse…</button></span>
       </label>
+      <label data-tts="voicea">Python of your voice (python.exe in its .venv)
+        <span class="row"><input id="voice_voicea_python" type="text" placeholder="C:\VoiceA\.venv-qwen\Scripts\python.exe"><button type="button" class="ghost" data-pick="voice_voicea_python">Browse…</button></span>
+      </label>
+      <label data-tts="voicea">Your voice's folder (has model\ in it)<input id="voice_voicea_folder" type="text" placeholder="C:\VoiceA"></label>
+      <label data-tts="voicea">Speaker name (fine-tuned voices only)<input id="voice_voicea_speaker" type="text" maxlength="40"></label>
+      <label data-tts="voicea" class="check"><input id="voice_voicea_gpu" type="checkbox"> Use the graphics card for my voice (faster, but takes memory from the chat model)</label>
       <span class="row end"><label>Speaking speed<input id="voice_speed" type="number" min="0.5" max="2" step="0.1"></label><button id="voice-test" type="button" class="ghost">Save and test the voice</button></span>
     </section>
     <p id="settings-error" class="error" role="alert"></p>
     <div class="dialog-actions"><button value="cancel" class="ghost" formnovalidate>Close</button><button id="settings-save" class="primary" value="default">Save</button></div>
+  </form>
+</dialog>
+
+<dialog id="voices-dialog" aria-labelledby="voices-title" class="wide-dialog">
+  <form method="dialog">
+    <h2 id="voices-title">Voices</h2>
+    <p class="hint">Pick how answers sound. Press ▶ to hear a voice first. Everything is spoken on this computer.</p>
+    <div id="voice-groups" class="voice-groups"></div>
+    <p id="voices-error" class="error-msg" role="alert"></p>
+    <div class="dialog-actions"><button value="cancel" class="ghost">Close</button></div>
   </form>
 </dialog>
 
