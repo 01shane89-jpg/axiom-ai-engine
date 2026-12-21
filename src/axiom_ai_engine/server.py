@@ -22,6 +22,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from . import APP_NAME, __version__
 from .agents import AgentTeam, Run, memory_block, run_turn
+from .brain import FileIndex
 from .audit import AuditLog
 from .commands import CommandRunner
 from .config import SettingsError, SettingsStore
@@ -95,6 +96,7 @@ class Services:
         self.conversations = ConversationStore(home)
         self.projects = ProjectStore(home)
         self.memory = MemoryStore(home)
+        self.brain = FileIndex(home, self.folders)
         self.library = ModelLibrary(home)
         self.skills = SkillLibrary(home)
         self.plugins = PluginBroker(home)
@@ -126,6 +128,7 @@ class Services:
             "conversations": self.conversations.list(),
             "projects": self.projects.list(),
             "memory": self.memory.load(),
+            "brain": self.brain.status(),
             "jobs": self.jobs.list()[:20],
             "switching": dict(self.switching),
         }
@@ -224,8 +227,13 @@ class Services:
             self.audit.record("memory_added", run_id=run.id, conversation_id=conversation_id, scope=scope, chars=len(fact))
             return saved
 
-        team = AgentTeam(client=client, folders=self.folders, files=self.files, commands=self.commands, audit=self.audit, settings=settings, skills=self.skills, plugins=self.plugins, remember=remember)
+        team = AgentTeam(client=client, folders=self.folders, files=self.files, commands=self.commands, audit=self.audit, settings=settings, skills=self.skills, plugins=self.plugins, remember=remember, brain=self.brain)
         memory = memory_block(self.memory.load(), self.conversations.memory(conversation_id))
+        passages: list[dict[str, Any]] = []
+        if settings["auto_context"] and team.extras()["files_on"]:
+            # Only passages that share at least two words with the question (one for a
+            # one-word question), so small talk doesn't drag files into the answer.
+            passages = self.brain.search(text, limit=3, min_terms=2)
         self.audit.record("turn_started", run_id=run.id, conversation_id=conversation_id, chars=len(text), voice=voice)
 
         def on_done(finished: Run, history: list[dict[str, Any]]) -> None:
@@ -234,7 +242,7 @@ class Services:
             self.conversations.save_turn(conversation_id, turn, _compact_history(history))
             self.audit.record("turn_finished", run_id=finished.id, conversation_id=conversation_id, stopped=finished.stop.is_set())
 
-        thread = threading.Thread(target=run_turn, args=(team, run, list(conversation.get("history") or []), text, on_done), kwargs={"voice": voice, "memory": memory}, daemon=True)
+        thread = threading.Thread(target=run_turn, args=(team, run, list(conversation.get("history") or []), text, on_done), kwargs={"voice": voice, "memory": memory, "passages": passages}, daemon=True)
         thread.start()
         return run
 
@@ -368,12 +376,14 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
         except FolderError as error:
             raise ApiError(400, str(error)) from error
         services.audit.record("folder_added", folder_id=grant.id, mode=grant.mode)
+        services.brain.poke()
         return asdict(grant)
 
     @route("DELETE", "/api/folders/(?P<folder_id>f[0-9a-f]{8})")
     def remove_folder(body: dict, query: dict, folder_id: str) -> Any:
         removed = services.folders.remove(folder_id)
         services.audit.record("folder_removed", folder_id=folder_id)
+        services.brain.poke()
         return {"removed": removed}
 
     def project_or_none(value: Any) -> str | None:

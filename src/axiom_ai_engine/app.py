@@ -42,6 +42,7 @@ def main(argv: list[str] | None = None) -> int:
     services = Services(data_home())
     server = AppServer(services, args.port)
     server.start()
+    services.brain.start()  # the file brain indexes approved folders in the background
     try:
         if not args.no_window:
             try:
@@ -61,6 +62,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     finally:
         services.jobs.stop()
+        services.brain.stop()
         services.plugins.stop_all()
         services.engine.stop()
         services.stt.stop()
