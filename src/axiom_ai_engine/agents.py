@@ -108,10 +108,12 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
     "remember": {
         "description": (
             "Keep a fact for later: a name and how it is spelled, a correction the person made, or a preference. "
-            "Call it straight away whenever the person corrects you or tells you something to keep. scope 'chat' keeps it "
-            "for this chat; 'always' keeps it for every chat (use that for facts about the person themselves)."
+            "Call it straight away whenever the person corrects you or tells you something to keep. Write the fact so it "
+            "makes sense on its own later: say who or what it is and how it relates to the person, not just the spelling. "
+            "scope 'always' keeps it for every chat (people in the person's life, facts about them, lasting preferences); "
+            "'chat' keeps it only for this chat (details of the current task)."
         ),
-        "parameters": {"type": "object", "properties": {"fact": {"type": "string", "description": "One short line, e.g. 'Kelsea is spelled K-E-L-S-E-A, not Kelsey.'"}, "scope": {"type": "string", "enum": ["chat", "always"]}}, "required": ["fact"]},
+        "parameters": {"type": "object", "properties": {"fact": {"type": "string", "description": "One short line that stands alone, e.g. \"The person's colleague Kelsea: spelled K-E-L-S-E-A, not Kelsey.\""}, "scope": {"type": "string", "enum": ["chat", "always"]}}, "required": ["fact"]},
     },
     "use_skill": {
         "description": "Load the full instructions of one of the skills listed in your instructions. Do this before a task that matches a skill's description, then follow it.",
