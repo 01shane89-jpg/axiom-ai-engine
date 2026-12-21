@@ -9,6 +9,7 @@ size or modified time changed.
 Rules:
 - Only approved folders are indexed. When a folder is removed, its passages are deleted.
 - Links and junctions are not followed; the same skip list as the file tools applies.
+- The engine's own data folder (chats, memory, this index) is never indexed.
 - Only text files up to MAX_FILE_BYTES; binary files are skipped.
 - Passages are DATA. Whoever shows them to a model wraps them as untrusted content.
 - The index is a copy, never the source of truth: deleting brain.db is always safe.
@@ -90,6 +91,9 @@ class FileIndex:
         self.dir.mkdir(parents=True, exist_ok=True)
         self.db_path = self.dir / "brain.db"
         self.registry = registry
+        # The engine's own data (saved chats, memory, the index itself) is never indexed,
+        # even if the person adds a folder that contains it.
+        self.home = home.resolve()
         self._lock = threading.Lock()
         self._wake = threading.Event()
         self._stop = threading.Event()
@@ -173,7 +177,13 @@ class FileIndex:
         skipped = 0
         if root.is_dir() and not is_link_or_junction(root):
             for directory, folders, names in os.walk(root):
-                folders[:] = [name for name in folders if name not in SKIP_DIRS and not name.startswith(".") and not is_link_or_junction(Path(directory) / name)]
+                folders[:] = [
+                    name for name in folders
+                    if name not in SKIP_DIRS and not name.startswith(".") and not is_link_or_junction(Path(directory) / name)
+                    and (Path(directory) / name).resolve() != self.home
+                ]
+                if Path(directory).resolve() == self.home:
+                    continue
                 for name in names:
                     path = Path(directory) / name
                     if not _wanted(path) or is_link_or_junction(path):

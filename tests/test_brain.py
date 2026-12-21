@@ -144,3 +144,17 @@ def test_context_note_stays_small():
     note = context_note(hits)
     assert note.count("lines 1-9") == 2  # 2,400 characters fit two passages of 900
     assert context_note([]) == ""
+
+
+def test_the_engines_own_data_folder_is_never_indexed(tmp_path):
+    outer = tmp_path / "outer"
+    home = outer / "data"
+    home.mkdir(parents=True)
+    write(home / "conversations" / "c1.json", "secret harbour drone chat")
+    write(home / "memory.txt", "- harbour drone memory")
+    write(outer / "notes.md", "harbour drone notes")
+    registry = FolderRegistry(home)
+    registry.add(str(outer), "read")
+    brain = FileIndex(home, registry)
+    brain.refresh_all()
+    assert [hit["path"] for hit in brain.search("harbour drone")] == ["notes.md"]
