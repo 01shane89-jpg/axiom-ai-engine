@@ -70,6 +70,27 @@ and write and fix code. Nothing is sent to the internet.
 Already running LM Studio? In Settings choose "Use a model server already running on
 this computer" and keep `http://127.0.0.1:1234`.
 
+## Talk to it
+
+Press **Talk** under the message box (or hold **Ctrl+Space**), speak, and press it again
+(or let go). What you said is turned into text and sent. Turn on **Voice replies** (top
+right) to hear the answers. **Esc** stops speaking. Everything runs on this computer, and
+recordings are never saved.
+
+Set it up once in **Settings > Voice**:
+
+- **Speech to text:** download a Windows build of [whisper.cpp](https://github.com/ggml-org/whisper.cpp/releases)
+  and a model such as `ggml-large-v3-turbo.bin` (best) or `ggml-base.en.bin` (small, fast),
+  then point the two paths at `whisper-server.exe` and the model. It runs on the
+  processor by default, so the chat model keeps the graphics card.
+- **Voice for answers:**
+  - **Windows voices** work with no setup.
+  - **Kokoro** sounds the most natural: `pip install kokoro-onnx` (or
+    `pip install -e ".[voice]"`), download `kokoro-v1.0.onnx` and `voices-v1.0.bin` from
+    the [kokoro-onnx releases](https://github.com/thewh1teagle/kokoro-onnx/releases), and pick
+    a voice such as `af_heart` or `bf_emma`.
+  - **Piper** is very fast: point it at `piper.exe` and a `.onnx` voice.
+
 ## Your data
 
 Everything lives in `%LOCALAPPDATA%\AxiomAIEngine`: settings, chats, the activity log, and
@@ -87,6 +108,8 @@ The app is plain Python (standard library only); the window uses `pywebview`, wh
 with the Edge WebView2 that ships with Windows. Without it, the app opens in your browser.
 
 ## Coming next
+
+- Pictures and video made on this computer (Studio).
 
 - A browser the agents can use, with the same step-by-step view and approvals.
 - Connectors to other apps on the same computer.

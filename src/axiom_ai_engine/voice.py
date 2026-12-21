@@ -1,0 +1,395 @@
+"""Talk to the engine and hear it answer, all on this computer.
+
+Speech in: whisper.cpp's ``whisper-server``, started by the app on 127.0.0.1 and fed
+16 kHz WAV recorded in the window. Speech out, one of:
+
+* ``system``: the voices already in Windows, spoken by the window itself (no setup).
+* ``piper``: Piper's ``piper.exe`` with a ``.onnx`` voice.
+* ``kokoro``: Kokoro (``pip install kokoro-onnx``) with ``kokoro-v1.0.onnx`` and
+  ``voices-v1.0.bin``. The most natural of the three.
+
+Nothing is downloaded and nothing leaves the computer. Recordings are held in memory
+only for the moment it takes to turn them into text; they are never written to disk.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import re
+import secrets
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
+import wave
+from pathlib import Path
+from typing import Any
+
+from .engine import free_port
+
+MAX_AUDIO_BYTES = 8 * 1024 * 1024  # about 4 minutes of 16 kHz mono speech
+MAX_RECORDING_SECONDS = 240
+MAX_SPEAK_CHARS = 1200  # per request; the window sends a long answer in pieces
+STT_START_TIMEOUT_SECONDS = 120
+STT_REQUEST_TIMEOUT_SECONDS = 180
+TTS_TIMEOUT_SECONDS = 120
+
+
+class VoiceError(RuntimeError):
+    pass
+
+
+# ---- what to say ----------------------------------------------------------------------
+
+_CODE_BLOCK = re.compile(r"```.*?(```|$)", re.DOTALL)
+_INLINE_CODE = re.compile(r"`([^`]*)`")
+_LINK = re.compile(r"\[([^\]]+)\]\((?:[^)]+)\)")
+_URL = re.compile(r"https?://\S+")
+_PATHLIKE = re.compile(r"(?:[A-Za-z]:)?(?:[\\/][\w.\-]+){3,}")
+
+
+def clean_for_speech(text: str) -> str:
+    """Turn an answer into something worth hearing: no code, links or markdown symbols."""
+
+    text = str(text or "")
+    text = _CODE_BLOCK.sub(" I've put the code on screen. ", text)
+    text = _LINK.sub(r"\1", text)
+    text = _URL.sub(" a link on screen ", text)
+    text = _PATHLIKE.sub(" a file path on screen ", text)
+    text = _INLINE_CODE.sub(lambda match: match.group(1) if len(match.group(1)) <= 40 else "some code on screen", text)
+    lines = []
+    for line in text.splitlines():
+        line = re.sub(r"^\s{0,3}#{1,6}\s*", "", line)  # headings
+        line = re.sub(r"^\s*(?:[-*+]|\d+[.)])\s+", "", line)  # list markers
+        line = re.sub(r"^\s*>\s?", "", line)  # quotes
+        if re.fullmatch(r"\s*\|?[\s:|-]+\|?\s*", line) and "-" in line:
+            continue  # table divider rows
+        line = line.replace("|", ", ")
+        line = re.sub(r"(\*\*|__|\*|_|~~)(?=\S)(.+?)(?<=\S)\1", r"\2", line)
+        line = line.strip()
+        if line:
+            line = line[0].upper() + line[1:]
+            if not re.search(r"[.!?:;,]$", line):
+                line += "."
+            lines.append(line)
+    spoken = " ".join(lines)
+    spoken = re.sub(r"\s+([.,!?;:])", r"\1", spoken)
+    spoken = re.sub(r"([.!?])\.+", r"\1", spoken)
+    return re.sub(r"\s{2,}", " ", spoken).strip()
+
+
+def speech_chunks(text: str, max_chars: int = 400) -> list[str]:
+    """Split cleaned text into sentence-sized pieces, so speech starts quickly."""
+
+    spoken = clean_for_speech(text)
+    if not spoken:
+        return []
+    sentences = re.split(r"(?<=[.!?])\s+", spoken)
+    chunks: list[str] = []
+    current = ""
+    for sentence in sentences:
+        while len(sentence) > max_chars:
+            cut = sentence.rfind(" ", 0, max_chars)
+            cut = cut if cut > max_chars // 2 else max_chars
+            piece, sentence = sentence[:cut].strip(), sentence[cut:].strip()
+            if current:
+                chunks.append(current)
+                current = ""
+            chunks.append(piece)
+        if not sentence:
+            continue
+        if current and len(current) + 1 + len(sentence) > max_chars:
+            chunks.append(current)
+            current = sentence
+        else:
+            current = f"{current} {sentence}".strip()
+    if current:
+        chunks.append(current)
+    return chunks
+
+
+# ---- recordings -----------------------------------------------------------------------
+
+
+def inspect_wav(data: bytes) -> dict[str, Any]:
+    """Check a recording is a small, plain PCM WAV before it goes anywhere."""
+
+    if not isinstance(data, (bytes, bytearray)) or len(data) < 44:
+        raise VoiceError("That recording is empty.")
+    if len(data) > MAX_AUDIO_BYTES:
+        raise VoiceError("That recording is too long. Keep it under four minutes.")
+    if data[:4] != b"RIFF" or data[8:12] != b"WAVE":
+        raise VoiceError("The recording is not a WAV file.")
+    try:
+        with wave.open(io.BytesIO(bytes(data)), "rb") as reader:
+            channels = reader.getnchannels()
+            rate = reader.getframerate()
+            width = reader.getsampwidth()
+            frames = reader.getnframes()
+    except (wave.Error, EOFError, struct.error) as error:
+        raise VoiceError(f"The recording could not be read: {error}") from error
+    if width != 2 or channels not in (1, 2) or not 8000 <= rate <= 48000:
+        raise VoiceError("The recording must be 16-bit PCM, mono or stereo, 8 to 48 kHz.")
+    seconds = frames / float(rate)
+    if seconds > MAX_RECORDING_SECONDS:
+        raise VoiceError("That recording is too long. Keep it under four minutes.")
+    return {"channels": channels, "rate": rate, "seconds": round(seconds, 2)}
+
+
+def float_samples_to_wav(samples: Any, rate: int) -> bytes:
+    """Write float samples (-1..1, any iterable or numpy array) as 16-bit mono WAV."""
+
+    try:
+        import numpy  # available whenever Kokoro is installed
+
+        array = numpy.clip(numpy.asarray(samples, dtype="float32").reshape(-1), -1.0, 1.0)
+        pcm = (array * 32767.0).astype("<i2").tobytes()
+    except ImportError:
+        values = [max(-1.0, min(1.0, float(value))) for value in samples]
+        pcm = struct.pack(f"<{len(values)}h", *(int(value * 32767.0) for value in values))
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as writer:
+        writer.setnchannels(1)
+        writer.setsampwidth(2)
+        writer.setframerate(int(rate))
+        writer.writeframes(pcm)
+    return buffer.getvalue()
+
+
+def _multipart(fields: dict[str, str], files: dict[str, tuple[str, bytes, str]]) -> tuple[bytes, str]:
+    boundary = "axiom" + secrets.token_hex(16)
+    parts: list[bytes] = []
+    for name, value in fields.items():
+        parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode("utf-8"))
+    for name, (filename, payload, kind) in files.items():
+        head = f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"; filename="{filename}"\r\nContent-Type: {kind}\r\n\r\n'
+        parts.append(head.encode("utf-8") + payload + b"\r\n")
+    parts.append(f"--{boundary}--\r\n".encode("utf-8"))
+    return b"".join(parts), f"multipart/form-data; boundary={boundary}"
+
+
+_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+# ---- speech in ------------------------------------------------------------------------
+
+
+def build_stt_args(server_path: str, model_path: str, port: int, settings: dict[str, Any]) -> list[str]:
+    args = [server_path, "--model", model_path, "--host", "127.0.0.1", "--port", str(port), "--language", settings.get("voice_language") or "auto"]
+    if not settings.get("voice_stt_gpu"):
+        # The chat model usually needs the whole graphics card; speech runs well on the processor.
+        args.append("--no-gpu")
+    threads = int(settings.get("threads") or 0)
+    if threads > 0:
+        args += ["--threads", str(threads)]
+    return args
+
+
+class SpeechToText:
+    """Runs whisper-server on demand and turns recordings into text."""
+
+    def __init__(self, home: Path) -> None:
+        self.home = home
+        self._lock = threading.Lock()
+        self._process: subprocess.Popen | None = None
+        self._log = None
+        self._signature: tuple[Any, ...] = ()
+        self.port = 0
+        self.state = "stopped"  # stopped | starting | ready | failed
+        self.error = ""
+
+    def status(self) -> dict[str, Any]:
+        if self.state == "ready" and self._process is not None and self._process.poll() is not None:
+            self.state, self.error = "failed", f"Speech recognition stopped unexpectedly (code {self._process.returncode}). See voice.log."
+        return {"state": self.state, "error": self.error}
+
+    def _check_paths(self, settings: dict[str, Any]) -> tuple[Path, Path]:
+        server = Path(str(settings.get("voice_stt_path") or ""))
+        model = Path(str(settings.get("voice_stt_model") or ""))
+        if not settings.get("voice_stt_path") or not server.is_file():
+            raise VoiceError("Set the path to whisper-server.exe in Settings > Voice first.")
+        if server.stem.lower() != "whisper-server":
+            raise VoiceError("The speech path must point to whisper-server (from whisper.cpp).")
+        if not settings.get("voice_stt_model") or not model.is_file():
+            raise VoiceError("Pick a whisper model file (ggml-...bin) in Settings > Voice first.")
+        return server, model
+
+    def ensure_started(self, settings: dict[str, Any]) -> None:
+        with self._lock:
+            server, model = self._check_paths(settings)
+            signature = (str(server), str(model), settings.get("voice_language"), bool(settings.get("voice_stt_gpu")), int(settings.get("threads") or 0))
+            if self._process is not None and self._process.poll() is None and signature == self._signature and self.state in ("starting", "ready"):
+                pass
+            else:
+                self._stop_locked()
+                self.port = free_port()
+                self._log = (self.home / "voice.log").open("ab")
+                kwargs: dict[str, Any] = {"stdout": self._log, "stderr": subprocess.STDOUT, "stdin": subprocess.DEVNULL, "cwd": str(server.parent)}
+                if sys.platform == "win32":
+                    kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                try:
+                    self._process = subprocess.Popen(build_stt_args(str(server), str(model), self.port, settings), **kwargs)
+                except OSError as error:
+                    self.state, self.error = "failed", f"Could not start speech recognition: {error}"
+                    raise VoiceError(self.error) from error
+                self._signature = signature
+                self.state, self.error = "starting", ""
+            process, port = self._process, self.port
+        deadline = time.monotonic() + STT_START_TIMEOUT_SECONDS
+        while time.monotonic() < deadline:
+            if self.state == "ready":
+                return
+            if process.poll() is not None:
+                self.state, self.error = "failed", f"Speech recognition closed while loading (code {process.returncode}). See voice.log."
+                raise VoiceError(self.error)
+            for path in ("/health", "/"):
+                try:
+                    with _OPENER.open(f"http://127.0.0.1:{port}{path}", timeout=2) as response:
+                        if response.status == 200:
+                            self.state = "ready"
+                            return
+                except (urllib.error.URLError, OSError, TimeoutError):
+                    pass
+            time.sleep(0.4)
+        self.state, self.error = "failed", "Speech recognition took too long to start."
+        raise VoiceError(self.error)
+
+    def transcribe(self, audio: bytes, settings: dict[str, Any]) -> dict[str, Any]:
+        info = inspect_wav(audio)
+        self.ensure_started(settings)
+        body, kind = _multipart({"response_format": "json", "temperature": "0.0"}, {"file": ("speech.wav", bytes(audio), "audio/wav")})
+        request = urllib.request.Request(f"http://127.0.0.1:{self.port}/inference", data=body, method="POST", headers={"Content-Type": kind})
+        started = time.monotonic()
+        try:
+            with _OPENER.open(request, timeout=STT_REQUEST_TIMEOUT_SECONDS) as response:
+                payload = json.loads(response.read().decode("utf-8", errors="replace") or "{}")
+        except urllib.error.HTTPError as error:
+            raise VoiceError(f"Speech recognition refused the recording (HTTP {error.code}).") from error
+        except (urllib.error.URLError, OSError, TimeoutError, json.JSONDecodeError) as error:
+            raise VoiceError(f"Speech recognition did not answer: {error}") from error
+        if isinstance(payload, dict) and payload.get("error"):
+            raise VoiceError(f"Speech recognition failed: {payload['error']}")
+        text = str((payload or {}).get("text") or "") if isinstance(payload, dict) else ""
+        # whisper marks silence and noise like "[BLANK_AUDIO]" or "(wind blowing)".
+        text = re.sub(r"\[[A-Z_ ]+\]|\((?:[a-z ]+)\)", " ", text)
+        text = re.sub(r"\s+", " ", text).strip()
+        return {"text": text, "seconds": info["seconds"], "took": round(time.monotonic() - started, 2)}
+
+    def _stop_locked(self) -> None:
+        process, self._process = self._process, None
+        if process is not None and process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+        if self._log is not None:
+            self._log.close()
+            self._log = None
+        self.state, self.error = "stopped", ""
+
+    def stop(self) -> None:
+        with self._lock:
+            self._stop_locked()
+
+
+# ---- speech out -----------------------------------------------------------------------
+
+
+def kokoro_available() -> bool:
+    try:
+        import kokoro_onnx  # noqa: F401
+    except Exception:  # noqa: BLE001 - any import problem means "not available"
+        return False
+    return True
+
+
+class TextToSpeech:
+    """Makes WAV audio from text with Piper or Kokoro. "system" voices play in the window."""
+
+    def __init__(self, home: Path) -> None:
+        self.home = home
+        self._lock = threading.Lock()
+        self._kokoro = None
+        self._kokoro_files: tuple[str, str] = ("", "")
+
+    def _kokoro_engine(self, settings: dict[str, Any]) -> Any:
+        model = str(settings.get("voice_kokoro_model") or "")
+        voices = str(settings.get("voice_kokoro_voices") or "")
+        if not model or not Path(model).is_file():
+            raise VoiceError("Pick the Kokoro model file (kokoro-v1.0.onnx) in Settings > Voice.")
+        if not voices or not Path(voices).is_file():
+            raise VoiceError("Pick the Kokoro voices file (voices-v1.0.bin) in Settings > Voice.")
+        if self._kokoro is None or self._kokoro_files != (model, voices):
+            try:
+                from kokoro_onnx import Kokoro
+            except Exception as error:  # noqa: BLE001
+                raise VoiceError("Kokoro is not installed. Run: pip install kokoro-onnx") from error
+            try:
+                self._kokoro = Kokoro(model, voices)
+            except Exception as error:  # noqa: BLE001 - surface the library's own message
+                raise VoiceError(f"Kokoro could not load its files: {error}") from error
+            self._kokoro_files = (model, voices)
+        return self._kokoro
+
+    def kokoro_voices(self, settings: dict[str, Any]) -> list[str]:
+        try:
+            with self._lock:
+                engine = self._kokoro_engine(settings)
+                return sorted(str(name) for name in engine.get_voices())
+        except (VoiceError, AttributeError):
+            return []
+
+    def synthesize(self, text: str, settings: dict[str, Any]) -> bytes:
+        text = re.sub(r"\s+", " ", str(text or "")).strip()
+        if not text:
+            raise VoiceError("Nothing to say.")
+        if len(text) > MAX_SPEAK_CHARS:
+            raise VoiceError("That is too much text to speak at once.")
+        mode = settings.get("voice_tts")
+        speed = float(settings.get("voice_speed") or 1.0)
+        if mode == "kokoro":
+            with self._lock:
+                engine = self._kokoro_engine(settings)
+                voice = str(settings.get("voice_kokoro_voice") or "af_heart")
+                lang = "en-gb" if voice[:1] == "b" else "en-us"
+                try:
+                    samples, rate = engine.create(text, voice=voice, speed=speed, lang=lang)
+                except Exception as error:  # noqa: BLE001
+                    raise VoiceError(f"Kokoro could not speak that: {error}") from error
+            return float_samples_to_wav(samples, int(rate))
+        if mode == "piper":
+            return self._piper(text, settings, speed)
+        raise VoiceError("Spoken replies use the system voice, which plays in the window.")
+
+    def _piper(self, text: str, settings: dict[str, Any], speed: float) -> bytes:
+        program = Path(str(settings.get("voice_piper_path") or ""))
+        voice = Path(str(settings.get("voice_piper_model") or ""))
+        if not settings.get("voice_piper_path") or not program.is_file() or program.stem.lower() != "piper":
+            raise VoiceError("Set the path to piper.exe in Settings > Voice.")
+        if not settings.get("voice_piper_model") or not voice.is_file() or voice.suffix.lower() != ".onnx":
+            raise VoiceError("Pick a Piper voice (.onnx) in Settings > Voice.")
+        with tempfile.TemporaryDirectory(prefix="axiom-voice-") as folder:
+            output = Path(folder) / "speech.wav"
+            # Piper's length scale is the inverse of speed: 0.8 speaks faster.
+            args = [str(program), "--model", str(voice), "--output_file", str(output), "--length_scale", f"{1.0 / speed:.3f}"]
+            kwargs: dict[str, Any] = {"input": text.encode("utf-8"), "stdout": subprocess.DEVNULL, "stderr": subprocess.PIPE, "timeout": TTS_TIMEOUT_SECONDS, "cwd": str(program.parent)}
+            if sys.platform == "win32":
+                kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            try:
+                result = subprocess.run(args, **kwargs, check=False)
+            except subprocess.TimeoutExpired as error:
+                raise VoiceError("Piper took too long to speak.") from error
+            except OSError as error:
+                raise VoiceError(f"Could not start Piper: {error}") from error
+            if result.returncode != 0 or not output.is_file():
+                detail = result.stderr.decode("utf-8", errors="replace").strip().splitlines()[-1:] or [""]
+                raise VoiceError(f"Piper could not speak that (code {result.returncode}). {detail[0]}".strip())
+            data = output.read_bytes()
+        inspect_wav(data)
+        return data

@@ -39,7 +39,31 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # laptop graphics card). More needs more graphics memory.
     "parallel_agents": 1,
     "max_bytes_read_per_turn": 4 * 1024 * 1024,
+    # ---- voice (all local; see voice.py) ----
+    # Speech in: whisper.cpp's whisper-server.exe and a ggml model file (ggml-*.bin).
+    "voice_stt_path": "",
+    "voice_stt_model": "",
+    "voice_language": "auto",
+    # Speech recognition on the graphics card. Off by default: the chat model needs it.
+    "voice_stt_gpu": False,
+    # Speech out: "system" (Windows voices, no setup), "piper", "kokoro" or "off".
+    "voice_tts": "system",
+    "voice_system_voice": "",
+    "voice_piper_path": "",
+    "voice_piper_model": "",
+    "voice_kokoro_model": "",
+    "voice_kokoro_voices": "",
+    "voice_kokoro_voice": "af_heart",
+    "voice_speed": 1.0,
+    # Read answers out loud when a turn finishes.
+    "voice_speak_replies": False,
+    # Send what you said as soon as it is turned into text.
+    "voice_auto_send": True,
 }
+
+VOICE_PATH_KEYS = ("voice_stt_path", "voice_stt_model", "voice_piper_path", "voice_piper_model", "voice_kokoro_model", "voice_kokoro_voices")
+VOICE_BOOL_KEYS = ("voice_stt_gpu", "voice_speak_replies", "voice_auto_send")
+TTS_MODES = ("system", "piper", "kokoro", "off")
 
 SETTING_LIMITS: dict[str, tuple[int, int]] = {
     "context_size": (2048, 262144),
@@ -112,7 +136,42 @@ def validate_settings(value: dict[str, Any]) -> dict[str, Any]:
     if not 0.0 <= temperature <= 2.0:
         raise SettingsError("temperature must be between 0 and 2.")
     result["temperature"] = temperature
+    _validate_voice(result)
     return result
+
+
+def _validate_voice(result: dict[str, Any]) -> None:
+    import re
+
+    for key in VOICE_PATH_KEYS:
+        value = str(result[key] or "").strip()
+        if len(value) > 1024 or "\x00" in value:
+            raise SettingsError(f"{key} is not a valid path.")
+        result[key] = value
+    for key in VOICE_BOOL_KEYS:
+        if not isinstance(result[key], bool):
+            raise SettingsError(f"{key} must be true or false.")
+    if result["voice_tts"] not in TTS_MODES:
+        raise SettingsError("Spoken replies must be system, piper, kokoro or off.")
+    language = str(result["voice_language"] or "auto").strip().lower()
+    if not re.fullmatch(r"auto|[a-z]{2,3}", language):
+        raise SettingsError("Language must be 'auto' or a code like 'en' or 'ja'.")
+    result["voice_language"] = language
+    voice = str(result["voice_kokoro_voice"] or "af_heart").strip()
+    if not re.fullmatch(r"[a-z]{2}_[a-z0-9]{1,24}", voice):
+        raise SettingsError("Kokoro voice names look like 'af_heart'.")
+    result["voice_kokoro_voice"] = voice
+    system_voice = str(result["voice_system_voice"] or "").strip()
+    if len(system_voice) > 200:
+        raise SettingsError("That system voice name is too long.")
+    result["voice_system_voice"] = system_voice
+    try:
+        speed = float(result["voice_speed"])
+    except (TypeError, ValueError) as error:
+        raise SettingsError("voice_speed must be a number.") from error
+    if not 0.5 <= speed <= 2.0:
+        raise SettingsError("voice_speed must be between 0.5 and 2.")
+    result["voice_speed"] = speed
 
 
 class SettingsStore:

@@ -270,6 +270,7 @@ async function send(text) {
     renderConversation(conversation);
     refresh().catch(() => {});
   }
+  stopSpeaking();
   const box = $("messages");
   box.querySelector(".empty")?.remove();
   box.append(el("div", { class: "user-msg", text }));
@@ -301,6 +302,7 @@ async function follow(runId) {
   }
   await view.finish(final);
   setBusy(false);
+  if (final && state.data?.settings?.voice_speak_replies) speak(final);
   state.runId = null;
   await refresh();
   const current = state.data.conversations.find((chat) => chat.id === state.conversationId);
@@ -361,6 +363,7 @@ function fillSettings() {
   for (const name of NUMBER_FIELDS) $(name).value = settings[name];
   toggleEngineRows();
   renderModels();
+  fillVoiceSettings();
 }
 
 function toggleEngineRows() {
@@ -432,8 +435,7 @@ $("model-scan").addEventListener("click", async () => {
       el("button", { class: "link", type: "button", text: "Add", onclick: () => addModel(file.path) })));
   }
 });
-$("settings-save").addEventListener("click", async (event) => {
-  event.preventDefault();
+async function saveSettings() {
   const chosen = document.querySelector('input[name="active-model"]:checked');
   const body = {
     engine_mode: $("engine-mode").value,
@@ -443,11 +445,18 @@ $("settings-save").addEventListener("click", async (event) => {
     active_model_id: chosen ? chosen.value : state.data.settings.active_model_id,
   };
   for (const name of NUMBER_FIELDS) body[name] = Number($(name).value);
+  Object.assign(body, voiceSettingsBody());
   try {
     await api("POST", "/api/settings", body);
-    $("settings-dialog").close();
+    $("settings-error").textContent = "";
     await refresh();
-  } catch (error) { $("settings-error").textContent = error.message; }
+    renderSpeakToggle();
+    return true;
+  } catch (error) { $("settings-error").textContent = error.message; return false; }
+}
+$("settings-save").addEventListener("click", async (event) => {
+  event.preventDefault();
+  if (await saveSettings()) $("settings-dialog").close();
 });
 
 // ---- activity ------------------------------------------------------------------
@@ -462,4 +471,297 @@ $("open-activity").addEventListener("click", async () => {
   $("activity-dialog").showModal();
 });
 
-refresh().then(() => renderConversation(null)).catch((error) => alertInline(error.message));
+// ---- voice: talk to it, hear it answer ------------------------------------------------
+// The microphone is only open while you hold Ctrl+Space or after you press Talk, until
+// you press it again. Audio goes straight to this app's own server and is not saved.
+const voice = { recording: false, busy: false, stream: null, ctx: null, source: null, node: null, buffers: [], rate: 48000, started: 0, timer: null, speakToken: 0, audio: null, url: null, speaking: false };
+const TARGET_RATE = 16000;
+const MAX_RECORD_MS = 120000;
+
+async function apiAudio(path, blob) {
+  const response = await fetch(path, { method: "POST", headers: { "X-Axiom-Token": TOKEN, "Content-Type": "audio/wav" }, body: blob });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(payload.error || `Request failed (${response.status})`);
+  return payload;
+}
+
+async function apiSpeech(text) {
+  const response = await fetch("/api/voice/speak", { method: "POST", headers: { "X-Axiom-Token": TOKEN, "Content-Type": "application/json" }, body: JSON.stringify({ text }) });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => ({}));
+    throw new Error(payload.error || `Request failed (${response.status})`);
+  }
+  return response.blob();
+}
+
+function hint(text) { $("composer-hint").textContent = text || ""; }
+
+function updateMic() {
+  const mic = $("mic");
+  mic.setAttribute("aria-pressed", voice.recording ? "true" : "false");
+  mic.classList.toggle("working", voice.busy);
+  if (voice.recording) {
+    const seconds = Math.floor((Date.now() - voice.started) / 1000);
+    mic.textContent = "Send";
+    hint(`Listening… ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`);
+  } else {
+    mic.textContent = voice.busy ? "…" : "Talk";
+  }
+}
+
+async function startRecording() {
+  if (voice.recording || voice.busy) return;
+  stopSpeaking();
+  try {
+    voice.stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+  } catch (error) {
+    alertInline("The microphone is not available. In Windows, open Settings > Privacy & security > Microphone and allow desktop apps.");
+    return;
+  }
+  voice.ctx = new AudioContext();
+  voice.rate = voice.ctx.sampleRate;
+  voice.source = voice.ctx.createMediaStreamSource(voice.stream);
+  voice.node = voice.ctx.createScriptProcessor(4096, 1, 1);
+  voice.buffers = [];
+  voice.node.onaudioprocess = (event) => { if (voice.recording) voice.buffers.push(new Float32Array(event.inputBuffer.getChannelData(0))); };
+  voice.source.connect(voice.node);
+  voice.node.connect(voice.ctx.destination);
+  voice.recording = true;
+  voice.started = Date.now();
+  updateMic();
+  voice.timer = setInterval(() => { updateMic(); if (Date.now() - voice.started > MAX_RECORD_MS) stopRecording(true); }, 250);
+}
+
+function closeMicrophone() {
+  clearInterval(voice.timer);
+  voice.node?.disconnect();
+  voice.source?.disconnect();
+  voice.stream?.getTracks().forEach((track) => track.stop());
+  voice.ctx?.close().catch(() => {});
+  voice.node = voice.source = voice.stream = voice.ctx = null;
+}
+
+function downsample(buffers, fromRate) {
+  const total = buffers.reduce((sum, part) => sum + part.length, 0);
+  const merged = new Float32Array(total);
+  let offset = 0;
+  for (const part of buffers) { merged.set(part, offset); offset += part.length; }
+  if (fromRate === TARGET_RATE) return merged;
+  const ratio = fromRate / TARGET_RATE;
+  const out = new Float32Array(Math.floor(total / ratio));
+  for (let i = 0; i < out.length; i += 1) {
+    const start = Math.floor(i * ratio), end = Math.min(total, Math.floor((i + 1) * ratio));
+    let sum = 0;
+    for (let j = start; j < end; j += 1) sum += merged[j];
+    out[i] = end > start ? sum / (end - start) : 0;
+  }
+  return out;
+}
+
+function encodeWav(samples, rate) {
+  const buffer = new ArrayBuffer(44 + samples.length * 2);
+  const view = new DataView(buffer);
+  const text = (offset, value) => { for (let i = 0; i < value.length; i += 1) view.setUint8(offset + i, value.charCodeAt(i)); };
+  text(0, "RIFF"); view.setUint32(4, 36 + samples.length * 2, true); text(8, "WAVE");
+  text(12, "fmt "); view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+  view.setUint32(24, rate, true); view.setUint32(28, rate * 2, true); view.setUint16(32, 2, true); view.setUint16(34, 16, true);
+  text(36, "data"); view.setUint32(40, samples.length * 2, true);
+  for (let i = 0; i < samples.length; i += 1) {
+    const value = Math.max(-1, Math.min(1, samples[i]));
+    view.setInt16(44 + i * 2, value < 0 ? value * 0x8000 : value * 0x7fff, true);
+  }
+  return new Blob([buffer], { type: "audio/wav" });
+}
+
+async function stopRecording(keep = true) {
+  if (!voice.recording) return;
+  voice.recording = false;
+  const length = Date.now() - voice.started;
+  const buffers = voice.buffers;
+  voice.buffers = [];
+  const rate = voice.rate;
+  closeMicrophone();
+  if (!keep || length < 400) { hint(""); updateMic(); return; }
+  voice.busy = true;
+  updateMic();
+  hint("Turning your speech into text…");
+  try {
+    const result = await apiAudio("/api/voice/transcribe", encodeWav(downsample(buffers, rate), TARGET_RATE));
+    if (!result.text) { hint("I didn't catch anything. Try again a little closer to the microphone."); return; }
+    const input = $("input");
+    input.value = input.value.trim() ? `${input.value.trim()} ${result.text}` : result.text;
+    hint("");
+    if (state.data?.settings?.voice_auto_send && !state.runId) $("composer").requestSubmit();
+    else input.focus();
+  } catch (error) {
+    hint("");
+    alertInline(error.message);
+  } finally {
+    voice.busy = false;
+    updateMic();
+  }
+}
+
+$("mic").addEventListener("click", () => (voice.recording ? stopRecording(true) : startRecording()));
+let holdingToTalk = false;
+document.addEventListener("keydown", (event) => {
+  if (event.code === "Space" && event.ctrlKey && !event.repeat && !document.querySelector("dialog[open]")) {
+    event.preventDefault();
+    holdingToTalk = true;
+    startRecording();
+  } else if (event.key === "Escape") {
+    if (voice.recording) stopRecording(false);
+    stopSpeaking();
+  }
+});
+document.addEventListener("keyup", (event) => {
+  if (holdingToTalk && (event.code === "Space" || event.key === "Control")) {
+    holdingToTalk = false;
+    stopRecording(true);
+  }
+});
+window.addEventListener("blur", () => { if (holdingToTalk) { holdingToTalk = false; stopRecording(true); } });
+
+function localSystemVoices() {
+  if (!("speechSynthesis" in window)) return [];
+  // Only voices installed on this computer: "online" voices would send the text out.
+  return window.speechSynthesis.getVoices().filter((item) => item.localService);
+}
+
+function stopSpeaking() {
+  voice.speakToken += 1;
+  voice.speaking = false;
+  if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+  if (voice.audio) { voice.audio.pause(); voice.audio = null; }
+  if (voice.url) { URL.revokeObjectURL(voice.url); voice.url = null; }
+  $("stop-speaking").hidden = true;
+}
+
+function speakSystem(chunk, settings) {
+  return new Promise((resolve) => {
+    const utterance = new SpeechSynthesisUtterance(chunk);
+    const chosen = localSystemVoices().find((item) => item.name === settings.voice_system_voice) || localSystemVoices()[0];
+    if (!chosen) { resolve(); return; }
+    utterance.voice = chosen;
+    utterance.rate = Number(settings.voice_speed) || 1;
+    utterance.onend = resolve;
+    utterance.onerror = resolve;
+    window.speechSynthesis.speak(utterance);
+  });
+}
+
+function playBlob(blob) {
+  return new Promise((resolve) => {
+    if (voice.url) URL.revokeObjectURL(voice.url);
+    voice.url = URL.createObjectURL(blob);
+    voice.audio = new Audio(voice.url);
+    voice.audio.onended = resolve;
+    voice.audio.onerror = resolve;
+    voice.audio.play().catch(resolve);
+  });
+}
+
+async function speak(text) {
+  const settings = state.data?.settings || {};
+  if (settings.voice_tts === "off") return;
+  stopSpeaking();
+  const token = voice.speakToken;
+  let chunks;
+  try { ({ chunks } = await api("POST", "/api/voice/script", { text })); } catch (error) { return; }
+  if (!chunks.length || token !== voice.speakToken) return;
+  voice.speaking = true;
+  $("stop-speaking").hidden = false;
+  try {
+    if (settings.voice_tts === "system") {
+      if (!localSystemVoices().length) throw new Error("No Windows voices are installed on this computer.");
+      for (const chunk of chunks) {
+        if (token !== voice.speakToken) return;
+        await speakSystem(chunk, settings);
+      }
+    } else {
+      // Make the next piece while this one plays, so there are no long gaps.
+      let next = apiSpeech(chunks[0]);
+      for (let i = 0; i < chunks.length; i += 1) {
+        const blob = await next;
+        if (token !== voice.speakToken) return;
+        next = i + 1 < chunks.length ? apiSpeech(chunks[i + 1]) : null;
+        next?.catch(() => {});
+        await playBlob(blob);
+      }
+    }
+  } catch (error) {
+    if (token === voice.speakToken) alertInline(`Could not speak the answer: ${error.message}`);
+  } finally {
+    if (token === voice.speakToken) { voice.speaking = false; $("stop-speaking").hidden = true; }
+  }
+}
+$("stop-speaking").addEventListener("click", stopSpeaking);
+
+function renderSpeakToggle() {
+  const on = Boolean(state.data?.settings?.voice_speak_replies);
+  const button = $("speak-toggle");
+  button.setAttribute("aria-pressed", on ? "true" : "false");
+  button.textContent = on ? "Voice replies on" : "Voice replies off";
+}
+$("speak-toggle").addEventListener("click", async () => {
+  const on = !state.data?.settings?.voice_speak_replies;
+  try {
+    await api("POST", "/api/settings", { ...state.data.settings, voice_speak_replies: on });
+    await refresh();
+    renderSpeakToggle();
+    if (!on) stopSpeaking();
+  } catch (error) { alertInline(error.message); }
+});
+
+const VOICE_TEXT_FIELDS = ["voice_stt_path", "voice_stt_model", "voice_language", "voice_piper_path", "voice_piper_model", "voice_kokoro_model", "voice_kokoro_voices", "voice_kokoro_voice"];
+const VOICE_CHECK_FIELDS = ["voice_stt_gpu", "voice_auto_send", "voice_speak_replies"];
+
+function fillSystemVoices(selected) {
+  const select = $("voice_system_voice");
+  select.replaceChildren();
+  const voices = localSystemVoices();
+  if (!voices.length) select.append(el("option", { value: "", text: "No Windows voices found" }));
+  for (const item of voices) select.append(el("option", { value: item.name, text: `${item.name} (${item.lang})` }));
+  if (selected && voices.some((item) => item.name === selected)) select.value = selected;
+}
+if ("speechSynthesis" in window) window.speechSynthesis.addEventListener("voiceschanged", () => fillSystemVoices(state.data?.settings?.voice_system_voice));
+
+function toggleVoiceRows() {
+  const mode = $("voice_tts").value;
+  for (const row of document.querySelectorAll("[data-tts]")) row.hidden = row.dataset.tts !== mode;
+}
+
+async function fillVoiceSettings() {
+  const settings = state.data.settings;
+  for (const name of VOICE_TEXT_FIELDS) $(name).value = settings[name] ?? "";
+  for (const name of VOICE_CHECK_FIELDS) $(name).checked = Boolean(settings[name]);
+  $("voice_tts").value = settings.voice_tts;
+  $("voice_speed").value = settings.voice_speed;
+  fillSystemVoices(settings.voice_system_voice);
+  toggleVoiceRows();
+  try {
+    const status = await api("GET", "/api/voice/status");
+    const list = $("kokoro-voice-list");
+    list.replaceChildren(...status.kokoro_voices.map((name) => el("option", { value: name })));
+  } catch (error) { /* the rest of settings still works */ }
+}
+
+function voiceSettingsBody() {
+  const body = {};
+  for (const name of VOICE_TEXT_FIELDS) body[name] = $(name).value;
+  for (const name of VOICE_CHECK_FIELDS) body[name] = $(name).checked;
+  body.voice_tts = $("voice_tts").value;
+  body.voice_system_voice = $("voice_system_voice").value;
+  body.voice_speed = Number($("voice_speed").value) || 1;
+  return body;
+}
+
+$("voice_tts").addEventListener("change", toggleVoiceRows);
+for (const button of document.querySelectorAll("[data-pick]")) {
+  button.addEventListener("click", async () => { const path = await pickWith("pick_file"); if (path) $(button.dataset.pick).value = path; });
+}
+$("voice-test").addEventListener("click", async () => {
+  if (await saveSettings()) speak("Hello. This is how I will sound when I read my answers to you.");
+});
+
+refresh().then(() => { renderConversation(null); renderSpeakToggle(); }).catch((error) => alertInline(error.message));

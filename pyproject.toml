@@ -13,6 +13,8 @@ dependencies = []
 
 [project.optional-dependencies]
 window = ["pywebview>=5.0"]
+# Kokoro: the most natural local voice for spoken answers.
+voice = ["kokoro-onnx>=0.4"]
 dev = ["pytest>=8.0"]
 
 [project.scripts]
