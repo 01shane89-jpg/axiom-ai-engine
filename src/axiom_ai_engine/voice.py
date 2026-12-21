@@ -203,6 +203,20 @@ def build_stt_args(server_path: str, model_path: str, port: int, settings: dict[
     return args
 
 
+def speech_hint(memory: str, limit: int = 600) -> str:
+    """Remembered facts as a hint for speech recognition. Whisper copies the spelling of
+    words it sees in its prompt, so names come out the way the person wrote them. Only
+    the newest facts fit; whisper reads about 220 tokens of prompt."""
+    lines = [line.lstrip("- ").strip() for line in str(memory or "").splitlines() if line.strip()]
+    text = ""
+    for line in reversed(lines):
+        candidate = f"{line} {text}".strip()
+        if len(candidate) > limit:
+            break
+        text = candidate
+    return text
+
+
 class SpeechToText:
     """Runs whisper-server on demand and turns recordings into text."""
 
@@ -272,10 +286,14 @@ class SpeechToText:
         self.state, self.error = "failed", "Speech recognition took too long to start."
         raise VoiceError(self.error)
 
-    def transcribe(self, audio: bytes, settings: dict[str, Any]) -> dict[str, Any]:
+    def transcribe(self, audio: bytes, settings: dict[str, Any], *, prompt: str = "") -> dict[str, Any]:
         info = inspect_wav(audio)
         self.ensure_started(settings)
-        body, kind = _multipart({"response_format": "json", "temperature": "0.0"}, {"file": ("speech.wav", bytes(audio), "audio/wav")})
+        fields = {"response_format": "json", "temperature": "0.0"}
+        hint = speech_hint(prompt)
+        if hint:
+            fields["prompt"] = hint
+        body, kind = _multipart(fields, {"file": ("speech.wav", bytes(audio), "audio/wav")})
         request = urllib.request.Request(f"http://127.0.0.1:{self.port}/inference", data=body, method="POST", headers={"Content-Type": kind})
         started = time.monotonic()
         try:

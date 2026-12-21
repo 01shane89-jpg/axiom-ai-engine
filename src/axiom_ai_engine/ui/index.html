@@ -36,6 +36,7 @@
           <button id="rename-chat" class="link" type="button" title="Rename this chat" hidden>Rename</button>
           <label for="chat-project" class="sr-only">Project</label>
           <select id="chat-project" class="chat-project" title="Move this chat into a project" hidden></select>
+          <button id="open-memory" class="link" type="button" title="Names, spellings and facts the AI keeps">Memory</button>
         </div>
       </div>
       <div class="engine">
@@ -70,6 +71,17 @@
     <label id="name-label">Name<input id="name-input" type="text" maxlength="120" autocomplete="off"></label>
     <p id="name-error" class="error" role="alert"></p>
     <div class="dialog-actions"><button value="cancel" class="ghost" formnovalidate>Cancel</button><button id="name-save" class="primary" value="default">Save</button></div>
+  </form>
+</dialog>
+
+<dialog id="memory-dialog" aria-labelledby="memory-title">
+  <form method="dialog" id="memory-form">
+    <h2 id="memory-title">Memory</h2>
+    <p class="hint">The AI reads these on every message, and speech recognition uses them to spell names your way. When you correct a name or spelling, the AI adds it here itself. One fact per line.</p>
+    <label>This chat<textarea id="memory-chat" rows="5" maxlength="2000" placeholder="- Kelsea is spelled K-E-L-S-E-A"></textarea></label>
+    <label>All chats<textarea id="memory-always" rows="5" maxlength="2000" placeholder="- My name is …"></textarea></label>
+    <p id="memory-error" class="error" role="alert"></p>
+    <div class="dialog-actions"><button value="cancel" class="ghost" formnovalidate>Cancel</button><button id="memory-save" class="primary" value="default">Save</button></div>
   </form>
 </dialog>
 

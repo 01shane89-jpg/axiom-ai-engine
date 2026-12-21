@@ -15,6 +15,57 @@ from .fileio import atomic_write_json
 _ID = re.compile(r"^c[0-9a-f]{12}$")
 _PROJECT_ID = re.compile(r"^p[0-9a-f]{10}$")
 MAX_TITLE = 120
+MAX_MEMORY = 2000
+MAX_FACT = 300
+
+
+def clean_memory(value: Any) -> str:
+    """A memory note: plain lines, at most MAX_MEMORY characters (oldest lines go first)."""
+    lines = [" ".join(line.split()) for line in str(value or "").replace("\r", "").split("\n")]
+    lines = [line for line in lines if line]
+    while lines and len("\n".join(lines)) > MAX_MEMORY:
+        lines.pop(0)
+    return "\n".join(lines)
+
+
+def add_fact(memory: str, fact: Any) -> str:
+    """Add one remembered fact as a line, unless it is already there."""
+    line = " ".join(str(fact or "").split())
+    if not line:
+        raise ValueError("Say what to remember.")
+    if len(line) > MAX_FACT:
+        raise ValueError(f"Keep one fact under {MAX_FACT} characters.")
+    line = line if line.startswith("- ") else f"- {line}"
+    lines = memory.split("\n") if memory else []
+    if line.casefold() not in (item.casefold() for item in lines):
+        lines.append(line)
+    return clean_memory("\n".join(lines))
+
+
+class MemoryStore:
+    """Facts kept for every chat ("All chats" memory), in memory.txt."""
+
+    def __init__(self, home: Path) -> None:
+        self.path = home / "memory.txt"
+        self._lock = threading.Lock()
+
+    def load(self) -> str:
+        try:
+            return clean_memory(self.path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError):
+            return ""
+
+    def save(self, text: Any) -> str:
+        text = clean_memory(text)
+        with self._lock:
+            self.path.write_text(text + ("\n" if text else ""), encoding="utf-8")
+        return text
+
+    def add(self, fact: Any) -> str:
+        with self._lock:
+            text = add_fact(self.load(), fact)
+            self.path.write_text(text + "\n", encoding="utf-8")
+        return text
 
 
 def clean_name(value: Any, what: str) -> str:
@@ -70,6 +121,23 @@ class ConversationStore:
                 conversation["title"] = turn["user"].strip().splitlines()[0][:60] or "Chat"
             conversation["updated_at"] = datetime.now(timezone.utc).isoformat()
             atomic_write_json(self._path(conversation_id), conversation)
+
+    def memory(self, conversation_id: str) -> str:
+        return clean_memory(self.get(conversation_id).get("memory"))
+
+    def set_memory(self, conversation_id: str, text: Any) -> str:
+        with self._lock:
+            conversation = self.get(conversation_id)
+            conversation["memory"] = clean_memory(text)
+            atomic_write_json(self._path(conversation_id), conversation)
+        return conversation["memory"]
+
+    def add_memory(self, conversation_id: str, fact: Any) -> str:
+        with self._lock:
+            conversation = self.get(conversation_id)
+            conversation["memory"] = add_fact(clean_memory(conversation.get("memory")), fact)
+            atomic_write_json(self._path(conversation_id), conversation)
+        return conversation["memory"]
 
     def update(self, conversation_id: str, *, title: Any = None, project_id: Any = ...) -> dict[str, Any]:
         """Rename a chat and/or move it into a project (project_id None = no project).

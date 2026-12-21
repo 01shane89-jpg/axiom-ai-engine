@@ -21,7 +21,7 @@ from typing import Any, Callable
 from urllib.parse import parse_qs, urlsplit
 
 from . import APP_NAME, __version__
-from .agents import AgentTeam, Run, run_turn
+from .agents import AgentTeam, Run, memory_block, run_turn
 from .audit import AuditLog
 from .commands import CommandRunner
 from .config import SettingsError, SettingsStore
@@ -33,7 +33,7 @@ from .llm import ChatClient, LLMError
 from .plugins import PluginBroker, PluginError
 from .skills import SkillError, SkillLibrary
 from .models import ModelError, ModelLibrary, default_search_folders, find_gguf_files, find_llama_server
-from .store import ConversationStore, ProjectStore
+from .store import ConversationStore, MemoryStore, ProjectStore
 from .voice import KOKORO_NAME, MAX_AUDIO_BYTES, SpeechToText, TextToSpeech, VoiceError, describe_kokoro_voice, kokoro_available, silent_wav, speech_chunks
 
 MAX_BODY_BYTES = 2 * 1024 * 1024
@@ -94,6 +94,7 @@ class Services:
         self.audit = AuditLog(home)
         self.conversations = ConversationStore(home)
         self.projects = ProjectStore(home)
+        self.memory = MemoryStore(home)
         self.library = ModelLibrary(home)
         self.skills = SkillLibrary(home)
         self.plugins = PluginBroker(home)
@@ -124,6 +125,7 @@ class Services:
             "folders": [asdict(grant) for grant in self.folders.list()],
             "conversations": self.conversations.list(),
             "projects": self.projects.list(),
+            "memory": self.memory.load(),
             "jobs": self.jobs.list()[:20],
             "switching": dict(self.switching),
         }
@@ -216,7 +218,14 @@ class Services:
             self.runs[run.id] = run
             self.active_by_conversation[conversation_id] = run.id
         client = self.client_factory(self.engine.base_url, self.engine.model_name or "local", settings)
-        team = AgentTeam(client=client, folders=self.folders, files=self.files, commands=self.commands, audit=self.audit, settings=settings, skills=self.skills, plugins=self.plugins)
+        def remember(fact: str, scope: str) -> str:
+            # Facts are the person's own corrections; only their length goes in the log.
+            saved = self.memory.add(fact) if scope == "always" else self.conversations.add_memory(conversation_id, fact)
+            self.audit.record("memory_added", run_id=run.id, conversation_id=conversation_id, scope=scope, chars=len(fact))
+            return saved
+
+        team = AgentTeam(client=client, folders=self.folders, files=self.files, commands=self.commands, audit=self.audit, settings=settings, skills=self.skills, plugins=self.plugins, remember=remember)
+        memory = memory_block(self.memory.load(), self.conversations.memory(conversation_id))
         self.audit.record("turn_started", run_id=run.id, conversation_id=conversation_id, chars=len(text), voice=voice)
 
         def on_done(finished: Run, history: list[dict[str, Any]]) -> None:
@@ -225,7 +234,7 @@ class Services:
             self.conversations.save_turn(conversation_id, turn, _compact_history(history))
             self.audit.record("turn_finished", run_id=finished.id, conversation_id=conversation_id, stopped=finished.stop.is_set())
 
-        thread = threading.Thread(target=run_turn, args=(team, run, list(conversation.get("history") or []), text, on_done), kwargs={"voice": voice}, daemon=True)
+        thread = threading.Thread(target=run_turn, args=(team, run, list(conversation.get("history") or []), text, on_done), kwargs={"voice": voice, "memory": memory}, daemon=True)
         thread.start()
         return run
 
@@ -417,6 +426,18 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
         conversation["active_run"] = active if active and not services.runs[active].done else None
         return conversation
 
+    @route("POST", "/api/conversations/(?P<conversation_id>c[0-9a-f]{12})/memory")
+    def set_chat_memory(body: dict, query: dict, conversation_id: str) -> Any:
+        text = services.conversations.set_memory(conversation_id, body.get("text"))
+        services.audit.record("memory_edited", conversation_id=conversation_id, scope="chat", chars=len(text))
+        return {"memory": text}
+
+    @route("POST", "/api/memory")
+    def set_memory(body: dict, query: dict) -> Any:
+        text = services.memory.save(body.get("text"))
+        services.audit.record("memory_edited", scope="always", chars=len(text))
+        return {"memory": text}
+
     @route("DELETE", "/api/conversations/(?P<conversation_id>c[0-9a-f]{12})")
     def delete_conversation(body: dict, query: dict, conversation_id: str) -> Any:
         return {"deleted": services.conversations.delete(conversation_id)}
@@ -477,7 +498,15 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
     @route("POST", "/api/voice/transcribe")
     def voice_transcribe(body: dict, query: dict) -> Any:
         try:
-            result = services.stt.transcribe(body.get("audio") or b"", services.settings.load())
+            # Remembered names help speech recognition spell them the way the person does.
+            hints = services.memory.load()
+            chat = str((query.get("conversation") or [""])[0])
+            if chat:
+                try:
+                    hints = "\n".join(part for part in (hints, services.conversations.memory(chat)) if part)
+                except KeyError:
+                    pass
+            result = services.stt.transcribe(body.get("audio") or b"", services.settings.load(), prompt=hints)
         except VoiceError as error:
             raise ApiError(400, str(error)) from error
         # Only sizes go in the log: never the recording, never the words.

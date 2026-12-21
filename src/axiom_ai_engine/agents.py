@@ -45,7 +45,7 @@ ROLES = ("lead", "explorer", "coder", "reviewer")
 HELPER_ROLES = ("explorer", "coder", "reviewer")
 READ_TOOLS = ["list_folder", "read_file", "search_files", "file_info"]
 ROLE_TOOLS: dict[str, list[str]] = {
-    "lead": READ_TOOLS + ["write_draft", "write_file", "edit_file", "run_command", "update_tasks", "delegate"],
+    "lead": READ_TOOLS + ["write_draft", "write_file", "edit_file", "run_command", "remember", "update_tasks", "delegate"],
     "explorer": READ_TOOLS,
     "coder": READ_TOOLS + ["write_draft", "write_file", "edit_file", "run_command"],
     "reviewer": READ_TOOLS + ["run_command"],
@@ -96,6 +96,16 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
         "description": "Replace the task list the person sees. Use it for any job with more than two steps. Keep exactly one task in_progress while working.",
         "parameters": {"type": "object", "properties": {"tasks": {"type": "array", "items": {"type": "object", "properties": {"title": {"type": "string"}, "status": {"type": "string", "enum": ["pending", "in_progress", "done"]}}, "required": ["title", "status"]}}}, "required": ["tasks"]},
     },
+    "remember": {
+        "description": (
+            "Keep a fact for later: a name and how it is spelled, a correction the person made, or a preference. "
+            "Call it straight away whenever the person corrects you or tells you something to keep. Write the fact so it "
+            "makes sense on its own later: say who or what it is and how it relates to the person, not just the spelling. "
+            "scope 'always' keeps it for every chat (people in the person's life, facts about them, lasting preferences); "
+            "'chat' keeps it only for this chat (details of the current task)."
+        ),
+        "parameters": {"type": "object", "properties": {"fact": {"type": "string", "description": "One short line that stands alone, e.g. \"The person's colleague Kelsea: spelled K-E-L-S-E-A, not Kelsey.\""}, "scope": {"type": "string", "enum": ["chat", "always"]}}, "required": ["fact"]},
+    },
     "use_skill": {
         "description": "Load the full instructions of one of the skills listed in your instructions. Do this before a task that matches a skill's description, then follow it.",
         "parameters": {"type": "object", "properties": {"name": {"type": "string", "description": "The skill's name, exactly as listed."}}, "required": ["name"]},
@@ -121,7 +131,9 @@ ROLE_BRIEFS = {
         "- To find things across many files, delegate to an explorer instead of reading everything yourself. To make "
         "code changes, delegate to a coder with precise instructions. After changes, delegate to a reviewer to check "
         "them and run the tests. Helpers report back; you combine their reports.\n"
-        "- When you finish, tell the person plainly what was done, which files changed, and what is left."
+        "- When you finish, tell the person plainly what was done, which files changed, and what is left.\n"
+        "- When the person corrects you (a name, a spelling, a fact) or asks you to remember something, call remember "
+        "first, then carry on using the corrected version every time."
     ),
     "explorer": "You are an explorer helper. You only read and search. Find what the lead asked for and report the facts with file paths and line numbers. Do not guess.",
     "coder": "You are a coder helper. Make the change the lead asked for, reading files before editing them. Keep changes focused. Run the relevant tests or checks if you can. Report what you changed, file by file, and anything that failed.",
@@ -293,7 +305,9 @@ class AgentTeam:
         settings: dict[str, Any],
         skills: SkillLibrary | None = None,
         plugins: PluginBroker | None = None,
+        remember: Callable[[str, str], str] | None = None,
     ) -> None:
+        self.remember = remember
         self.skills = skills
         self.plugins = plugins
         self._extras: dict[str, Any] | None = None
@@ -305,7 +319,7 @@ class AgentTeam:
         self.settings = settings
 
     # ---- context size --------------------------------------------------------------
-    def _trim(self, messages: list[dict[str, Any]]) -> None:
+    def _trim(self, messages: list[dict[str, Any]]) -> int:
         """Keep the conversation inside the model's memory by shortening old tool results."""
 
         budget_chars = int(self.settings["context_size"] * 0.7 * 3.5) - self.settings["max_output_tokens"] * 4
@@ -319,6 +333,17 @@ class AgentTeam:
             elif item.get("role") == "assistant" and len(str(item.get("content") or "")) > 2000:
                 item["content"] = str(item["content"])[:1500] + " [...shortened]"
             index += 1
+        # Still too much: let the oldest messages go, whole exchanges at a time, so the
+        # model never gets cut off in the middle. Remembered facts live in the system
+        # prompt (messages[0]) and are never dropped.
+        dropped = 0
+        while total() > budget_chars and len(messages) > 6:
+            del messages[1]
+            dropped += 1
+            while len(messages) > 6 and messages[1].get("role") != "user":
+                del messages[1]
+                dropped += 1
+        return dropped
 
     # ---- skills and plugins --------------------------------------------------------
     def extras(self) -> dict[str, Any]:
@@ -337,7 +362,10 @@ class AgentTeam:
 
     def tools(self, role: str) -> list[dict[str, Any]]:
         extra = self.extras()
-        return tools_for(role, self.folders.list(), files_on=extra["files_on"], skills_on=bool(extra["skills"]), extra=extra["specs"])
+        tools = tools_for(role, self.folders.list(), files_on=extra["files_on"], skills_on=bool(extra["skills"]), extra=extra["specs"])
+        if self.remember is None:
+            tools = [tool for tool in tools if tool["function"]["name"] != "remember"]
+        return tools
 
     def prompt(self, role: str) -> str:
         extra = self.extras()
@@ -350,7 +378,9 @@ class AgentTeam:
         for _step in range(limit):
             if run.stop.is_set():
                 return "Stopped by the person."
-            self._trim(messages)
+            if self._trim(messages) and agent == "lead" and not run.__dict__.get("history_note"):
+                run.__dict__["history_note"] = True
+                run.emit("note", agent=agent, text="The start of this chat no longer fits in the model's memory, so the oldest messages were left out. Remembered facts are always kept.")
             run.emit("thinking", agent=agent)
             if stream:
                 draft = DraftStream(run, agent)
@@ -479,6 +509,15 @@ class AgentTeam:
             run.emit("tasks", agent=agent, tasks=tasks)
             done = sum(1 for task in tasks if task["status"] == "done")
             return json.dumps({"ok": True}), f"Updated the task list ({done}/{len(tasks)} done)", {}
+        if name == "remember" and self.remember is not None:
+            scope = "always" if args.get("scope") == "always" else "chat"
+            fact = str(args.get("fact") or "")
+            try:
+                self.remember(fact, scope)
+            except ValueError as error:
+                return json.dumps({"error": str(error)}), f"Could not remember that: {error}", {}
+            where = "for every chat" if scope == "always" else "for this chat"
+            return json.dumps({"ok": True, "remembered": fact, "scope": scope}), f"Remembered {where}: {_short(fact, 80)}", {}
         if name == "delegate":
             return self._delegate(args, run)
         if name == "use_skill" and self.skills:
@@ -593,10 +632,22 @@ VOICE_RULES = (
 VOICE_NOTE = "\n\n(Said out loud in conversation mode: reply in one to three short spoken sentences.)"
 
 
-def run_turn(team: AgentTeam, run: Run, history: list[dict[str, Any]], text: str, on_done: Callable[[Run, list[dict[str, Any]]], None], *, voice: bool = False) -> None:
+def memory_block(always: str, chat: str) -> str:
+    """Remembered facts, put in the lead's instructions on every turn."""
+    if not (always or chat):
+        return ""
+    parts = ["\n\nThings to remember. The person told you these; follow them exactly, including how names are spelled:"]
+    if always:
+        parts.append("About the person and every chat:\n" + always)
+    if chat:
+        parts.append("In this chat:\n" + chat)
+    return "\n".join(parts)
+
+
+def run_turn(team: AgentTeam, run: Run, history: list[dict[str, Any]], text: str, on_done: Callable[[Run, list[dict[str, Any]]], None], *, voice: bool = False, memory: str = "") -> None:
     """Run the lead agent for one message. Called on a background thread."""
 
-    system = team.prompt("lead") + (VOICE_RULES if voice else "")
+    system = team.prompt("lead") + memory + (VOICE_RULES if voice else "")
     # Models follow a reminder next to the question far better than one in the system
     # prompt, so a spoken turn also carries a short note. It is taken off again before
     # the conversation is saved.
