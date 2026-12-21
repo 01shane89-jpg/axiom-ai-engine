@@ -22,6 +22,7 @@ def test_index_finds_the_right_passage_and_keeps_up_with_changes(home, workspace
     write(workspace / "notes" / "harbour.md", "# Harbour\n\nThe Exampleville council voted seven to two to ban drone flights over the harbour.\n")
     write(workspace / "notes" / "food.md", "Ramen shops near Shinjuku station open at eleven.\n")
     write(workspace / "node_modules" / "x.md", "drone harbour drone harbour")  # skipped folder
+    write(workspace / "pkg.egg-info" / "SOURCES.txt", "drone harbour drone harbour")  # build leftovers
     (workspace / "picture.png").write_bytes(b"\x89PNG\x00\x00drone harbour")  # not text
     registry = FolderRegistry(home)
     grant = registry.add(str(workspace), "read")
@@ -30,7 +31,7 @@ def test_index_finds_the_right_passage_and_keeps_up_with_changes(home, workspace
     assert result["changed"] == result["files"] >= 2
     hits = brain.search("what did the council decide about drones over the harbour?")
     assert hits[0]["path"] == "notes/harbour.md" and hits[0]["lines"] == "1-3"
-    assert all("node_modules" not in hit["path"] for hit in hits)
+    assert all("node_modules" not in hit["path"] and "egg-info" not in hit["path"] for hit in hits)
     assert not any(hit["path"].endswith(".png") for hit in hits)
 
     # Nothing changed: nothing re-read.

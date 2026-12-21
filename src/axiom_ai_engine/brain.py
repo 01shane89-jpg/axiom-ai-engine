@@ -179,7 +179,8 @@ class FileIndex:
             for directory, folders, names in os.walk(root):
                 folders[:] = [
                     name for name in folders
-                    if name not in SKIP_DIRS and not name.startswith(".") and not is_link_or_junction(Path(directory) / name)
+                    if name not in SKIP_DIRS and not name.startswith(".") and not name.endswith(".egg-info")
+                    and not is_link_or_junction(Path(directory) / name)
                     and (Path(directory) / name).resolve() != self.home
                 ]
                 if Path(directory).resolve() == self.home:
