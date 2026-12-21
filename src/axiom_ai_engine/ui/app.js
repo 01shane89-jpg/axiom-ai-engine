@@ -185,6 +185,25 @@ function alertInline(message) {
   $("composer-hint").textContent = message;
 }
 
+// Make sure the chat model is running. Starts it if it is stopped and waits (up to
+// about two minutes) until it is ready. Returns "" when ready, or what went wrong.
+async function ensureEngine({ timeoutMs = 120000 } = {}) {
+  if (state.data?.engine?.state === "ready") return "";
+  if (state.data?.engine?.state === "paused") return "The graphics card is busy with a job. Chat comes back when it finishes.";
+  if (state.data?.engine?.state !== "starting") {
+    try { await api("POST", "/api/engine/start"); } catch (error) { return error.message; }
+  }
+  const until = Date.now() + timeoutMs;
+  while (Date.now() < until) {
+    try { await refresh(); } catch (error) { /* try again */ }
+    const engine = state.data?.engine || {};
+    if (engine.state === "ready") return "";
+    if (engine.state === "failed" || engine.state === "stopped") return engine.error || "The model did not start.";
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+  return "The model is taking too long to start.";
+}
+
 // ---- naming: one small dialog for renaming chats and projects ----------------------
 function askName({ title, label = "Name", value = "", save = "Save", text = "", input = true }) {
   return new Promise((resolve) => {
@@ -639,6 +658,7 @@ function fillSettings() {
   for (const name of NUMBER_FIELDS) $(name).value = settings[name];
   $("model_thinking").checked = Boolean(settings.model_thinking);
   $("auto_context").checked = settings.auto_context !== false;
+  $("engine_autostart").checked = settings.engine_autostart !== false;
   toggleEngineRows();
   renderModels();
   fillVoiceSettings();
@@ -725,6 +745,7 @@ async function saveSettings() {
   for (const name of NUMBER_FIELDS) body[name] = Number($(name).value);
   body.model_thinking = $("model_thinking").checked;
   body.auto_context = $("auto_context").checked;
+  body.engine_autostart = $("engine_autostart").checked;
   Object.assign(body, voiceSettingsBody());
   try {
     await api("POST", "/api/settings", body);
@@ -1103,6 +1124,15 @@ async function startConversation() {
   convo.node.connect(convo.ctx.destination);
   convoPhase("listening");
   hint("Conversation mode: just talk. Say \"stop listening\" or press the button to end it.");
+  if (state.data?.engine?.state !== "ready") {
+    // Conversation needs the chat model: start it now instead of failing on the first answer.
+    hint("Starting the model… you can already talk; I'll answer as soon as it's ready.");
+    convo.engineStart = ensureEngine().then((problem) => {
+      if (problem && convo.on) convoProblem(problem);
+      else if (convo.on && convo.phase === "listening") hint("Conversation mode: just talk. Say \"stop listening\" or press the button to end it.");
+      return problem;
+    });
+  }
   // Load the speech model now, so the first thing you say isn't slowed down.
   // Warm up speech recognition and have the model read this chat ahead of time.
   api("POST", "/api/voice/warm", state.conversationId ? { conversation_id: state.conversationId } : {}).catch((error) => alertInline(error.message));
@@ -1116,6 +1146,7 @@ function stopConversation() {
   convo.stream?.getTracks().forEach((track) => track.stop());
   convo.ctx?.close().catch(() => {});
   convo.node = convo.source = convo.stream = convo.ctx = convo.detector = null;
+  convo.engineStart = null;
   convoPhase("off");
   hint("");
 }
@@ -1159,7 +1190,7 @@ async function heardInConversation(frames, speechMs, rate) {
   try {
     ({ text } = await apiAudio(transcribePath(), encodeWav(downsample(frames, rate), TARGET_RATE)));
   } catch (error) {
-    alertInline(error.message);
+    convoProblem(error.message);
     resumeListening();
     return;
   }
@@ -1168,13 +1199,33 @@ async function heardInConversation(frames, speechMs, rate) {
   if (likelyNoise(text, speechMs)) { resumeListening(); return; }
   if (isStopPhrase(text)) { stopConversation(); hint("Conversation mode ended."); return; }
   if (state.runId) { resumeListening(); return; }
+  if (state.data?.engine?.state !== "ready") {
+    hint("Waiting for the model to start…");
+    const problem = await (convo.engineStart || ensureEngine());
+    convo.engineStart = null;
+    if (!convo.on) return;
+    if (problem) { convoProblem(problem); resumeListening(); return; }
+    hint("");
+  }
   try {
     await send(text, { spoken: true });
   } catch (error) {
-    alertInline(error.message);
+    convoProblem(error.message);
     setBusy(false);
     resumeListening();
   }
+}
+
+// In conversation mode you are looking away from the screen: say what went wrong out
+// loud as well as showing it, instead of silently going back to listening.
+function convoProblem(message) {
+  alertInline(message);
+  const banner = $("convo-alert");
+  banner.textContent = message;
+  banner.hidden = false;
+  clearTimeout(convo.alertTimer);
+  convo.alertTimer = setTimeout(() => { banner.hidden = true; }, 12000);
+  if (convo.on) speak(`Sorry, I couldn't answer. ${message}`).catch(() => {});
 }
 
 $("convo").addEventListener("click", () => (convo.on ? stopConversation() : startConversation()));

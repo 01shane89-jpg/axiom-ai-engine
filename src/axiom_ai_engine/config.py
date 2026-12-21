@@ -41,6 +41,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # answer length.
     "model_thinking": False,
     "auto_context": True,
+    # Load the chat model when the app opens, so chat and conversation mode answer at once.
+    "engine_autostart": True,
     "max_steps_per_turn": 16,
     # How many helper agents may think at the same time. 1 = take turns (best on one
     # laptop graphics card). More needs more graphics memory.
@@ -159,6 +161,8 @@ def validate_settings(value: dict[str, Any]) -> dict[str, Any]:
         raise SettingsError("model_thinking must be true or false.")
     if not isinstance(result["auto_context"], bool):
         raise SettingsError("auto_context must be true or false.")
+    if not isinstance(result["engine_autostart"], bool):
+        raise SettingsError("engine_autostart must be true or false.")
     if result.get("theme") not in {"light", "gray", "dark"}:
         result["theme"] = "light"
     _validate_voice(result)

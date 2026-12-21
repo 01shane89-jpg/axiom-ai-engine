@@ -12,6 +12,22 @@ from .config import data_home
 from .server import AppServer, Services
 
 
+def autostart_engine(services: Services) -> bool:
+    """Start the chat model when the app opens (setting engine_autostart), but only when
+    one is set up, so a fresh install doesn't open with an error."""
+    settings = services.settings.load()
+    if not settings.get("engine_autostart"):
+        return False
+    ready_to_try = settings["engine_mode"] == "external" or (settings.get("engine_path") and settings.get("active_model_id"))
+    if not ready_to_try:
+        return False
+    try:
+        services.engine.start(settings)  # returns at once; the model loads in the background
+    except Exception:  # noqa: BLE001  - the app must open even if the model can't start
+        return False
+    return True
+
+
 class WindowApi:
     """Folder and file pickers for the page, through the native window."""
 
@@ -43,6 +59,7 @@ def main(argv: list[str] | None = None) -> int:
     server = AppServer(services, args.port)
     server.start()
     services.brain.start()  # the file brain indexes approved folders in the background
+    autostart_engine(services)
     try:
         if not args.no_window:
             try:

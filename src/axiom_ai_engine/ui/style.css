@@ -211,3 +211,6 @@ dialog { box-shadow: var(--shadow); }
 .add-plugin summary { cursor: pointer; color: var(--accent); }
 .add-plugin label:not(.check) { display: flex; flex-direction: column; gap: 4px; margin: 8px 0; }
 .add-plugin label.check { margin: 4px 0; }
+
+/* Conversation mode problems: big enough to notice from across the room. */
+.convo-alert { margin: 6px 16px 0; padding: 8px 12px; border-radius: 8px; border: 1px solid var(--bad); color: var(--bad); background: color-mix(in srgb, var(--bad) 10%, transparent); font-weight: 600; }
