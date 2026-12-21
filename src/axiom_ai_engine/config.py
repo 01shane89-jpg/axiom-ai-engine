@@ -74,13 +74,14 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # Send what you said as soon as it is turned into text.
     "voice_auto_send": True,
     # Conversation mode: how long a pause (seconds) means you have finished talking.
-    "voice_conversation_pause": 1.0,
+    "voice_conversation_pause": 0.8,
+    "voice_fast_stt": True,
     # Conversation mode: talking over a spoken answer stops it and listens to you.
     "voice_barge_in": True,
 }
 
 VOICE_PATH_KEYS = ("voice_stt_path", "voice_stt_model", "voice_piper_path", "voice_piper_model", "voice_kokoro_model", "voice_kokoro_voices", "voice_voicea_python", "voice_voicea_folder")
-VOICE_BOOL_KEYS = ("voice_stt_gpu", "voice_speak_replies", "voice_auto_send", "voice_barge_in", "voice_voicea_gpu")
+VOICE_BOOL_KEYS = ("voice_stt_gpu", "voice_speak_replies", "voice_auto_send", "voice_barge_in", "voice_voicea_gpu", "voice_fast_stt")
 TTS_MODES = ("system", "piper", "kokoro", "voicea", "off")
 
 SETTING_LIMITS: dict[str, tuple[int, int]] = {

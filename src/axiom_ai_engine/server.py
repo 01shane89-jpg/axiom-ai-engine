@@ -21,7 +21,7 @@ from typing import Any, Callable
 from urllib.parse import parse_qs, urlsplit
 
 from . import APP_NAME, __version__
-from .agents import AgentTeam, Run, memory_block, run_turn
+from .agents import AgentTeam, Run, lead_system, memory_block, run_turn
 from .brain import FileIndex
 from .audit import AuditLog
 from .commands import CommandRunner
@@ -245,6 +245,37 @@ class Services:
         thread = threading.Thread(target=run_turn, args=(team, run, list(conversation.get("history") or []), text, on_done), kwargs={"voice": voice, "memory": memory, "passages": passages}, daemon=True)
         thread.start()
         return run
+
+    def prime_chat(self, conversation_id: str, *, voice: bool = True) -> threading.Thread | None:
+        """Have the model read this chat's instructions and history now, in the background,
+        so the first spoken question only needs its own words read (measured on the
+        laptop: first word after 6.5 s cold, 0.08 s with the chat already read)."""
+        if self.engine.status()["state"] != "ready":
+            return None
+        try:
+            conversation = self.conversations.get(conversation_id)
+        except KeyError:
+            return None
+        if self.active_by_conversation.get(conversation_id) and not self.runs[self.active_by_conversation[conversation_id]].done:
+            return None
+        settings = self.settings.load()
+        client = self.client_factory(self.engine.base_url, self.engine.model_name or "local", settings)
+        team = AgentTeam(client=client, folders=self.folders, files=self.files, commands=self.commands, audit=self.audit, settings=settings, skills=self.skills, plugins=self.plugins, remember=lambda fact, scope: "", brain=self.brain)
+
+        def work() -> None:
+            try:
+                system = lead_system(team, memory_block(self.memory.load(), self.conversations.memory(conversation_id)), voice)
+                messages = [{"role": "system", "content": system}, *(conversation.get("history") or []), {"role": "user", "content": "…"}]
+                team._trim(messages)
+                prime = getattr(client, "prime", None)
+                if prime is not None:
+                    prime(messages, team.tools("lead"))
+            except Exception:  # a warm-up must never get in the way
+                pass
+
+        thread = threading.Thread(target=work, name="prime-chat", daemon=True)
+        thread.start()
+        return thread
 
     def run(self, run_id: str) -> Run:
         run = self.runs.get(run_id)
@@ -530,11 +561,16 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
         settings = services.settings.load()
         try:
             services.stt.ensure_started(settings)
-            # One tiny transcription as well: the first one on a graphics card can take
-            # half a minute while it prepares, and that should not happen mid-sentence.
-            services.stt.transcribe(silent_wav(0.6), settings)
+            # Tiny transcriptions as well: the first one on a graphics card can take half
+            # a minute while it prepares, and each audio size it uses costs about a second
+            # the first time. That should not happen mid-sentence.
+            for size in ([512, 768, 0] if settings["voice_fast_stt"] else [0]):
+                services.stt.transcribe(silent_wav(0.6), settings, audio_ctx=size)
         except VoiceError as error:
             raise ApiError(400, str(error)) from error
+        conversation_id = str(body.get("conversation_id") or "")
+        if conversation_id:
+            services.prime_chat(conversation_id)
         return services.stt.status()
 
     @route("POST", "/api/voice/stop")

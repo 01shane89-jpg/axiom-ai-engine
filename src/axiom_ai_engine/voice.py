@@ -203,6 +203,24 @@ def build_stt_args(server_path: str, model_path: str, port: int, settings: dict[
     return args
 
 
+# Whisper always works on a 30-second window (1,500 "audio context" steps). For a short
+# sentence most of that window is silence, and telling whisper to look at less of it is
+# much faster: on an RTX 5060 a 3-second sentence took 0.28 s at full size and 0.14 s
+# at 512 (measured 21 Dec 2026). Only a few fixed sizes are used, because each new size
+# costs about a second the first time; the warm-up prepares them.
+FAST_CONTEXTS = ((8.0, 512), (13.0, 768))
+
+
+def audio_context(seconds: float, fast: bool) -> int:
+    """Audio context for a recording this long; 0 means whisper's full 30-second window."""
+    if not fast:
+        return 0
+    for limit, context in FAST_CONTEXTS:
+        if seconds <= limit:
+            return context
+    return 0
+
+
 def speech_hint(memory: str, limit: int = 600) -> str:
     """Remembered facts as a hint for speech recognition. Whisper copies the spelling of
     words it sees in its prompt, so names come out the way the person wrote them. Only
@@ -286,10 +304,13 @@ class SpeechToText:
         self.state, self.error = "failed", "Speech recognition took too long to start."
         raise VoiceError(self.error)
 
-    def transcribe(self, audio: bytes, settings: dict[str, Any], *, prompt: str = "") -> dict[str, Any]:
+    def transcribe(self, audio: bytes, settings: dict[str, Any], *, prompt: str = "", audio_ctx: int | None = None) -> dict[str, Any]:
         info = inspect_wav(audio)
         self.ensure_started(settings)
-        fields = {"response_format": "json", "temperature": "0.0"}
+        fields = {"response_format": "json", "temperature": "0.0", "no_timestamps": "true"}
+        context = audio_context(info["seconds"], bool(settings.get("voice_fast_stt", True))) if audio_ctx is None else audio_ctx
+        if context:
+            fields["audio_ctx"] = str(context)
         hint = speech_hint(prompt)
         if hint:
             fields["prompt"] = hint

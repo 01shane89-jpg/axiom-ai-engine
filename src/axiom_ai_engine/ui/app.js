@@ -1094,7 +1094,7 @@ async function startConversation() {
   }
   const settings = state.data?.settings || {};
   convo.on = true;
-  convo.detector = new SpeechDetector({ pauseMs: Math.round((Number(settings.voice_conversation_pause) || 1) * 1000) });
+  convo.detector = new SpeechDetector({ pauseMs: Math.round((Number(settings.voice_conversation_pause) || 0.8) * 1000) });
   convo.ctx = new AudioContext();
   convo.source = convo.ctx.createMediaStreamSource(convo.stream);
   convo.node = convo.ctx.createScriptProcessor(2048, 1, 1);
@@ -1104,7 +1104,8 @@ async function startConversation() {
   convoPhase("listening");
   hint("Conversation mode: just talk. Say \"stop listening\" or press the button to end it.");
   // Load the speech model now, so the first thing you say isn't slowed down.
-  api("POST", "/api/voice/warm").catch((error) => alertInline(error.message));
+  // Warm up speech recognition and have the model read this chat ahead of time.
+  api("POST", "/api/voice/warm", state.conversationId ? { conversation_id: state.conversationId } : {}).catch((error) => alertInline(error.message));
 }
 
 function stopConversation() {
@@ -1322,7 +1323,7 @@ $("speak-toggle").addEventListener("click", async () => {
 });
 
 const VOICE_TEXT_FIELDS = ["voice_stt_path", "voice_stt_model", "voice_language", "voice_piper_path", "voice_piper_model", "voice_kokoro_model", "voice_kokoro_voices", "voice_kokoro_voice", "voice_voicea_python", "voice_voicea_folder", "voice_voicea_speaker"];
-const VOICE_CHECK_FIELDS = ["voice_stt_gpu", "voice_auto_send", "voice_speak_replies", "voice_barge_in", "voice_voicea_gpu"];
+const VOICE_CHECK_FIELDS = ["voice_stt_gpu", "voice_auto_send", "voice_speak_replies", "voice_barge_in", "voice_voicea_gpu", "voice_fast_stt"];
 
 function fillSystemVoices(selected) {
   const select = $("voice_system_voice");
@@ -1362,7 +1363,7 @@ function voiceSettingsBody() {
   body.voice_tts = $("voice_tts").value;
   body.voice_system_voice = $("voice_system_voice").value;
   body.voice_speed = Number($("voice_speed").value) || 1;
-  body.voice_conversation_pause = Number($("voice_conversation_pause").value) || 1;
+  body.voice_conversation_pause = Number($("voice_conversation_pause").value) || 0.8;
   return body;
 }
 

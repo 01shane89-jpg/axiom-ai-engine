@@ -28,6 +28,29 @@ class ChatClient:
         # thinking counts against the answer length and can use all of it.
         self.thinking = thinking
 
+    def prime(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None) -> None:
+        """Have the model read a conversation ahead of time without answering it.
+        llama-server keeps what it read (its prompt cache), so when the real question
+        comes only the new words need reading: the first word arrives far sooner."""
+
+        body: dict[str, Any] = {
+            "model": self.model, "messages": messages, "max_tokens": 1, "stream": False, "cache_prompt": True,
+            "chat_template_kwargs": {"enable_thinking": self.thinking},
+        }
+        if tools:
+            body["tools"] = tools
+            body["tool_choice"] = "auto"
+        request = urllib.request.Request(
+            f"{self.base_url}/v1/chat/completions", data=json.dumps(body).encode("utf-8"),
+            headers={"Content-Type": "application/json"}, method="POST",
+        )
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        try:
+            with opener.open(request, timeout=self.timeout) as response:
+                response.read()
+        except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as error:
+            raise LLMError(f"Could not reach the model server ({error}).") from error
+
     def chat(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None, on_text: Callable[[str], None] | None = None) -> dict[str, Any]:
         """One model call. With on_text, the answer streams: on_text gets each new piece
         of text as the model writes it, so the app can show and speak it early."""
