@@ -35,7 +35,14 @@ from .store import ConversationStore
 from .voice import MAX_AUDIO_BYTES, SpeechToText, TextToSpeech, VoiceError, kokoro_available, speech_chunks
 
 MAX_BODY_BYTES = 2 * 1024 * 1024
-STATIC_FILES = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript; charset=utf-8"), "/style.css": ("style.css", "text/css; charset=utf-8")}
+STATIC_FILES = {
+    "/": ("index.html", "text/html; charset=utf-8"),
+    "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/style.css": ("style.css", "text/css; charset=utf-8"),
+    "/logo.png": ("logo.png", "image/png"),
+    "/plex-sans.woff2": ("plex-sans.woff2", "font/woff2"),
+    "/plex-mono.woff2": ("plex-mono.woff2", "font/woff2"),
+}
 SECURITY_HEADERS = {
     "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
     "X-Content-Type-Options": "nosniff",
@@ -148,6 +155,16 @@ class Services:
 
     def _switch(self, model_id: str, path: str) -> None:
         try:
+            if path:
+                wanted = Path(path).resolve()
+                for known in self.library.list():
+                    if Path(known.path).resolve() == wanted:
+                        try:
+                            self.library.verify_for_load(known.id)
+                            model_id, path = known.id, ""
+                        except ModelError:
+                            pass
+                        break
             if path:
                 entry = self.library.add(path, background=False)
                 entry = self.library.get(entry.id)
@@ -443,6 +460,8 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
                 data = resources.files("axiom_ai_engine").joinpath("ui", name).read_bytes()
                 if name == "index.html":
                     data = data.replace(b"__AXIOM_TOKEN__", token.encode("ascii"))
+                    theme = services.settings.load().get("theme", "light")
+                    data = data.replace(b'data-theme="light"', f'data-theme="{theme}"'.encode("ascii"), 1)
                 self._send(HTTPStatus.OK, data, kind)
                 return
             if not parts.path.startswith("/api/"):

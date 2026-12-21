@@ -24,6 +24,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # Which model to use on the external server (its id, e.g. "qwen3.5-9b"). Empty = the
     # first one the server lists.
     "external_model": "",
+    "theme": "light",  # light | gray | dark, the same three as OSAP
     "active_model_id": "",
     "context_size": 16384,
     # -1 = auto: llama.cpp fits as many layers on the graphics card as its free memory
@@ -138,6 +139,8 @@ def validate_settings(value: dict[str, Any]) -> dict[str, Any]:
     if not 0.0 <= temperature <= 2.0:
         raise SettingsError("temperature must be between 0 and 2.")
     result["temperature"] = temperature
+    if result.get("theme") not in {"light", "gray", "dark"}:
+        result["theme"] = "light"
     _validate_voice(result)
     return result
 

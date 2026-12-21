@@ -155,3 +155,22 @@ def test_auto_gpu_split():
     assert build_args("llama-server", "m.gguf", 1, settings)[-2:] == ["--fit", "on"]
     assert build_args("llama-server", "m.gguf", 1, settings, auto_layers=22)[-2:] == ["--n-gpu-layers", "22"]
     assert build_args("llama-server", "m.gguf", 1, {**settings, "gpu_layers": 99}, auto_layers=22)[-2:] == ["--n-gpu-layers", "99"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="fake runner is a shell script")
+def test_picking_the_same_file_again_reuses_the_checked_entry(tmp_path, lmstudio):
+    model = make_gguf(lmstudio / "Qwen3.5-9B-Q4_K_M.gguf")
+    home = tmp_path / "home"
+    fake_llama(home / "llama")
+    services = Services(home)
+    try:
+        services.use_model(path=str(model))
+        assert wait_switch(services)["state"] == "done"
+        first = services.settings.load()["active_model_id"]
+        services.use_model(path=str(model))
+        assert wait_switch(services)["state"] == "done"
+        assert services.settings.load()["active_model_id"] == first
+        assert len(services.library.list()) == 1
+    finally:
+        services.engine.stop()
+        services.jobs.stop()

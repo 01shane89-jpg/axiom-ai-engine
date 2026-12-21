@@ -107,7 +107,21 @@ $("model-picker").addEventListener("change", async (event) => {
   await refresh();
 });
 
+function renderTheme() {
+  const theme = state.data.settings.theme || "light";
+  document.documentElement.dataset.theme = theme;
+  for (const button of document.querySelectorAll("[data-theme-pick]")) button.setAttribute("aria-pressed", String(button.dataset.themePick === theme));
+}
+for (const button of document.querySelectorAll("[data-theme-pick]")) {
+  button.addEventListener("click", async () => {
+    document.documentElement.dataset.theme = button.dataset.themePick;
+    try { state.data.settings = await api("POST", "/api/settings", { theme: button.dataset.themePick }); } catch (error) { alertInline(error.message); }
+    renderTheme();
+  });
+}
+
 function renderEngine() {
+  renderTheme();
   const switching = state.data.switching || {};
   if (switching.state === "working") {
     const pill = $("engine-status");
