@@ -1,0 +1,135 @@
+"""Skills: short instruction files the lead agent loads only when a task needs one.
+
+A skill is a folder holding SKILL.md. The file starts with a small header:
+
+    ---
+    name: write-report
+    description: One line saying when to use it.
+    ---
+    The instructions...
+
+Built-in skills ship with the app. The person's own skills live in <data home>/skills/
+and win over a built-in with the same name. Only skills the person has switched on are
+offered to the model, and only their name and description go into every prompt; the
+full text is read when the lead calls use_skill, so the local model's context stays small.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import threading
+from dataclasses import asdict, dataclass
+from importlib import resources
+from pathlib import Path
+
+from .fileio import atomic_write_json
+
+NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
+MAX_SKILL_BYTES = 20_000
+
+
+class SkillError(ValueError):
+    pass
+
+
+@dataclass
+class Skill:
+    name: str
+    description: str
+    source: str  # "built-in" | "yours"
+    path: str
+    enabled: bool
+
+
+def parse_skill(text: str) -> tuple[dict[str, str], str]:
+    """Split the '---' header from the body. Header lines are 'key: value'."""
+    header: dict[str, str] = {}
+    body = text
+    if text.startswith("---"):
+        parts = text.split("\n---", 1)
+        if len(parts) == 2:
+            for line in parts[0].splitlines()[1:]:
+                if ":" in line:
+                    key, value = line.split(":", 1)
+                    header[key.strip().lower()] = value.strip().strip('"')
+            body = parts[1].lstrip("-").lstrip("\n")
+    return header, body.strip()
+
+
+class SkillLibrary:
+    def __init__(self, home: Path) -> None:
+        self.folder = home / "skills"
+        self.folder.mkdir(parents=True, exist_ok=True)
+        self.state_path = home / "skills.json"
+        self._lock = threading.Lock()
+
+    # ---- state ---------------------------------------------------------------------
+    def _state(self) -> dict[str, bool]:
+        try:
+            raw = json.loads(self.state_path.read_text(encoding="utf-8"))
+            return {str(key): bool(value) for key, value in (raw.get("enabled") or {}).items()}
+        except (OSError, ValueError, AttributeError):
+            return {}
+
+    def set_enabled(self, name: str, enabled: bool) -> Skill:
+        skill = self._find(name)
+        with self._lock:
+            state = self._state()
+            state[name] = bool(enabled)
+            atomic_write_json(self.state_path, {"enabled": state})
+        skill.enabled = bool(enabled)
+        return skill
+
+    # ---- reading -------------------------------------------------------------------
+    def _candidates(self) -> list[tuple[Path, str]]:
+        found: list[tuple[Path, str]] = []
+        builtin = resources.files("axiom_ai_engine").joinpath("skills_builtin")
+        if builtin.is_dir():
+            for entry in builtin.iterdir():
+                file = entry.joinpath("SKILL.md")
+                if file.is_file():
+                    found.append((Path(str(file)), "built-in"))
+        if self.folder.is_dir():
+            for entry in sorted(self.folder.iterdir()):
+                file = entry / "SKILL.md"
+                if entry.is_dir() and not entry.is_symlink() and file.is_file() and not file.is_symlink():
+                    found.append((file, "yours"))
+        return found
+
+    def list(self) -> list[Skill]:
+        state = self._state()
+        skills: dict[str, Skill] = {}
+        for file, source in self._candidates():
+            try:
+                if file.stat().st_size > MAX_SKILL_BYTES:
+                    continue
+                header, body = parse_skill(file.read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError):
+                continue
+            name = header.get("name") or file.parent.name
+            if not NAME_RE.match(name) or not body:
+                continue
+            # Built-ins start switched on; the person's own skills start off until they turn them on.
+            enabled = state.get(name, source == "built-in")
+            skills[name] = Skill(name=name, description=header.get("description", "")[:300], source=source, path=str(file), enabled=enabled)
+        return sorted(skills.values(), key=lambda skill: skill.name)
+
+    def _find(self, name: str) -> Skill:
+        for skill in self.list():
+            if skill.name == name:
+                return skill
+        raise SkillError(f"There is no skill called '{name}'.")
+
+    def enabled(self) -> list[Skill]:
+        return [skill for skill in self.list() if skill.enabled]
+
+    def load(self, name: str) -> str:
+        skill = self._find(str(name or "").strip())
+        if not skill.enabled:
+            raise SkillError(f"The skill '{skill.name}' is switched off.")
+        _header, body = parse_skill(Path(skill.path).read_text(encoding="utf-8"))
+        return body
+
+    def as_dicts(self) -> list[dict]:
+        return [asdict(skill) for skill in self.list()]

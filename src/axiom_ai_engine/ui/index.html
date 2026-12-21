@@ -21,6 +21,7 @@
     <ul id="job-list" class="side-list jobs"></ul>
     <div class="side-footer">
       <button id="open-settings" class="ghost wide" type="button">⚙ Settings</button>
+      <button id="open-extensions" class="ghost wide" type="button">Skills &amp; plugins</button>
       <button id="open-activity" class="ghost wide" type="button">Activity log</button>
     </div>
   </aside>
@@ -103,6 +104,7 @@
       <label>Steps per agent per message<input id="max_steps_per_turn" type="number" min="1" max="60"></label>
       <label>Temperature<input id="temperature" type="number" min="0" max="2" step="0.1"></label>
       <label>Longest answer (tokens)<input id="max_output_tokens" type="number" min="64" max="32768"></label>
+      <label class="check"><input id="model_thinking" type="checkbox"> Let the model think first (slower; uses up the answer length)</label>
     </section>
     <section class="card" id="voice-card">
       <h3>Voice</h3>
@@ -145,6 +147,36 @@
     </section>
     <p id="settings-error" class="error" role="alert"></p>
     <div class="dialog-actions"><button value="cancel" class="ghost" formnovalidate>Close</button><button id="settings-save" class="primary" value="default">Save</button></div>
+  </form>
+</dialog>
+
+<dialog id="extensions-dialog" aria-labelledby="extensions-title" class="wide-dialog">
+  <form method="dialog" id="extensions-form">
+    <h2 id="extensions-title">Skills &amp; plugins</h2>
+    <section class="card">
+      <h3>Skills</h3>
+      <p class="hint">Instructions the lead loads only when a task matches. Add your own: a folder with a SKILL.md file in <code id="skills-folder"></code>. Your own skills start switched off.</p>
+      <ul id="skill-list" class="ext-list"></ul>
+    </section>
+    <section class="card">
+      <h3>Plugins</h3>
+      <p class="hint">Extra tools. Each one says what it can touch, and asks you before each use unless you turn asking off. Anything made with them stays a draft for you to approve.</p>
+      <ul id="plugin-list" class="ext-list"></ul>
+      <details class="add-plugin">
+        <summary>Add an MCP plugin</summary>
+        <label>Name<input id="plugin-name" type="text" placeholder="My search tool"></label>
+        <label>Command that starts it<input id="plugin-command" type="text" placeholder="C:\tools\my-mcp-server.exe"></label>
+        <label>Arguments (space separated)<input id="plugin-args" type="text" placeholder="--stdio"></label>
+        <fieldset><legend>It can touch</legend>
+          <label class="check"><input type="checkbox" name="plugin-perm" value="network"> The internet</label>
+          <label class="check"><input type="checkbox" name="plugin-perm" value="files"> Files on this computer</label>
+          <label class="check"><input type="checkbox" name="plugin-perm" value="keys"> Keys or accounts</label>
+        </fieldset>
+        <button id="plugin-add" type="button" class="ghost">Add (starts switched off)</button>
+      </details>
+      <p id="extensions-error" class="error-msg" role="alert"></p>
+    </section>
+    <div class="dialog-actions"><button class="primary" value="cancel">Close</button></div>
   </form>
 </dialog>
 

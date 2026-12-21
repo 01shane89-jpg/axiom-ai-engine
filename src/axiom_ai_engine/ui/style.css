@@ -168,3 +168,15 @@ button.mic.working { opacity: 0.7; }
 .theme-seg button + button { border-left: 1px solid var(--line); }
 .theme-seg button[aria-pressed="true"] { background: var(--accent); color: var(--on-accent); }
 dialog { box-shadow: var(--shadow); }
+
+/* ---- skills & plugins ---- */
+.ext-list { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.ext-list li { display: grid; grid-template-columns: auto 1fr auto; gap: 4px 12px; align-items: center; padding: 8px 10px; border: 1px solid var(--line-soft); border-radius: 8px; background: var(--surface2); }
+.ext-list .ext-name { font-weight: 600; }
+.ext-list .ext-desc { grid-column: 2 / -1; color: var(--muted); font-size: var(--fs-2); }
+.ext-list .ext-tags { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.ext-list .ext-controls { grid-column: 2 / -1; display: flex; gap: 14px; align-items: center; font-size: var(--fs-2); }
+.add-plugin { margin-top: 10px; }
+.add-plugin summary { cursor: pointer; color: var(--accent); }
+.add-plugin label:not(.check) { display: flex; flex-direction: column; gap: 4px; margin: 8px 0; }
+.add-plugin label.check { margin: 4px 0; }

@@ -30,6 +30,8 @@ from .folders import FileTools, FolderError, FolderRegistry
 from .hardware import detect
 from .jobs import GpuArbiter, Handler, JobError, JobQueue
 from .llm import ChatClient, LLMError
+from .plugins import PluginBroker, PluginError
+from .skills import SkillError, SkillLibrary
 from .models import ModelError, ModelLibrary, default_search_folders, find_gguf_files, find_llama_server
 from .store import ConversationStore
 from .voice import MAX_AUDIO_BYTES, SpeechToText, TextToSpeech, VoiceError, kokoro_available, speech_chunks
@@ -91,6 +93,8 @@ class Services:
         self.audit = AuditLog(home)
         self.conversations = ConversationStore(home)
         self.library = ModelLibrary(home)
+        self.skills = SkillLibrary(home)
+        self.plugins = PluginBroker(home)
         self.engine = EngineManager(home, self.library)
         self.stt = SpeechToText(home)
         self.tts = TextToSpeech(home)
@@ -101,7 +105,7 @@ class Services:
         self._lock = threading.Lock()
         self._hardware: dict[str, Any] | None = None
         self.switching: dict[str, str] = {}
-        self.client_factory = client_factory or (lambda url, model, settings: ChatClient(url, model, temperature=settings["temperature"], max_tokens=settings["max_output_tokens"]))
+        self.client_factory = client_factory or (lambda url, model, settings: ChatClient(url, model, temperature=settings["temperature"], max_tokens=settings["max_output_tokens"], thinking=settings["model_thinking"]))
 
     def hardware(self) -> dict[str, Any]:
         if self._hardware is None:
@@ -209,7 +213,7 @@ class Services:
             self.runs[run.id] = run
             self.active_by_conversation[conversation_id] = run.id
         client = self.client_factory(self.engine.base_url, self.engine.model_name or "local", settings)
-        team = AgentTeam(client=client, folders=self.folders, files=self.files, commands=self.commands, audit=self.audit, settings=settings)
+        team = AgentTeam(client=client, folders=self.folders, files=self.files, commands=self.commands, audit=self.audit, settings=settings, skills=self.skills, plugins=self.plugins)
         self.audit.record("turn_started", run_id=run.id, conversation_id=conversation_id, chars=len(text))
 
         def on_done(finished: Run, history: list[dict[str, Any]]) -> None:
@@ -263,6 +267,49 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
         try:
             return {"url": url, "models": list_external_models(url)}
         except EngineError as error:
+            raise ApiError(400, str(error)) from error
+
+    @route("GET", "/api/extensions")
+    def extensions(body: dict, query: dict) -> Any:
+        return {"skills": services.skills.as_dicts(), "skills_folder": str(services.skills.folder),
+                "plugins": [asdict(plugin) for plugin in services.plugins.list()]}
+
+    @route("POST", "/api/skills/(?P<name>[a-z0-9][a-z0-9-]{0,39})")
+    def skill_toggle(body: dict, query: dict, name: str) -> Any:
+        try:
+            skill = services.skills.set_enabled(name, bool(body.get("enabled")))
+        except SkillError as error:
+            raise ApiError(400, str(error)) from error
+        services.audit.record("skill_switched", skill=name, enabled=skill.enabled)
+        return asdict(skill)
+
+    @route("POST", "/api/plugins")
+    def plugin_add(body: dict, query: dict) -> Any:
+        args = body.get("args") or []
+        if isinstance(args, str):
+            args = args.split()
+        try:
+            plugin = services.plugins.add(str(body.get("name") or ""), str(body.get("command") or ""), [str(item) for item in args if isinstance(item, (str, int))],
+                                          [str(item) for item in body.get("permissions") or []], str(body.get("description") or ""))
+        except PluginError as error:
+            raise ApiError(400, str(error)) from error
+        services.audit.record("plugin_added", plugin=plugin.id, name=plugin.name)
+        return asdict(plugin)
+
+    @route("POST", "/api/plugins/(?P<plugin_id>[a-z][a-z0-9]{1,12})")
+    def plugin_update(body: dict, query: dict, plugin_id: str) -> Any:
+        try:
+            plugin = services.plugins.update(plugin_id, enabled=body.get("enabled") if "enabled" in body else None, ask=body.get("ask") if "ask" in body else None)
+        except PluginError as error:
+            raise ApiError(400, str(error)) from error
+        services.audit.record("plugin_switched", plugin=plugin_id, enabled=plugin.enabled, ask=plugin.ask)
+        return asdict(plugin)
+
+    @route("DELETE", "/api/plugins/(?P<plugin_id>[a-z][a-z0-9]{1,12})")
+    def plugin_remove(body: dict, query: dict, plugin_id: str) -> Any:
+        try:
+            return {"removed": services.plugins.remove(plugin_id)}
+        except PluginError as error:
             raise ApiError(400, str(error)) from error
 
     @route("GET", "/api/models/choices")

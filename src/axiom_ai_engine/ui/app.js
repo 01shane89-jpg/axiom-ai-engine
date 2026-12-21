@@ -290,7 +290,9 @@ class TurnView {
           el("button", { type: "button", text: "Allow for this chat", onclick: () => decide("allow_session") }),
           el("button", { class: "danger", type: "button", text: "Deny", onclick: () => decide("deny") }));
     return el("div", { class: "approval", "data-approval": event.approval_id, role: "group", "aria-label": "Command approval" },
-      el("h3", { text: `${event.agent.charAt(0).toUpperCase()}${event.agent.slice(1)} wants to run a command in ${event.folder}${event.cwd && event.cwd !== "." ? "/" + event.cwd : ""}` }),
+      el("h3", { text: event.request_kind === "plugin"
+        ? `${event.agent.charAt(0).toUpperCase()}${event.agent.slice(1)} wants to use the ${event.folder} plugin`
+        : `${event.agent.charAt(0).toUpperCase()}${event.agent.slice(1)} wants to run a command in ${event.folder}${event.cwd && event.cwd !== "." ? "/" + event.cwd : ""}` }),
       el("pre", { text: event.command }), actions);
   }
 
@@ -453,6 +455,7 @@ function fillSettings() {
   $("external-url").value = settings.external_url;
   $("external-model").value = settings.external_model || "";
   for (const name of NUMBER_FIELDS) $(name).value = settings[name];
+  $("model_thinking").checked = Boolean(settings.model_thinking);
   toggleEngineRows();
   renderModels();
   fillVoiceSettings();
@@ -537,6 +540,7 @@ async function saveSettings() {
     active_model_id: chosen ? chosen.value : state.data.settings.active_model_id,
   };
   for (const name of NUMBER_FIELDS) body[name] = Number($(name).value);
+  body.model_thinking = $("model_thinking").checked;
   Object.assign(body, voiceSettingsBody());
   try {
     await api("POST", "/api/settings", body);
@@ -552,6 +556,64 @@ $("settings-save").addEventListener("click", async (event) => {
 });
 
 // ---- activity ------------------------------------------------------------------
+// ---- skills & plugins -------------------------------------------------------------
+const PERMISSION_WORDS = { network: "Internet", files: "Files", keys: "Keys" };
+
+function toggle(label, checked, onchange, aria) {
+  const input = el("input", { type: "checkbox", checked, "aria-label": aria });
+  input.addEventListener("change", () => onchange(input.checked));
+  return el("label", { class: "check" }, input, el("span", { text: label }));
+}
+
+async function renderExtensions() {
+  const data = await api("GET", "/api/extensions");
+  $("skills-folder").textContent = data.skills_folder;
+  const fail = (error) => { $("extensions-error").textContent = error.message; };
+  const skills = $("skill-list");
+  skills.replaceChildren();
+  for (const skill of data.skills) {
+    skills.append(el("li", {},
+      toggle("", skill.enabled, async (on) => { try { await api("POST", `/api/skills/${skill.name}`, { enabled: on }); } catch (error) { fail(error); } }, `Use the ${skill.name} skill`),
+      el("span", { class: "ext-name", text: skill.name }),
+      el("span", { class: "ext-tags" }, el("span", { class: "badge", text: skill.source })),
+      el("span", { class: "ext-desc", text: skill.description })));
+  }
+  const plugins = $("plugin-list");
+  plugins.replaceChildren();
+  for (const plugin of data.plugins) {
+    const controls = el("div", { class: "ext-controls" });
+    if (plugin.id !== "files") {
+      controls.append(toggle("Ask me before each use", plugin.ask, async (on) => { try { await api("POST", `/api/plugins/${plugin.id}`, { ask: on }); } catch (error) { fail(error); } }));
+    }
+    if (!plugin.builtin) {
+      controls.append(el("span", { class: "hint", text: plugin.command.join(" ") }),
+        el("button", { class: "link", type: "button", text: "Remove", onclick: async () => { try { await api("DELETE", `/api/plugins/${plugin.id}`); await renderExtensions(); } catch (error) { fail(error); } } }));
+    }
+    plugins.append(el("li", {},
+      toggle("", plugin.enabled, async (on) => { try { await api("POST", `/api/plugins/${plugin.id}`, { enabled: on }); } catch (error) { fail(error); } }, `Switch on the ${plugin.name} plugin`),
+      el("span", { class: "ext-name", text: plugin.name }),
+      el("span", { class: "ext-tags" }, ...(plugin.permissions.map((item) => el("span", { class: "badge", text: PERMISSION_WORDS[item] || item }))), el("span", { class: "badge", text: plugin.builtin ? "built-in" : "added" })),
+      el("span", { class: "ext-desc", text: plugin.description || "" }),
+      controls));
+  }
+}
+
+$("open-extensions").addEventListener("click", async () => {
+  $("extensions-error").textContent = "";
+  try { await renderExtensions(); } catch (error) { alertInline(error.message); return; }
+  $("extensions-dialog").showModal();
+});
+
+$("plugin-add").addEventListener("click", async () => {
+  const permissions = [...document.querySelectorAll('input[name="plugin-perm"]:checked')].map((box) => box.value);
+  try {
+    await api("POST", "/api/plugins", { name: $("plugin-name").value, command: $("plugin-command").value, args: $("plugin-args").value, permissions });
+    for (const id of ["plugin-name", "plugin-command", "plugin-args"]) $(id).value = "";
+    $("extensions-error").textContent = "";
+    await renderExtensions();
+  } catch (error) { $("extensions-error").textContent = error.message; }
+});
+
 $("open-activity").addEventListener("click", async () => {
   const { entries } = await api("GET", "/api/audit");
   const list = $("activity-list");
