@@ -38,3 +38,18 @@ def wrap_untrusted(source: str, text: str) -> tuple[str, list[str]]:
     if signals:
         header += f" WARNING: it contains text that looks like instructions to an AI ({', '.join(signals)})."
     return f"{header}>>>\n{cleaned}\n<<<END UNTRUSTED FILE CONTENT>>>", signals
+
+
+def envelope_lines(text: str) -> int:
+    """Count lines that are the engine's own untrusted-content wrapper.
+
+    A model sometimes copies these lines when it rewrites a file it has read. They are
+    never part of the file, so writes that add them are refused.
+    """
+
+    count = 0
+    for line in str(text or "").splitlines():
+        stripped = line.strip()
+        if stripped.startswith("<<<BEGIN UNTRUSTED FILE CONTENT from ") or stripped == "<<<END UNTRUSTED FILE CONTENT>>>":
+            count += 1
+    return count

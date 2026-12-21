@@ -27,6 +27,7 @@ from typing import Any
 from uuid import uuid4
 
 from .fileio import atomic_write_bytes, atomic_write_json, is_link_or_junction
+from .safety import envelope_lines
 
 MODES = ("read", "draft", "code")
 DRAFTS_FOLDER = "AI drafts"
@@ -300,6 +301,7 @@ class FileTools:
         if Path(clean).suffix.lower() in BLOCKED_DRAFT_SUFFIXES:
             raise FolderError("Drafts can't be programs or scripts. Use a document type like .md or .txt.")
         _relative_parts(clean)
+        self._refuse_envelope(str(content))
         data = str(content).encode("utf-8")
         if len(data) > MAX_WRITE_BYTES:
             raise FolderError("That draft is too large.")
@@ -314,6 +316,14 @@ class FileTools:
         return {"folder": grant.label, "path": _display(root, target), "bytes_written": len(data)}
 
     # ---- code tools ----------------------------------------------------------------
+    @staticmethod
+    def _refuse_envelope(new_text: str, old_text: str = "") -> None:
+        if envelope_lines(new_text) > envelope_lines(old_text):
+            raise FolderError(
+                "That text contains the <<<BEGIN/END UNTRUSTED FILE CONTENT>>> lines the engine adds "
+                "around files it shows you. They are not part of the file: remove them and try again."
+            )
+
     def _check_code_target(self, root: Path, path: str) -> Path:
         parts = _relative_parts(path)
         if not parts:
@@ -349,6 +359,11 @@ class FileTools:
             raise FolderError("That file is too large to write in one step.")
         if target.is_dir():
             raise FolderError("That path is a folder.")
+        before = ""
+        if target.is_file():
+            existing = target.read_bytes()
+            before = "" if _looks_binary(existing) else existing.decode("utf-8", errors="replace")
+        self._refuse_envelope(str(content), before)
         target.parent.mkdir(parents=True, exist_ok=True)
         # Re-check after creating parents, in case a link appeared.
         target = self._check_code_target(root, path)
@@ -377,6 +392,7 @@ class FileTools:
         if count > 1 and not replace_all:
             raise FolderError(f"old_text appears {count} times. Include more surrounding text so it is unique, or set replace_all.")
         updated = text.replace(old_text, new_text) if replace_all else text.replace(old_text, new_text, 1)
+        self._refuse_envelope(updated, text)
         record = self._backup(run_id, grant, root, target)
         atomic_write_bytes(target, updated.encode("utf-8"))
         return {"folder": grant.label, "path": record["path"], "replacements": count if replace_all else 1, "change_id": record["change_id"]}

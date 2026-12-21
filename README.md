@@ -79,7 +79,7 @@ backups of every file the AI changed. Set `AXIOM_AI_ENGINE_HOME` to keep it else
 
 ```
 python -m venv .venv
-.venv\Scripts\pip install -e ".[dev]"
+.venv\Scripts\pip install -e ".[window,dev]"
 .venv\Scripts\python -m pytest
 ```
 

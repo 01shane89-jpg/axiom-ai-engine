@@ -16,18 +16,20 @@ class WindowApi:
     """Folder and file pickers for the page, through the native window."""
 
     def __init__(self) -> None:
-        self.window = None
+        # Private on purpose: pywebview exposes every public attribute of js_api to the
+        # page and walks it, and walking the window object recurses without end.
+        self._window = None
 
     def pick_folder(self) -> str:
         import webview
 
-        result = self.window.create_file_dialog(webview.FOLDER_DIALOG) if self.window else None
+        result = self._window.create_file_dialog(webview.FOLDER_DIALOG) if self._window else None
         return str(result[0]) if result else ""
 
     def pick_file(self) -> str:
         import webview
 
-        result = self.window.create_file_dialog(webview.OPEN_DIALOG, file_types=("Models (*.gguf)", "Programs (*.exe)", "All files (*.*)")) if self.window else None
+        result = self._window.create_file_dialog(webview.OPEN_DIALOG, file_types=("Models (*.gguf)", "Programs (*.exe)", "All files (*.*)")) if self._window else None
         return str(result[0]) if result else ""
 
 
@@ -48,7 +50,7 @@ def main(argv: list[str] | None = None) -> int:
                 print("pywebview is not installed, opening in your browser instead.", file=sys.stderr)
             else:
                 api = WindowApi()
-                api.window = webview.create_window(APP_NAME, server.url, width=1320, height=860, min_size=(900, 600), js_api=api)
+                api._window = webview.create_window(APP_NAME, server.url, width=1320, height=860, min_size=(900, 600), js_api=api)
                 webview.start(private_mode=True)
                 return 0
         print(f"{APP_NAME} is running at {server.url} (press Ctrl+C to quit)")
