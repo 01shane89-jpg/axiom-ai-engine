@@ -87,6 +87,13 @@ def test_stream_errors_are_reported(model_server):
         ChatClient(model_server).chat([{"role": "user", "content": "hi"}], on_text=lambda piece: None)
 
 
+def test_stream_cut_off_before_any_text_is_an_error(model_server):
+    StreamingModel.body = _sse({"choices": [{"delta": {"reasoning_content": "hmm"}}]}, {"choices": [{"delta": {}, "finish_reason": "length"}]}, "[DONE]")
+    with pytest.raises(LLMError, match="whole answer length"):
+        ChatClient(model_server, max_tokens=64).chat([{"role": "user", "content": "hi"}], on_text=lambda piece: None)
+    assert StreamingModel.seen[0]["chat_template_kwargs"] == {"enable_thinking": False}
+
+
 def test_draft_events_show_the_answer_while_it_is_written(parts):
     client = ScriptedClient([answer("First sentence. Second sentence.")])
     team = make_team(parts, client)

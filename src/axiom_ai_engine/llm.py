@@ -15,7 +15,7 @@ class LLMError(RuntimeError):
 
 
 class ChatClient:
-    def __init__(self, base_url: str, model: str = "local", *, temperature: float = 0.3, max_tokens: int = 2048, timeout: float = 600) -> None:
+    def __init__(self, base_url: str, model: str = "local", *, temperature: float = 0.3, max_tokens: int = 2048, timeout: float = 600, thinking: bool = False) -> None:
         parts = urlsplit(base_url)
         if parts.scheme != "http" or parts.hostname not in {"127.0.0.1", "localhost", "::1"}:
             raise LLMError("The model must run on this computer.")
@@ -24,6 +24,9 @@ class ChatClient:
         self.temperature = temperature
         self.max_tokens = max_tokens
         self.timeout = timeout
+        # Reasoning models (Qwen3 and later) think before answering. Off by default: the
+        # thinking counts against the answer length and can use all of it.
+        self.thinking = thinking
 
     def chat(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None, on_text: Callable[[str], None] | None = None) -> dict[str, Any]:
         """One model call. With on_text, the answer streams: on_text gets each new piece
@@ -35,6 +38,7 @@ class ChatClient:
             "temperature": self.temperature,
             "max_tokens": self.max_tokens,
             "stream": on_text is not None,
+            "chat_template_kwargs": {"enable_thinking": self.thinking},
         }
         if tools:
             body["tools"] = tools
@@ -50,7 +54,9 @@ class ChatClient:
         try:
             with opener.open(request, timeout=self.timeout) as response:
                 if on_text is not None and "text/event-stream" in (response.headers.get("Content-Type") or ""):
-                    return _read_stream(response, on_text)
+                    reply = _read_stream(response, on_text)
+                    self._check_cut_off(reply["content"], reply["tool_calls"], reply.pop("finish_reason"))
+                    return reply
                 payload = json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as error:
             detail = error.read().decode("utf-8", errors="replace")[:500]
@@ -64,6 +70,7 @@ class ChatClient:
         except (KeyError, IndexError, TypeError) as error:
             raise LLMError("The model server's answer had no message.") from error
         content = message.get("content") or ""
+        self._check_cut_off(content, message.get("tool_calls"), (payload["choices"][0] or {}).get("finish_reason"))
         if on_text is not None and content:
             on_text(content)
         return {
@@ -71,6 +78,16 @@ class ChatClient:
             "tool_calls": _tool_calls(message.get("tool_calls") or []),
             "usage": payload.get("usage") or {},
         }
+
+
+    def _check_cut_off(self, content: str, calls: Any, finish: Any) -> None:
+        """An answer that ran out of room before any text would otherwise end the turn
+        empty with no explanation."""
+        if finish == "length" and not (content or "").strip() and not calls:
+            raise LLMError(
+                f"The model used its whole answer length ({self.max_tokens} tokens) before writing anything"
+                + (", most likely on thinking. Turn off \"Let the model think first\" or raise \"Longest answer\" in Settings." if self.thinking else ". Raise \"Longest answer\" in Settings.")
+            )
 
 
 def _tool_calls(raw: list[Any]) -> list[dict[str, Any]]:
@@ -95,6 +112,7 @@ def _read_stream(response: Any, on_text: Callable[[str], None]) -> dict[str, Any
     content: list[str] = []
     calls: dict[int, dict[str, Any]] = {}
     usage: dict[str, Any] = {}
+    finish = None
     total = 0
     for raw_line in response:
         total += len(raw_line)
@@ -116,6 +134,7 @@ def _read_stream(response: Any, on_text: Callable[[str], None]) -> dict[str, Any
             raise LLMError(f"The model server reported: {str(chunk['error'].get('message') or 'an error')[:300]}")
         usage = chunk.get("usage") or usage
         for choice in chunk.get("choices") or []:
+            finish = choice.get("finish_reason") or finish
             delta = choice.get("delta") or {}
             piece = delta.get("content")
             if isinstance(piece, str) and piece:
@@ -129,4 +148,4 @@ def _read_stream(response: Any, on_text: Callable[[str], None]) -> dict[str, Any
                 function = part.get("function") or {}
                 slot["function"]["name"] += str(function.get("name") or "")
                 slot["function"]["arguments"] += str(function.get("arguments") or "")
-    return {"content": "".join(content), "tool_calls": _tool_calls([calls[key] for key in sorted(calls)]), "usage": usage}
+    return {"content": "".join(content), "tool_calls": _tool_calls([calls[key] for key in sorted(calls)]), "usage": usage, "finish_reason": finish}

@@ -106,7 +106,7 @@ class Services:
         self._lock = threading.Lock()
         self._hardware: dict[str, Any] | None = None
         self.switching: dict[str, str] = {}
-        self.client_factory = client_factory or (lambda url, model, settings: ChatClient(url, model, temperature=settings["temperature"], max_tokens=settings["max_output_tokens"]))
+        self.client_factory = client_factory or (lambda url, model, settings: ChatClient(url, model, temperature=settings["temperature"], max_tokens=settings["max_output_tokens"], thinking=settings["model_thinking"]))
 
     def hardware(self) -> dict[str, Any]:
         if self._hardware is None:

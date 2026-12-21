@@ -37,6 +37,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "threads": 0,
     "temperature": 0.3,
     "max_output_tokens": 2048,
+    # Let reasoning models think before answering. Slower, and the thinking uses up the
+    # answer length.
+    "model_thinking": False,
     "max_steps_per_turn": 16,
     # How many helper agents may think at the same time. 1 = take turns (best on one
     # laptop graphics card). More needs more graphics memory.
@@ -143,6 +146,8 @@ def validate_settings(value: dict[str, Any]) -> dict[str, Any]:
     if not 0.0 <= temperature <= 2.0:
         raise SettingsError("temperature must be between 0 and 2.")
     result["temperature"] = temperature
+    if not isinstance(result["model_thinking"], bool):
+        raise SettingsError("model_thinking must be true or false.")
     if result.get("theme") not in {"light", "gray", "dark"}:
         result["theme"] = "light"
     _validate_voice(result)

@@ -482,7 +482,13 @@ class AgentTeam:
         if name == "delegate":
             return self._delegate(args, run)
         if name == "use_skill" and self.skills:
-            text = self.skills.load(str(args.get("name") or ""))
+            skill = str(args.get("name") or "")
+            loaded = run.__dict__.setdefault("skills_loaded", set())
+            if (agent, skill) in loaded:
+                # Its instructions are already in this conversation; don't spend the room twice.
+                return json.dumps({"skill": skill, "note": "Already loaded earlier in this turn. Follow those instructions."}), f"The {_short(skill, 40)} skill was already loaded", {"skill": skill}
+            text = self.skills.load(skill)
+            loaded.add((agent, skill))
             return json.dumps({"skill": args.get("name"), "instructions": text}, ensure_ascii=False), f"Loaded the {_short(args.get('name'), 40)} skill", {"skill": args.get("name")}
         if name.startswith(TOOL_PREFIX) and self.plugins:
             plugin, tool = self.plugins.resolve(name)

@@ -77,6 +77,19 @@ def test_lead_sees_skill_list_and_can_load_one(parts, home):
     assert "Bottom line" in loaded["instructions"]
 
 
+def test_a_skill_is_loaded_once_per_turn(parts, home):
+    library = SkillLibrary(home)
+    call = {"content": "", "tool_calls": [{"id": "1", "name": "use_skill", "arguments": json.dumps({"name": "write-report"})}], "usage": {}}
+    again = {"content": "", "tool_calls": [{"id": "2", "name": "use_skill", "arguments": json.dumps({"name": "write-report"})}], "usage": {}}
+    client = ScriptedClient([call, again, answer("done")])
+    team = make_team(parts, client)
+    team.skills = library
+    history = finish(team, Run("c000000000000"))
+    results = [json.loads(item["content"]) for item in history if item["role"] == "tool"]
+    assert "instructions" in results[0] and "instructions" not in results[1]
+    assert "Already loaded" in results[1]["note"]
+
+
 # ---- MCP client and broker ----------------------------------------------------------
 @pytest.fixture
 def echo_server(tmp_path):
