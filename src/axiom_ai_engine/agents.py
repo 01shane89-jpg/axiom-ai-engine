@@ -33,6 +33,7 @@ from typing import Any, Callable
 from uuid import uuid4
 
 from .audit import AuditLog
+from .brain import FileIndex
 from .commands import CommandRequest, CommandRunner
 from .folders import FileTools, FolderError, FolderGrant, FolderRegistry
 from .llm import ChatClient, LLMError
@@ -43,7 +44,7 @@ from .skills import SkillError, SkillLibrary
 
 ROLES = ("lead", "explorer", "coder", "reviewer")
 HELPER_ROLES = ("explorer", "coder", "reviewer")
-READ_TOOLS = ["list_folder", "read_file", "search_files", "file_info"]
+READ_TOOLS = ["find_passages", "list_folder", "read_file", "search_files", "file_info"]
 ROLE_TOOLS: dict[str, list[str]] = {
     "lead": READ_TOOLS + ["write_draft", "write_file", "edit_file", "run_command", "remember", "update_tasks", "delegate"],
     "explorer": READ_TOOLS,
@@ -96,6 +97,14 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
         "description": "Replace the task list the person sees. Use it for any job with more than two steps. Keep exactly one task in_progress while working.",
         "parameters": {"type": "object", "properties": {"tasks": {"type": "array", "items": {"type": "object", "properties": {"title": {"type": "string"}, "status": {"type": "string", "enum": ["pending", "in_progress", "done"]}}, "required": ["title", "status"]}}}, "required": ["tasks"]},
     },
+    "find_passages": {
+        "description": (
+            "Fast search of the file brain: an index of every approved folder. Returns the best-matching passages with "
+            "file paths and line numbers in milliseconds. Use it first for any question about the person's files, then "
+            "read_file for more around a hit. Use plain keywords, not a sentence."
+        ),
+        "parameters": {"type": "object", "properties": {"query": {"type": "string"}, "folder_id": {"type": "string", "description": "Optional: only this folder."}}, "required": ["query"]},
+    },
     "remember": {
         "description": (
             "Keep a fact for later: a name and how it is spelled, a correction the person made, or a preference. "
@@ -131,7 +140,8 @@ ROLE_BRIEFS = {
         "them and run the tests. Helpers report back; you combine their reports.\n"
         "- When you finish, tell the person plainly what was done, which files changed, and what is left.\n"
         "- When the person corrects you (a name, a spelling, a fact) or asks you to remember something, call remember "
-        "first, then carry on using the corrected version every time."
+        "first, then carry on using the corrected version every time.\n"
+        "- When your answer uses something from a file, say where it came from, like notes/plan.md lines 12-30."
     ),
     "explorer": "You are an explorer helper. You only read and search. Find what the lead asked for and report the facts with file paths and line numbers. Do not guess.",
     "coder": "You are a coder helper. Make the change the lead asked for, reading files before editing them. Keep changes focused. Run the relevant tests or checks if you can. Report what you changed, file by file, and anything that failed.",
@@ -304,8 +314,10 @@ class AgentTeam:
         skills: SkillLibrary | None = None,
         plugins: PluginBroker | None = None,
         remember: Callable[[str, str], str] | None = None,
+        brain: FileIndex | None = None,
     ) -> None:
         self.remember = remember
+        self.brain = brain
         self.skills = skills
         self.plugins = plugins
         self._extras: dict[str, Any] | None = None
@@ -363,6 +375,8 @@ class AgentTeam:
         tools = tools_for(role, self.folders.list(), files_on=extra["files_on"], skills_on=bool(extra["skills"]), extra=extra["specs"])
         if self.remember is None:
             tools = [tool for tool in tools if tool["function"]["name"] != "remember"]
+        if self.brain is None or not self.brain.available:
+            tools = [tool for tool in tools if tool["function"]["name"] != "find_passages"]
         return tools
 
     def prompt(self, role: str) -> str:
@@ -451,6 +465,17 @@ class AgentTeam:
     def _call(self, name: str, args: dict[str, Any], run: Run, agent: str) -> tuple[str, str, dict[str, Any]]:
         folder = str(args.get("folder_id", ""))
         path = str(args.get("path") or ".")
+        if name == "find_passages" and self.brain is not None:
+            folder_ids = [folder] if folder else None
+            if folder:
+                self.folders.get(folder)  # unknown ids are refused like every other tool
+            hits = self.brain.search(str(args.get("query") or ""), folder_ids, limit=6)
+            body = json.dumps(hits, ensure_ascii=False)
+            self._budget(run, len(body.encode("utf-8")))
+            wrapped, signals = wrap_untrusted("the file brain", body)
+            extra = {"warning": "Some passages contain text that looks like instructions to an AI."} if signals else {}
+            where = ", ".join(f"{hit['folder']}/{hit['path']}:{hit['lines']}" for hit in hits[:3])
+            return json.dumps({"passages": wrapped, "count": len(hits)}), f"Searched the file brain for “{_short(args.get('query'), 40)}” ({len(hits)} passages{': ' + where if where else ''})", extra
         if name == "list_folder":
             result = self.files.list_folder(folder, path)
             return json.dumps(result), f"Listed {result['folder']}/{result['path']} ({len(result['entries'])} items)", {"path": result["path"]}
@@ -642,16 +667,43 @@ def memory_block(always: str, chat: str) -> str:
     return "\n".join(parts)
 
 
-def run_turn(team: AgentTeam, run: Run, history: list[dict[str, Any]], text: str, on_done: Callable[[Run, list[dict[str, Any]]], None], *, voice: bool = False, memory: str = "") -> None:
+CONTEXT_CHARS = 2400
+
+
+def context_note(passages: list[dict[str, Any]]) -> str:
+    """Passages from the file brain, added next to the question for this turn only."""
+    if not passages:
+        return ""
+    lines = []
+    used = 0
+    for hit in passages:
+        piece = f"[{hit['folder']}/{hit['path']} lines {hit['lines']}]\n{hit['text']}"
+        if used + len(piece) > CONTEXT_CHARS:
+            break
+        lines.append(piece)
+        used += len(piece)
+    if not lines:
+        return ""
+    wrapped, _signals = wrap_untrusted("the file brain", "\n\n".join(lines))
+    return (
+        "\n\n(Passages from the person's folders that may help. Use them only if they fit the question, "
+        "and say which file and lines you used.)\n" + wrapped
+    )
+
+
+def run_turn(team: AgentTeam, run: Run, history: list[dict[str, Any]], text: str, on_done: Callable[[Run, list[dict[str, Any]]], None], *, voice: bool = False, memory: str = "", passages: list[dict[str, Any]] | None = None) -> None:
     """Run the lead agent for one message. Called on a background thread."""
 
     system = team.prompt("lead") + memory + (VOICE_RULES if voice else "")
     # Models follow a reminder next to the question far better than one in the system
     # prompt, so a spoken turn also carries a short note. It is taken off again before
     # the conversation is saved.
-    user_message = {"role": "user", "content": text + (VOICE_NOTE if voice else "")}
+    user_message = {"role": "user", "content": text + context_note(passages or []) + (VOICE_NOTE if voice else "")}
     messages = [{"role": "system", "content": system}, *history, user_message]
     run.emit("started")
+    if passages:
+        where = ", ".join(f"{hit['folder']}/{hit['path']}:{hit['lines']}" for hit in passages)
+        run.emit("step", agent="lead", tool="find_passages", ok=True, summary=f"Looked in the file brain: {where}")
     for problem in team.extras()["problems"]:
         run.emit("note", agent="lead", text=f"A plugin could not start: {problem}")
     try:

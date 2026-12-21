@@ -40,6 +40,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # Let reasoning models think before answering. Slower, and the thinking uses up the
     # answer length.
     "model_thinking": False,
+    "auto_context": True,
     "max_steps_per_turn": 16,
     # How many helper agents may think at the same time. 1 = take turns (best on one
     # laptop graphics card). More needs more graphics memory.
@@ -155,6 +156,8 @@ def validate_settings(value: dict[str, Any]) -> dict[str, Any]:
     result["temperature"] = temperature
     if not isinstance(result["model_thinking"], bool):
         raise SettingsError("model_thinking must be true or false.")
+    if not isinstance(result["auto_context"], bool):
+        raise SettingsError("auto_context must be true or false.")
     if result.get("theme") not in {"light", "gray", "dark"}:
         result["theme"] = "light"
     _validate_voice(result)

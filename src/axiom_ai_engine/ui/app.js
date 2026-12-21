@@ -98,7 +98,10 @@ function renderSidebar() {
   folders.replaceChildren();
   if (!state.data.folders.length) folders.append(el("li", { class: "hint", text: "No folders yet. The AI can only work in folders you add." }));
   for (const folder of state.data.folders) {
-    folders.append(el("li", { class: "folder-row", title: folder.path },
+    const indexed = state.data.brain?.folders?.[folder.id];
+    const brainText = !state.data.brain?.available ? "" : !indexed || indexed.state === "indexing"
+      ? "File brain: reading…" : `File brain: ${(indexed.files || 0).toLocaleString()} files`;
+    folders.append(el("li", { class: "folder-row", title: brainText ? `${folder.path}\n${brainText}` : folder.path },
       el("span", { class: "name", text: folder.label }),
       el("span", { class: `badge ${folder.mode}`, text: folder.mode }),
       el("button", { class: "icon", type: "button", text: "✕", "aria-label": `Remove folder ${folder.label}`, onclick: () => removeFolder(folder) })));
@@ -635,6 +638,7 @@ function fillSettings() {
   $("external-model").value = settings.external_model || "";
   for (const name of NUMBER_FIELDS) $(name).value = settings[name];
   $("model_thinking").checked = Boolean(settings.model_thinking);
+  $("auto_context").checked = settings.auto_context !== false;
   toggleEngineRows();
   renderModels();
   fillVoiceSettings();
@@ -720,6 +724,7 @@ async function saveSettings() {
   };
   for (const name of NUMBER_FIELDS) body[name] = Number($(name).value);
   body.model_thinking = $("model_thinking").checked;
+  body.auto_context = $("auto_context").checked;
   Object.assign(body, voiceSettingsBody());
   try {
     await api("POST", "/api/settings", body);
