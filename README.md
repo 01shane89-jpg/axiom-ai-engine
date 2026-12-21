@@ -1,0 +1,92 @@
+# Axiom AI Engine
+
+A private AI assistant that runs entirely on your own computer, in its own window, like a
+desktop chat app. It can answer questions, read and search your folders, write documents,
+and write and fix code. Nothing is sent to the internet.
+
+## What it does
+
+- **Chat** with a model running on your own graphics card (llama.cpp). No account, no cloud.
+- **Folders you choose**, each with a mode:
+  - **Read**: list, read and search files.
+  - **Draft**: also save new documents into an `AI drafts` subfolder. Never overwrites.
+  - **Code**: also create and edit files anywhere in the folder (except `.git`), and run
+    commands (tests, builds, git). **Every command waits for your Allow.** Every file
+    change keeps a backup and has an **Undo** button.
+- **An agent team** that works the way Claude does:
+  - a **lead** agent plans the job, keeps a visible task list, and talks to you;
+  - **explorer** helpers read and search, **coder** helpers make changes and run tests,
+    **reviewer** helpers check the work and report problems;
+  - each helper starts with a clean memory holding only its job and hands back a short
+    report, so the lead stays sharp on small local models;
+  - on one laptop graphics card the helpers take turns on the same loaded model (fastest
+    there). Read-only explorers can run side by side if you raise "Helpers thinking at once".
+- **Every step on screen**: which agent did what, files read, edits, commands and output.
+  AI-made changes are marked with `*`.
+- **Activity log** of every step, without file contents.
+
+## Safety rules built in
+
+- The AI can only touch folders you add. Paths that leave the folder, links and junctions
+  are refused.
+- Text inside files and command output is treated as data, never as instructions. Text
+  that looks like an attempt to instruct the AI is flagged on the step.
+- Commands run only after you press Allow once / Allow for this chat. Environment variables
+  that look like keys or passwords are removed before a command runs.
+- The model server and the app listen only on 127.0.0.1. The app's page needs a random
+  session token, so other web pages can't drive it.
+- Each turn has a step limit and a read limit, so it always ends.
+- Models are checked when added (GGUF format + SHA-256) and refused if the file changes.
+
+## Install on Windows (one time)
+
+1. **Python**: install Python 3.12 or newer from python.org (tick "Add python.exe to PATH").
+2. **This app**: put this folder somewhere like `C:\Axiom AI Engine`, then double-click
+   `setup.cmd`.
+3. **llama.cpp**: from the official llama.cpp GitHub releases page, download the Windows
+   build for NVIDIA cards (the CUDA build; for an RTX 50-series card pick the newest CUDA
+   version offered, and also download the matching `cudart` zip). Unzip both into one
+   folder, for example `C:\llama.cpp`. If it won't start on your card, use the Vulkan build
+   instead.
+4. **A model**: download a `.gguf` file. For an 8 GB graphics card with 32 GB+ of memory
+   (for example many gaming laptops), use **Qwen3 Coder 30B A3B Instruct,
+   Q4_K_M** (about 18.6 GB). If you already use LM Studio, the app can find the models
+   it downloaded.
+
+## First start
+
+1. Double-click **Start Axiom AI Engine.cmd**.
+2. Open **Settings**:
+   - it shows your graphics card and suggests a model; press **Use the suggested tuning**;
+   - set **Path to llama-server.exe**;
+   - add your model (or **Find models in LM Studio's folder**) and select it;
+   - press **Save**.
+3. Press **Start engine** (top right). Loading a big model takes a minute.
+4. **+ Add** a folder on the left and pick its mode.
+5. Ask away. Examples:
+   - "Summarize the reports in Case notes and save a one-page brief as a draft."
+   - "In my-app, find why the export button does nothing and fix it. Run the tests."
+
+Already running LM Studio? In Settings choose "Use a model server already running on
+this computer" and keep `http://127.0.0.1:1234`.
+
+## Your data
+
+Everything lives in `%LOCALAPPDATA%\AxiomAIEngine`: settings, chats, the activity log, and
+backups of every file the AI changed. Set `AXIOM_AI_ENGINE_HOME` to keep it elsewhere.
+
+## Developing
+
+```
+python -m venv .venv
+.venv\Scripts\pip install -e ".[window,dev]"
+.venv\Scripts\python -m pytest
+```
+
+The app is plain Python (standard library only); the window uses `pywebview`, which draws
+with the Edge WebView2 that ships with Windows. Without it, the app opens in your browser.
+
+## Coming next
+
+- A browser the agents can use, with the same step-by-step view and approvals.
+- Connectors to other apps on the same computer.
