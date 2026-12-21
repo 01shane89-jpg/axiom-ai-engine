@@ -270,6 +270,31 @@ $("rename-chat").addEventListener("click", async () => {
   } catch (error) { alertInline(error.message); }
 });
 $("chat-title").addEventListener("dblclick", () => $("rename-chat").click());
+
+// ---- memory: names, spellings and facts kept for this chat and for every chat ----------
+$("open-memory").addEventListener("click", async () => {
+  const chat = currentChat();
+  const chatBox = $("memory-chat");
+  chatBox.disabled = !chat;
+  chatBox.value = "";
+  chatBox.placeholder = chat ? "- Kelsea is spelled K-E-L-S-E-A" : "Start or open a chat to keep facts for it.";
+  $("memory-always").value = state.data?.memory || "";
+  $("memory-error").textContent = "";
+  if (chat) {
+    try { chatBox.value = (await api("GET", `/api/conversations/${chat.id}`)).memory || ""; } catch (error) { $("memory-error").textContent = error.message; }
+  }
+  $("memory-dialog").showModal();
+});
+$("memory-save").addEventListener("click", async (event) => {
+  event.preventDefault();
+  const chat = currentChat();
+  try {
+    if (chat) await api("POST", `/api/conversations/${chat.id}/memory`, { text: $("memory-chat").value });
+    await api("POST", "/api/memory", { text: $("memory-always").value });
+    $("memory-dialog").close();
+    await refresh();
+  } catch (error) { $("memory-error").textContent = error.message; }
+});
 $("add-project").addEventListener("click", createProject);
 
 // ---- conversations ---------------------------------------------------------------
@@ -885,6 +910,11 @@ const voice = { recording: false, busy: false, stream: null, ctx: null, source: 
 const TARGET_RATE = 16000;
 const MAX_RECORD_MS = 120000;
 
+// Speech recognition is told which chat this is, so it can use that chat's remembered names.
+function transcribePath() {
+  return state.conversationId ? `/api/voice/transcribe?conversation=${encodeURIComponent(state.conversationId)}` : "/api/voice/transcribe";
+}
+
 async function apiAudio(path, blob) {
   const response = await fetch(path, { method: "POST", headers: { "X-Axiom-Token": TOKEN, "Content-Type": "audio/wav" }, body: blob });
   const payload = await response.json().catch(() => ({}));
@@ -993,7 +1023,7 @@ async function stopRecording(keep = true) {
   updateMic();
   hint("Turning your speech into text…");
   try {
-    const result = await apiAudio("/api/voice/transcribe", encodeWav(downsample(buffers, rate), TARGET_RATE));
+    const result = await apiAudio(transcribePath(), encodeWav(downsample(buffers, rate), TARGET_RATE));
     if (!result.text) { hint("I didn't catch anything. Try again a little closer to the microphone."); return; }
     const input = $("input");
     input.value = input.value.trim() ? `${input.value.trim()} ${result.text}` : result.text;
@@ -1121,7 +1151,7 @@ async function heardInConversation(frames, speechMs, rate) {
   hint("Turning your speech into text…");
   let text = "";
   try {
-    ({ text } = await apiAudio("/api/voice/transcribe", encodeWav(downsample(frames, rate), TARGET_RATE)));
+    ({ text } = await apiAudio(transcribePath(), encodeWav(downsample(frames, rate), TARGET_RATE)));
   } catch (error) {
     alertInline(error.message);
     resumeListening();
