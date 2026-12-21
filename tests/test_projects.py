@@ -22,7 +22,7 @@ def test_rename_and_move_a_chat(app):  # noqa: F811
     status, project = post(server, "/api/projects", {"name": "  Reel   scripts "})
     assert status == 200 and project["name"] == "Reel scripts"
     status, updated = post(server, f"/api/conversations/{chat['id']}", {"title": "Exampleville drones", "project_id": project["id"]})
-    assert status == 200 and updated == {"id": chat["id"], "title": "Exampleville drones", "project_id": project["id"]}
+    assert status == 200 and updated == {"id": chat["id"], "title": "Exampleville drones", "project_id": project["id"], "section": None, "pinned": False, "unread": False, "archived": False}
     state = json.loads(request(server, "GET", "/api/state")[1])
     assert state["projects"] == [project]
     listed = next(item for item in state["conversations"] if item["id"] == chat["id"])

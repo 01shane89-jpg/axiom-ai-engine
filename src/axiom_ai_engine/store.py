@@ -167,11 +167,31 @@ def clean_name(value: Any, what: str) -> str:
     return text
 
 
+TRASH_DAYS = 30
+CHAT_FLAGS = ("pinned", "unread", "archived")
+
+
 class ConversationStore:
+    """Chats, one JSON file each. Deleting moves a chat to trash/ so it can be undone;
+    the trash is emptied of chats deleted more than TRASH_DAYS ago when the app starts."""
+
     def __init__(self, home: Path) -> None:
         self.root = home / "conversations"
         self.root.mkdir(parents=True, exist_ok=True)
+        self.trash = self.root / "trash"
         self._lock = threading.Lock()
+        self._empty_old_trash()
+
+    def _empty_old_trash(self) -> None:
+        if not self.trash.is_dir():
+            return
+        cutoff = datetime.now(timezone.utc).timestamp() - TRASH_DAYS * 86400
+        for path in self.trash.glob("c*.json"):
+            try:
+                if path.stat().st_mtime < cutoff:
+                    path.unlink()
+            except OSError:
+                continue
 
     def _path(self, conversation_id: str) -> Path:
         if not _ID.match(conversation_id or ""):
@@ -198,7 +218,9 @@ class ConversationStore:
                 data = json.loads(path.read_text(encoding="utf-8"))
             except (OSError, json.JSONDecodeError):
                 continue
-            items.append({"id": data["id"], "title": data.get("title", "Chat"), "updated_at": data.get("updated_at", ""), "project_id": data.get("project_id")})
+            item = {"id": data["id"], "title": data.get("title", "Chat"), "updated_at": data.get("updated_at", ""), "project_id": data.get("project_id"), "section": data.get("section") or None}
+            item.update({flag: bool(data.get(flag)) for flag in CHAT_FLAGS})
+            items.append(item)
         return sorted(items, key=lambda item: item["updated_at"], reverse=True)
 
     def save_turn(self, conversation_id: str, turn: dict[str, Any], history: list[dict[str, Any]]) -> None:
@@ -228,9 +250,13 @@ class ConversationStore:
             atomic_write_json(self._path(conversation_id), conversation)
         return conversation["memory"]
 
-    def update(self, conversation_id: str, *, title: Any = None, project_id: Any = ...) -> dict[str, Any]:
-        """Rename a chat and/or move it into a project (project_id None = no project).
-        Does not touch its turns, and does not count as new activity."""
+    def update(self, conversation_id: str, *, title: Any = None, project_id: Any = ..., section: Any = ..., **flags: bool) -> dict[str, Any]:
+        """Rename a chat, move it into a project or a sidebar section (None = none), or set
+        pinned / unread / archived. Does not touch its turns, and does not count as new
+        activity."""
+        unknown = set(flags) - set(CHAT_FLAGS)
+        if unknown:
+            raise ValueError(f"Unknown chat setting: {sorted(unknown)[0]}.")
         with self._lock:
             conversation = self.get(conversation_id)
             if title is not None:
@@ -238,6 +264,10 @@ class ConversationStore:
                 conversation["title_set"] = True
             if project_id is not ...:
                 conversation["project_id"] = project_id
+            if section is not ...:
+                conversation["section"] = None if section in (None, "") else clean_name(section, "section")
+            for flag, value in flags.items():
+                conversation[flag] = bool(value)
             atomic_write_json(self._path(conversation_id), conversation)
         return conversation
 
@@ -256,11 +286,25 @@ class ConversationStore:
         return moved
 
     def delete(self, conversation_id: str) -> bool:
+        """Move the chat to the trash. restore() puts it back."""
         path = self._path(conversation_id)
-        if path.is_file():
-            path.unlink()
-            return True
-        return False
+        with self._lock:
+            if not path.is_file():
+                return False
+            self.trash.mkdir(exist_ok=True)
+            target = self.trash / path.name
+            path.replace(target)
+            target.touch()  # the trash is emptied by age since deletion
+        return True
+
+    def restore(self, conversation_id: str) -> bool:
+        path = self._path(conversation_id)
+        source = self.trash / path.name
+        with self._lock:
+            if not source.is_file() or path.exists():
+                return False
+            source.replace(path)
+        return True
 
 
 class ProjectStore:
