@@ -1,7 +1,14 @@
 """The avatar script is served like the other page files and loads before the app."""
 from __future__ import annotations
 
+import json
+
 from test_server import app, request  # noqa: F401  (fixture)
+
+
+def call(server, method, path, body=None, token=True):
+    status, data, _ = request(server, method, path, body, token=token)
+    return status, json.loads(data or b"{}")
 
 
 def test_avatar_script_is_served(app):  # noqa: F811
@@ -22,3 +29,31 @@ def test_avatar_never_reroutes_sound_before_audio_runs(app):  # noqa: F811
     reroute = data.index("createMediaElementSource")
     guard = data.rindex('state !== "running"', 0, reroute)
     assert guard < reroute
+
+
+def test_avatar_picture_set_checked_and_removed(app, tmp_path):  # noqa: F811
+    server, *_ = app
+    assert call(server, "GET", "/api/avatar")[1]["picture"] is None
+    picture = tmp_path / "face.png"
+    picture.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\0" * 64)
+    status, data = call(server, "POST", "/api/avatar", {"path": str(picture)})
+    assert status == 200 and data["picture"].startswith("data:image/png;base64,")
+    assert call(server, "GET", "/api/avatar")[1]["picture"] == data["picture"]
+    # Not a picture (checked by its bytes, not its name): refused, the old one stays.
+    fake = tmp_path / "evil.png"
+    fake.write_text("<script>alert(1)</script>")
+    status, data = call(server, "POST", "/api/avatar", {"path": str(fake)})
+    assert status == 400 and "PNG" in data["error"]
+    assert call(server, "GET", "/api/avatar")[1]["picture"] is not None
+    assert request(server, "POST", "/api/avatar", {"path": str(tmp_path / "missing.png")})[0] == 400
+    assert request(server, "POST", "/api/avatar", {"path": str(picture)}, token=False)[0] in (401, 403)
+    assert call(server, "DELETE", "/api/avatar")[1]["picture"] is None
+
+
+def test_avatar_picture_size_limit(tmp_path):
+    from axiom_ai_engine.avatar import MAX_PICTURE_BYTES, AvatarError, AvatarStore
+    import pytest
+    big = tmp_path / "big.jpg"
+    big.write_bytes(b"\xff\xd8\xff" + b"\0" * MAX_PICTURE_BYTES)
+    with pytest.raises(AvatarError):
+        AvatarStore(tmp_path / "home").set_from(str(big))

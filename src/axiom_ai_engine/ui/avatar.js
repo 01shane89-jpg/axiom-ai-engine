@@ -1,4 +1,6 @@
-// The engine's face: "Signal ring". A bright core inside a dial whose edge moves like a
+// The engine's face. With a portrait chosen in Settings it brings that picture to life
+// (breathing, blinks, a mouth that opens with the voice, light that rises and pulses);
+// without one it draws the "Signal ring": a bright core inside a dial whose edge moves like a
 // sound wave. It shows one of five states, which the app reads every frame:
 //   off       engine stopped (dim, still)
 //   idle      ready (slow breathing)
@@ -26,7 +28,7 @@ const AxiomAvatar = (() => {
     canvas: null, ctx: null, readMode: () => "idle", label: null,
     level: Object.fromEntries(MODES.map((mode) => [mode, mode === "off" ? 1 : 0])),
     amp: 0, raf: 0, last: 0, drawnAt: 0, mode: "off", spin: 0,
-    audioCtx: null, analyser: null, samples: null, routed: new WeakSet(), liveAudio: null,
+    pic: null, audioCtx: null, analyser: null, samples: null, routed: new WeakSet(), liveAudio: null,
   };
   const reduceQuery = window.matchMedia ? window.matchMedia("(prefers-reduced-motion: reduce)") : null;
   const reduced = () => Boolean(reduceQuery && reduceQuery.matches);
@@ -124,6 +126,137 @@ const AxiomAvatar = (() => {
     ctx.fill();
   }
 
+
+  // ---- Picture mode: the user's own portrait, brought to life in 2D ----
+  // Where the face is, as fractions of the picture's width and height. These fit a
+  // centred head-and-shoulders portrait looking straight ahead.
+  const FACE = {
+    eyes: [{ x: 0.440, y: 0.336, rx: 0.033, ry: 0.0125 }, { x: 0.5885, y: 0.330, rx: 0.036, ry: 0.0125 }],
+    mouth: { x: 0.526, y: 0.4872, hw: 0.07 }, chin: 0.562,
+    faceCrop: { x: 0.515, y: 0.40, size: 0.5 }, bustCrop: { x: 0.515, y: 0.45, size: 0.74 },
+    pivot: { x: 0.5, y: 0.62 }, ear: { x: 0.71, y: 0.36 },
+  };
+  const WORK = 768;
+
+  function loadPicture(url) {
+    return new Promise((resolve) => {
+      if (!url) { resolve(null); return; }
+      const image = new Image();
+      image.onload = () => {
+        const scale = Math.min(1, WORK / Math.max(image.width, image.height));
+        const w = Math.round(image.width * scale), h = Math.round(image.height * scale);
+        const base = document.createElement("canvas"); base.width = w; base.height = h;
+        base.getContext("2d").drawImage(image, 0, 0, w, h);
+        // A soft glow copy at quarter size, made once.
+        const glowCanvas = document.createElement("canvas"); glowCanvas.width = Math.round(w / 4); glowCanvas.height = Math.round(h / 4);
+        const g = glowCanvas.getContext("2d"); g.filter = "blur(3px)"; g.drawImage(base, 0, 0, glowCanvas.width, glowCanvas.height);
+        resolve({ base, glow: glowCanvas, w, h });
+      };
+      image.onerror = () => resolve(null);
+      image.src = url;
+    });
+  }
+
+  function mouthWarp(ctx, pic, open) {
+    const W = pic.w, H = pic.h, m = FACE.mouth;
+    const mx = m.x * W, my = m.y * H, hw = m.hw * W, chin = FACE.chin * H;
+    const jaw = hw * 1.7, neck = 0.07 * H, up = 0.03 * H, lift = 0.22;
+    // The inside of the mouth: dark, slightly blue, lens shaped.
+    const top = my - open * lift, bottom = my + open;
+    const inner = ctx.createLinearGradient(0, top, 0, bottom);
+    inner.addColorStop(0, "rgba(4,10,26,1)"); inner.addColorStop(1, "rgba(14,36,72,1)");
+    ctx.fillStyle = inner;
+    ctx.beginPath();
+    ctx.moveTo(mx - hw, my);
+    ctx.quadraticCurveTo(mx, top - open * 0.25, mx + hw, my);
+    ctx.quadraticCurveTo(mx, bottom + open * 0.35, mx - hw, my);
+    ctx.fill();
+    if (open > 3) {
+      ctx.fillStyle = `rgba(190,220,245,${Math.min(0.35, open / 40)})`;
+      ctx.beginPath(); ctx.ellipse(mx, top + open * 0.16, hw * 0.5, open * 0.11, 0, 0, Math.PI * 2); ctx.fill();
+    }
+    // The lower lip and chin drop together (the jaw opens), the neck below takes up the
+    // slack; the upper lip lifts a little. Drawn in thin columns so the corners stay put.
+    const step = 2;
+    for (let x = Math.floor(mx - jaw); x < mx + jaw; x += step) {
+      const c = x + step / 2 - mx;
+      const lipShape = Math.max(0, 1 - (c / hw) ** 2);
+      const jawShape = Math.max(0, 1 - (c / jaw) ** 2);
+      const lips = open * Math.pow(lipShape, 0.6);
+      const drop = Math.max(lips, open * 0.85 * Math.pow(jawShape, 1.4));
+      if (drop < 0.2) continue;
+      const startY = lipShape > 0 ? my : my + (1 - jawShape) * 0.04 * H;
+      ctx.drawImage(pic.base, x, startY, step, chin - startY, x, startY + drop, step, chin - startY);
+      ctx.drawImage(pic.base, x, chin, step, neck, x, chin + drop, step, neck - drop);
+      if (lips > 0.2) ctx.drawImage(pic.base, x, my - up, step, up, x, my - up, step, up - lips * lift);
+    }
+  }
+
+  function blinkLids(ctx, pic, shut) {
+    const W = pic.w, H = pic.h;
+    for (const e of FACE.eyes) {
+      const cx = e.x * W, cy = e.y * H, rx = e.rx * W, ry = e.ry * H;
+      const top = cy - ry * 1.6, cover = ry * 3.2, band = ry * 1.4;
+      ctx.save();
+      ctx.beginPath(); ctx.ellipse(cx, cy - ry * 0.2, rx * 1.15, ry * 2.3, 0, 0, Math.PI * 2); ctx.clip();
+      ctx.drawImage(pic.base, cx - rx * 1.2, top - band, rx * 2.4, band, cx - rx * 1.2, top - band, rx * 2.4, band + cover * shut);
+      ctx.restore();
+      ctx.strokeStyle = `rgba(6,14,28,${0.75 * shut})`; ctx.lineWidth = Math.max(1, ry * 0.45); ctx.lineCap = "round";
+      ctx.beginPath(); ctx.moveTo(cx - rx, cy); ctx.quadraticCurveTo(cx, top + cover * shut + ry * 0.2, cx + rx, cy - ry * 0.3); ctx.stroke();
+    }
+  }
+
+  function paintPhoto(ctx, size, small, t, L, a) {
+    const pic = view.pic, W = pic.w, H = pic.h;
+    const crop = small ? FACE.faceCrop : FACE.bustCrop;
+    const side = crop.size * Math.min(W, H);
+    const live = 1 - L.off * 0.6;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.fillStyle = "#060B16"; ctx.fillRect(0, 0, size, size);
+    const k = size / side;
+    ctx.setTransform(k, 0, 0, k, -(crop.x * W - side / 2) * k, -(crop.y * H - side / 2) * k);
+    // Head and shoulders move a little: breathing, a tilt to listen, nods while talking.
+    const px = FACE.pivot.x * W, py = FACE.pivot.y * H;
+    const tilt = 0.012 * Math.sin(t * 0.5) * L.idle + 0.04 * L.listening - 0.015 * L.thinking + 0.01 * Math.sin(t * 4) * a * L.speaking;
+    const lift = Math.sin(t * 1.3) * 0.0025 * H - 0.004 * H * a * L.speaking * Math.max(0, Math.sin(t * 4.2));
+    ctx.translate(px, py + lift); ctx.rotate(tilt); ctx.translate(-px, -py);
+    ctx.drawImage(pic.base, 0, 0);
+    const open = a * L.speaking * 0.028 * H;
+    if (open > 0.3) mouthWarp(ctx, pic, open);
+    const blinkPhase = t % 4.7;
+    const shut = blinkPhase < 0.16 ? Math.sin((blinkPhase / 0.16) * Math.PI) : 0;
+    if (shut > 0.03) blinkLids(ctx, pic, shut);
+    // Light: a glow that rises while listening, swells with the voice and pulses while thinking.
+    ctx.globalCompositeOperation = "lighter";
+    ctx.globalAlpha = Math.min(0.9, (0.12 + 0.25 * L.listening + 0.5 * a * L.speaking + L.thinking * (0.2 + 0.15 * Math.sin(t * 5))) * live);
+    ctx.drawImage(pic.glow, 0, 0, W, H);
+    if (L.thinking > 0.02) {
+      const y = H - ((t * 0.45) % 1) * H * 1.2;
+      ctx.save(); ctx.beginPath(); ctx.rect(0, y - H * 0.06, W, H * 0.06); ctx.clip();
+      ctx.globalAlpha = 0.8 * L.thinking; ctx.drawImage(pic.glow, 0, 0, W, H); ctx.drawImage(pic.glow, 0, 0, W, H); ctx.restore();
+    }
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = "source-over";
+    if (L.listening > 0.02) {
+      const ex = FACE.ear.x * W, ey = FACE.ear.y * H;
+      for (let i = 0; i < 3; i += 1) {
+        const ph = (t * 1.1 + i / 3) % 1;
+        ctx.strokeStyle = `rgba(${SKY},${L.listening * (1 - ph) * 0.8})`; ctx.lineWidth = 0.006 * W;
+        ctx.beginPath(); ctx.arc(ex, ey, 0.03 * W + ph * 0.07 * W, -0.7, 0.7); ctx.stroke();
+      }
+    }
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    // Projector lines and a slow scan band over everything.
+    ctx.fillStyle = "rgba(4,10,20,0.18)";
+    const gap = Math.max(3, Math.round(size / 160));
+    for (let y = 0; y < size; y += gap) ctx.fillRect(0, y, size, 1);
+    const band = ((t * 0.12) % 1) * size * 1.3 - size * 0.15;
+    const sweep = ctx.createLinearGradient(0, band - size * 0.08, 0, band);
+    sweep.addColorStop(0, `rgba(${SKY},0)`); sweep.addColorStop(1, `rgba(${SKY},${0.07 * live})`);
+    ctx.fillStyle = sweep; ctx.fillRect(0, band - size * 0.08, size, size * 0.08);
+    if (L.off > 0.02) { ctx.fillStyle = `rgba(6,11,22,${0.55 * L.off})`; ctx.fillRect(0, 0, size, size); }
+  }
+
   function frame(now) {
     view.raf = 0;
     if (!view.canvas || !view.canvas.isConnected) return;
@@ -147,9 +280,13 @@ const AxiomAvatar = (() => {
     view.amp += (target - view.amp) * Math.min(1, dt * 18);
     view.spin += dt * (0.4 + 1.6 * view.level.thinking + 0.5 * view.level.listening);
     const { ctx, canvas } = view;
-    ctx.setTransform(canvas.width / 600, 0, 0, canvas.height / 600, 0, 0);
-    ctx.clearRect(0, 0, 600, 600);
-    paint(ctx, t, view.level, view.amp);
+    if (view.pic) {
+      paintPhoto(ctx, canvas.width, canvas.getBoundingClientRect().width < 100, t, view.level, view.amp);
+    } else {
+      ctx.setTransform(canvas.width / 600, 0, 0, canvas.height / 600, 0, 0);
+      ctx.clearRect(0, 0, 600, 600);
+      paint(ctx, t, view.level, view.amp);
+    }
     schedule();
   }
 
@@ -215,6 +352,12 @@ const AxiomAvatar = (() => {
       } catch (error) {
         // Measuring is optional; playback is not affected.
       }
+    },
+    // Use a portrait (a data: URL) instead of the signal ring; null goes back to the ring.
+    async setPicture(url) {
+      view.pic = await loadPicture(url);
+      if (view.canvas) restart();
+      return Boolean(view.pic);
     },
     modes: MODES,
   };

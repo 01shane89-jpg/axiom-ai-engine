@@ -176,6 +176,15 @@
       <label data-tts="voicea" class="check"><input id="voice_voicea_gpu" type="checkbox"> Use the graphics card for my voice (faster, but takes memory from the chat model)</label>
       <span class="row end"><label>Speaking speed<input id="voice_speed" type="number" min="0.5" max="2" step="0.1"></label><button id="voice-test" type="button" class="ghost">Save and test the voice</button></span>
     </section>
+    <section class="card" id="avatar-card">
+      <h3>Avatar</h3>
+      <p class="hint">A picture of a face looking straight ahead. It stays on this computer. Without one, the engine shows the signal ring.</p>
+      <label>Picture (PNG, JPEG or WebP)
+        <span class="row"><input id="avatar-path" type="text" placeholder="C:\Users\you\Pictures\avatar.png"><button type="button" class="ghost" data-pick="avatar-path">Browse…</button></span>
+      </label>
+      <span class="row end"><button id="avatar-remove" type="button" class="ghost">Use the signal ring</button><button id="avatar-use" type="button" class="ghost">Use this picture</button></span>
+      <p id="avatar-error" class="error" role="alert"></p>
+    </section>
     <p id="settings-error" class="error" role="alert"></p>
     <div class="dialog-actions"><button value="cancel" class="ghost" formnovalidate>Close</button><button id="settings-save" class="primary" value="default">Save</button></div>
   </form>

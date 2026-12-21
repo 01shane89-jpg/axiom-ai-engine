@@ -1362,3 +1362,18 @@ function setAvatarBig(big) {
 $("avatar").addEventListener("click", () => setAvatarBig(!$("avatar").classList.contains("big")));
 try { setAvatarBig(localStorage.getItem("axiom-avatar-big") === "1"); } catch (error) { setAvatarBig(false); }
 AxiomAvatar.mount($("avatar-canvas"), avatarMode);
+
+async function loadAvatarPicture() {
+  try { const result = await api("GET", "/api/avatar"); await AxiomAvatar.setPicture(result.picture); } catch (error) { /* the ring stays */ }
+}
+
+$("avatar-use").addEventListener("click", async () => {
+  $("avatar-error").textContent = "";
+  try { const result = await api("POST", "/api/avatar", { path: $("avatar-path").value }); await AxiomAvatar.setPicture(result.picture); $("avatar-path").value = ""; }
+  catch (error) { $("avatar-error").textContent = error.message; }
+});
+$("avatar-remove").addEventListener("click", async () => {
+  $("avatar-error").textContent = "";
+  try { await api("DELETE", "/api/avatar"); await AxiomAvatar.setPicture(null); } catch (error) { $("avatar-error").textContent = error.message; }
+});
+loadAvatarPicture();

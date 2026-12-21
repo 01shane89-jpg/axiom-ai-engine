@@ -27,6 +27,7 @@ from .commands import CommandRunner
 from .config import SettingsError, SettingsStore
 from .engine import EngineError, EngineManager, list_external_models
 from .folders import FileTools, FolderError, FolderRegistry
+from .avatar import AvatarError, AvatarStore
 from .hardware import detect
 from .jobs import GpuArbiter, Handler, JobError, JobQueue
 from .llm import ChatClient, LLMError
@@ -93,6 +94,7 @@ class Services:
         self.files = FileTools(self.folders, home / "backups")
         self.commands = CommandRunner(self.files)
         self.audit = AuditLog(home)
+        self.avatar = AvatarStore(home)
         self.conversations = ConversationStore(home)
         self.projects = ProjectStore(home)
         self.library = ModelLibrary(home)
@@ -249,6 +251,25 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
     @route("GET", "/api/state")
     def get_state(body: dict, query: dict) -> Any:
         return services.state()
+
+    @route("GET", "/api/avatar")
+    def get_avatar(body: dict, query: dict) -> Any:
+        return services.avatar.load()
+
+    @route("POST", "/api/avatar")
+    def set_avatar(body: dict, query: dict) -> Any:
+        try:
+            kind = services.avatar.set_from(str(body.get("path") or ""))
+        except AvatarError as error:
+            raise ApiError(400, str(error)) from error
+        services.audit.record("avatar_picture_set", kind=kind)
+        return services.avatar.load()
+
+    @route("DELETE", "/api/avatar")
+    def remove_avatar(body: dict, query: dict) -> Any:
+        services.avatar.remove()
+        services.audit.record("avatar_picture_removed")
+        return services.avatar.load()
 
     @route("GET", "/api/hardware")
     def get_hardware(body: dict, query: dict) -> Any:
