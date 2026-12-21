@@ -180,6 +180,7 @@ $("engine-toggle").addEventListener("click", async () => {
 
 function alertInline(message) {
   $("composer-hint").textContent = message;
+  if (message && typeof AxiomAvatar !== "undefined") AxiomAvatar.react("concerned");
 }
 
 // ---- naming: one small dialog for renaming chats and projects ----------------------
@@ -486,6 +487,7 @@ async function follow(runId) {
       for (const event of result.events) {
         state.after = event.seq;
         if (event.type === "final") final = event.text;
+        if (event.type === "error") AxiomAvatar.react("concerned");
         if (talking && convo.on && convo.cutRun !== runId && event.type === "draft") { draft = event.text; sayNew(); }
         if (event.type === "draft_cleared") { draft = ""; said = 0; }
         view.add(event);
@@ -498,6 +500,7 @@ async function follow(runId) {
     view.add({ type: "error", text: error.message });
   }
   await view.finish(final);
+  if (final) AxiomAvatar.react("pleased");
   setBusy(false);
   state.runId = null;
   if (talking && convo.on && convo.cutRun === runId) {

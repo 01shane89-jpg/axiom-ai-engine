@@ -19,7 +19,9 @@ def test_avatar_script_is_served(app):  # noqa: F811
     assert "script-src 'self'" in headers["Content-Security-Policy"]
     page = request(server, "GET", "/", token=False)[1]
     assert b'id="avatar-canvas"' in page
-    assert page.index(b"/avatar.js") < page.index(b"/app.js")
+    assert page.index(b"/face.js") < page.index(b"/avatar.js") < page.index(b"/app.js")
+    status, data, _ = request(server, "GET", "/face.js", token=False)
+    assert status == 200 and b"const AxiomFace" in data
 
 
 def test_avatar_never_reroutes_sound_before_audio_runs(app):  # noqa: F811

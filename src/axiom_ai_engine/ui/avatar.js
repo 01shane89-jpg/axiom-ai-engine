@@ -28,23 +28,31 @@ const AxiomAvatar = (() => {
     canvas: null, ctx: null, readMode: () => "idle", label: null,
     level: Object.fromEntries(MODES.map((mode) => [mode, mode === "off" ? 1 : 0])),
     amp: 0, raf: 0, last: 0, drawnAt: 0, mode: "off", spin: 0,
-    pic: null, audioCtx: null, analyser: null, samples: null, routed: new WeakSet(), liveAudio: null,
+    pic: null, face: null, director: null, voice: null, audioCtx: null, analyser: null, samples: null, routed: new WeakSet(), liveAudio: null,
   };
   const reduceQuery = window.matchMedia ? window.matchMedia("(prefers-reduced-motion: reduce)") : null;
   const reduced = () => Boolean(reduceQuery && reduceQuery.matches);
 
-  // Loudness of the answer being played, 0..1. Read from the real audio when it could be
-  // connected; otherwise a gentle made-up rhythm (Windows voices can't be measured).
-  function loudness(t) {
+  // The sound of the answer being played: loudness 0..1 and how its energy splits between
+  // low (open vowels), middle (ee) and high (s, t, f) frequencies. Read from the real audio
+  // when it could be connected; otherwise a made-up talking rhythm (Windows voices can't
+  // be measured).
+  function voiceNow(t) {
     if (view.analyser && view.liveAudio && view.routed.has(view.liveAudio) && !view.liveAudio.paused && !view.liveAudio.ended) {
       view.analyser.getFloatTimeDomainData(view.samples);
       let sum = 0;
       for (let i = 0; i < view.samples.length; i += 1) sum += view.samples[i] * view.samples[i];
-      return Math.min(1, Math.sqrt(sum / view.samples.length) * 5);
+      view.analyser.getByteFrequencyData(view.bins);
+      const hz = view.audioCtx.sampleRate / view.analyser.fftSize;
+      const band = (from, to) => { let e = 0; for (let i = Math.floor(from / hz); i < Math.min(view.bins.length, Math.ceil(to / hz)); i += 1) e += view.bins[i]; return e; };
+      return { amp: Math.min(1, Math.sqrt(sum / view.samples.length) * 5), low: band(250, 1000), mid: band(1000, 2800), high: band(3500, 9000) };
     }
     const syllables = Math.max(0, Math.sin(t * 9.5) * 0.6 + Math.sin(t * 3.1) * 0.5 + Math.sin(t * 17) * 0.15);
-    return Math.min(1, syllables * 0.8);
+    const pick = Math.abs(Math.sin(Math.floor(t * 3.02) * 12.9898) * 43758.5453) % 1;
+    const shape = pick < 0.35 ? [1, 0.3, 0.1] : pick < 0.6 ? [0.35, 1, 0.2] : pick < 0.8 ? [1.4, 0.1, 0.05] : [0.3, 0.4, 1];
+    return { amp: Math.min(1, syllables * 0.8), low: shape[0], mid: shape[1], high: shape[2] };
   }
+  const loudness = (t) => voiceNow(t).amp;
 
   function glow(ctx, x, y, r, alpha) {
     const gradient = ctx.createRadialGradient(x, y, 0, x, y, r);
@@ -214,6 +222,19 @@ const AxiomAvatar = (() => {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.fillStyle = "#060B16"; ctx.fillRect(0, 0, size, size);
     const k = size / side;
+    const pose = view.pose;
+    if (view.face && pose) {
+      const drawn = view.face.draw(pose, size, { x: crop.x * W - side / 2, y: crop.y * H - side / 2, side });
+      if (drawn) {
+        ctx.drawImage(drawn, 0, 0);
+        ctx.setTransform(k, 0, 0, k, -(crop.x * W - side / 2) * k, -(crop.y * H - side / 2) * k);
+        const px = FACE.pivot.x * W, py = FACE.pivot.y * H;
+        ctx.translate(px + pose.shiftX * W / 1254, py + pose.shiftY * W / 1254); ctx.rotate(pose.tilt); ctx.translate(-px, -py);
+        overlays(ctx, pic, size, t, L, a, live * pose.dim);
+        return;
+      }
+      view.face = null;
+    }
     ctx.setTransform(k, 0, 0, k, -(crop.x * W - side / 2) * k, -(crop.y * H - side / 2) * k);
     // Head and shoulders move a little: breathing, a tilt to listen, nods while talking.
     const px = FACE.pivot.x * W, py = FACE.pivot.y * H;
@@ -226,15 +247,16 @@ const AxiomAvatar = (() => {
     const blinkPhase = t % 4.7;
     const shut = blinkPhase < 0.16 ? Math.sin((blinkPhase / 0.16) * Math.PI) : 0;
     if (shut > 0.03) blinkLids(ctx, pic, shut);
+    overlays(ctx, pic, size, t, L, a, live);
+    if (L.off > 0.02) { ctx.fillStyle = `rgba(6,11,22,${0.55 * L.off})`; ctx.fillRect(0, 0, size, size); }
+  }
+
+  function overlays(ctx, pic, size, t, L, a, live) {
+    const W = pic.w, H = pic.h;
     // Light: a glow that rises while listening, swells with the voice and pulses while thinking.
     ctx.globalCompositeOperation = "lighter";
-    ctx.globalAlpha = Math.min(0.9, (0.12 + 0.25 * L.listening + 0.5 * a * L.speaking + L.thinking * (0.2 + 0.15 * Math.sin(t * 5))) * live);
+    ctx.globalAlpha = Math.min(0.9, (0.12 + 0.25 * L.listening + 0.22 * a * L.speaking + L.thinking * (0.2 + 0.15 * Math.sin(t * 5))) * live);
     ctx.drawImage(pic.glow, 0, 0, W, H);
-    if (L.thinking > 0.02) {
-      const y = H - ((t * 0.45) % 1) * H * 1.2;
-      ctx.save(); ctx.beginPath(); ctx.rect(0, y - H * 0.06, W, H * 0.06); ctx.clip();
-      ctx.globalAlpha = 0.8 * L.thinking; ctx.drawImage(pic.glow, 0, 0, W, H); ctx.drawImage(pic.glow, 0, 0, W, H); ctx.restore();
-    }
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = "source-over";
     if (L.listening > 0.02) {
@@ -254,7 +276,7 @@ const AxiomAvatar = (() => {
     const sweep = ctx.createLinearGradient(0, band - size * 0.08, 0, band);
     sweep.addColorStop(0, `rgba(${SKY},0)`); sweep.addColorStop(1, `rgba(${SKY},${0.07 * live})`);
     ctx.fillStyle = sweep; ctx.fillRect(0, band - size * 0.08, size, size * 0.08);
-    if (L.off > 0.02) { ctx.fillStyle = `rgba(6,11,22,${0.55 * L.off})`; ctx.fillRect(0, 0, size, size); }
+
   }
 
   function frame(now) {
@@ -276,8 +298,10 @@ const AxiomAvatar = (() => {
     view.last = now;
     view.drawnAt = now;
     for (const key of MODES) view.level[key] += ((key === mode ? 1 : 0) - view.level[key]) * Math.min(1, dt * 6);
-    const target = mode === "speaking" ? (still ? 0.4 : loudness(t)) : 0;
+    const heard = mode === "speaking" ? (still ? { amp: 0.4, low: 1, mid: 0.3, high: 0.1 } : voiceNow(t)) : null;
+    const target = heard ? heard.amp : 0;
     view.amp += (target - view.amp) * Math.min(1, dt * 18);
+    if (view.director) view.pose = view.director.update(t, dt, view.level, heard ? { ...heard, amp: view.amp } : null);
     view.spin += dt * (0.4 + 1.6 * view.level.thinking + 0.5 * view.level.listening);
     const { ctx, canvas } = view;
     if (view.pic) {
@@ -342,6 +366,7 @@ const AxiomAvatar = (() => {
           view.analyser = view.audioCtx.createAnalyser();
           view.analyser.fftSize = 1024;
           view.samples = new Float32Array(view.analyser.fftSize);
+          view.bins = new Uint8Array(view.analyser.frequencyBinCount);
           view.analyser.connect(view.audioCtx.destination);
         }
         if (view.audioCtx.state !== "running") await view.audioCtx.resume();
@@ -356,9 +381,14 @@ const AxiomAvatar = (() => {
     // Use a portrait (a data: URL) instead of the signal ring; null goes back to the ring.
     async setPicture(url) {
       view.pic = await loadPicture(url);
+      view.face = view.pic && typeof AxiomFace !== "undefined" ? AxiomFace.create(view.pic) : null;
+      view.director = view.face ? AxiomFace.createDirector() : null;
+      view.pose = null;
       if (view.canvas) restart();
       return Boolean(view.pic);
     },
+    // A one-off expression: surprise, pleased, laugh, concerned, hmm, wink, smirk, nod, eyebrows.
+    react(name) { view.director?.react(name); },
     modes: MODES,
   };
 })();
