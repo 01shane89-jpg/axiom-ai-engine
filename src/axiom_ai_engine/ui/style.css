@@ -126,3 +126,5 @@ button.mic.working { opacity: 0.7; }
 .pill.paused::before { content: "‖ "; color: var(--warn); }
 .jobs .job > button { grid-column: 2; grid-row: 1; align-self: start; padding: 0 4px; }
 .jobs #job-list { max-height: 30vh; overflow-y: auto; }
+.model-picker { max-width: 280px; min-height: 34px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel-2); padding: 5px 10px; }
+.pill.switching::before { content: "◌ "; }

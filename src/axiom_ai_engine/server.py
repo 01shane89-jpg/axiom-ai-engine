@@ -30,7 +30,7 @@ from .folders import FileTools, FolderError, FolderRegistry
 from .hardware import detect
 from .jobs import GpuArbiter, Handler, JobError, JobQueue
 from .llm import ChatClient, LLMError
-from .models import ModelError, ModelLibrary, default_search_folders, find_gguf_files
+from .models import ModelError, ModelLibrary, default_search_folders, find_gguf_files, find_llama_server
 from .store import ConversationStore
 from .voice import MAX_AUDIO_BYTES, SpeechToText, TextToSpeech, VoiceError, kokoro_available, speech_chunks
 
@@ -93,6 +93,7 @@ class Services:
         self.active_by_conversation: dict[str, str] = {}
         self._lock = threading.Lock()
         self._hardware: dict[str, Any] | None = None
+        self.switching: dict[str, str] = {}
         self.client_factory = client_factory or (lambda url, model, settings: ChatClient(url, model, temperature=settings["temperature"], max_tokens=settings["max_output_tokens"]))
 
     def hardware(self) -> dict[str, Any]:
@@ -110,7 +111,66 @@ class Services:
             "folders": [asdict(grant) for grant in self.folders.list()],
             "conversations": self.conversations.list(),
             "jobs": self.jobs.list()[:20],
+            "switching": dict(self.switching),
         }
+
+    def model_choices(self) -> dict[str, Any]:
+        """Models the person can pick: the library, plus GGUF files found on this computer."""
+        settings = self.settings.load()
+        entries = self.library.list()
+        known = {Path(entry.path).resolve() for entry in entries}
+        choices = [{"id": entry.id, "path": entry.path, "name": entry.name, "bytes": entry.bytes, "status": entry.status, "active": entry.id == settings["active_model_id"]} for entry in entries]
+        for folder in default_search_folders():
+            for item in find_gguf_files(folder):
+                if Path(item["path"]).resolve() not in known:
+                    choices.append({"id": "", "path": item["path"], "name": Path(item["path"]).stem, "bytes": item["bytes"], "status": "found", "active": False})
+        return {"models": choices, "engine_path": settings["engine_path"] or find_llama_server([self.home / "llama"])}
+
+    def use_model(self, model_id: str = "", path: str = "") -> dict[str, str]:
+        """Switch the engine's own runner to a model. Adding a new file checks it first (SHA-256)."""
+        if self.switching.get("state") == "working":
+            raise ApiError(409, "Already switching models. Wait for it to finish.")
+        if model_id:
+            try:
+                entry = self.library.get(model_id)
+            except ModelError as error:
+                raise ApiError(400, str(error)) from error
+            name = entry.name
+        elif path:
+            name = Path(path).stem
+        else:
+            raise ApiError(400, "Pick a model.")
+        if self.engine.status()["state"] == "paused":
+            raise ApiError(409, "The graphics card is busy with a job. Switch models when it finishes.")
+        self.switching = {"state": "working", "name": name, "stage": "Checking the model file" if path else "Loading", "error": ""}
+        threading.Thread(target=self._switch, args=(model_id, path), daemon=True).start()
+        return dict(self.switching)
+
+    def _switch(self, model_id: str, path: str) -> None:
+        try:
+            if path:
+                entry = self.library.add(path, background=False)
+                entry = self.library.get(entry.id)
+                if entry.status != "ready":
+                    raise ModelError(f"The model failed its check: {entry.error}")
+                model_id = entry.id
+            changes: dict[str, Any] = {"active_model_id": model_id, "engine_mode": "managed"}
+            current = self.settings.load()
+            if not current["engine_path"]:
+                found = find_llama_server([self.home / "llama"])
+                if found:
+                    changes["engine_path"] = found
+            self.settings.update(changes)
+            self.switching["stage"] = "Loading"
+            self.engine.stop()
+            self.engine.start(self.settings.load(), wait=True)
+            status = self.engine.status()
+            if status["state"] != "ready":
+                raise ModelError(status["error"] or "The engine did not start.")
+            self.switching = {"state": "done", "name": status["model"], "stage": "", "error": ""}
+            self.audit.record("model_switch", model=status["model"])
+        except (ModelError, SettingsError, OSError) as error:
+            self.switching = {"state": "failed", "name": self.switching.get("name", ""), "stage": "", "error": str(error)}
 
     def start_chat(self, conversation_id: str, text: str) -> Run:
         text = str(text or "").strip()
@@ -187,6 +247,14 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
             return {"url": url, "models": list_external_models(url)}
         except EngineError as error:
             raise ApiError(400, str(error)) from error
+
+    @route("GET", "/api/models/choices")
+    def model_choices(body: dict, query: dict) -> Any:
+        return services.model_choices()
+
+    @route("POST", "/api/engine/use")
+    def engine_use(body: dict, query: dict) -> Any:
+        return services.use_model(str(body.get("model_id") or ""), str(body.get("path") or ""))
 
     @route("POST", "/api/engine/stop")
     def engine_stop(body: dict, query: dict) -> Any:

@@ -29,6 +29,8 @@
       <h1 id="chat-title">New chat</h1>
       <div class="engine">
         <button id="speak-toggle" class="ghost" type="button" aria-pressed="false" title="Read answers out loud">Voice replies off</button>
+        <label for="model-picker" class="sr-only">Model</label>
+        <select id="model-picker" class="model-picker" title="Pick the model the engine runs"><option value="">Pick a model…</option></select>
         <span id="engine-status" class="pill" role="status">Engine stopped</span>
         <button id="engine-toggle" class="primary" type="button">Start engine</button>
       </div>
@@ -88,7 +90,7 @@
       <h3>Models</h3>
       <ul id="model-list" class="model-list"></ul>
       <span class="row"><input id="model-path" type="text" placeholder="Full path to a .gguf file"><button id="model-browse" type="button" class="ghost">Browse…</button><button id="model-add" type="button" class="ghost">Add</button></span>
-      <button id="model-scan" type="button" class="link">Find models in LM Studio's folder</button>
+      <button id="model-scan" type="button" class="link">Find models on this computer</button>
       <ul id="scan-results" class="scan-results"></ul>
     </section>
     <section class="card grid">

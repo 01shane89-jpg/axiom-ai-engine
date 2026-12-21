@@ -81,7 +81,47 @@ function renderSidebar() {
   }
 }
 
+function gb(bytes) { return `${(bytes / 1e9).toFixed(1)} GB`; }
+
+async function loadModelChoices() {
+  const picker = $("model-picker");
+  let data;
+  try { data = await api("GET", "/api/models/choices"); } catch { return; }
+  const managed = state.data.settings.engine_mode === "managed";
+  picker.hidden = !managed;
+  const options = [el("option", { value: "", text: data.models.length ? "Pick a model…" : "No models found. Add one in Settings." })];
+  for (const model of data.models) {
+    const label = `${model.name} · ${gb(model.bytes)}${model.status === "found" ? " (new)" : model.status === "checking" ? " (checking)" : model.status === "failed" ? " (failed check)" : ""}`;
+    options.push(el("option", { value: model.id ? `id:${model.id}` : `path:${model.path}`, text: label, selected: model.active, disabled: model.status === "failed" }));
+  }
+  picker.replaceChildren(...options);
+  picker.title = data.engine_path ? `Runs on ${data.engine_path}` : "llama-server.exe not found yet. Set it in Settings.";
+}
+
+$("model-picker").addEventListener("focus", loadModelChoices);
+$("model-picker").addEventListener("change", async (event) => {
+  const value = event.target.value;
+  if (!value) return;
+  const body = value.startsWith("id:") ? { model_id: value.slice(3) } : { path: value.slice(5) };
+  try { await api("POST", "/api/engine/use", body); } catch (error) { alertInline(error.message); }
+  await refresh();
+});
+
 function renderEngine() {
+  const switching = state.data.switching || {};
+  if (switching.state === "working") {
+    const pill = $("engine-status");
+    pill.className = "pill starting switching";
+    pill.textContent = `${switching.stage} · ${switching.name}`;
+    pill.title = switching.stage === "Checking the model file" ? "The first time a model is used the engine checks the whole file. Big models take a minute or two." : "";
+    $("composer-hint").textContent = "Switching models…";
+    setTimeout(refresh, 1500);
+    return;
+  }
+  if (switching.state === "failed" && state.data.engine.state !== "ready") {
+    state.data.engine = { ...state.data.engine, state: "failed", error: switching.error };
+  }
+  if (state._lastSwitch !== switching.state) { const first = !("_lastSwitch" in state); state._lastSwitch = switching.state; if (!first) loadModelChoices(); }
   const engine = state.data.engine;
   const pill = $("engine-status");
   pill.className = `pill ${engine.state}`;
@@ -802,4 +842,4 @@ $("voice-test").addEventListener("click", async () => {
   if (await saveSettings()) speak("Hello. This is how I will sound when I read my answers to you.");
 });
 
-refresh().then(() => { renderConversation(null); renderSpeakToggle(); pollJobs(); }).catch((error) => alertInline(error.message));
+refresh().then(() => { renderConversation(null); renderSpeakToggle(); pollJobs(); loadModelChoices(); }).catch((error) => alertInline(error.message));

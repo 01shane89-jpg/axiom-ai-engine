@@ -50,6 +50,22 @@ def default_search_folders() -> list[Path]:
     return [path for path in (home / ".lmstudio" / "models", home / ".cache" / "lm-studio" / "models", home / "models") if path.is_dir()]
 
 
+def find_llama_server(extra: list[Path] | None = None) -> str:
+    """Look for llama-server in the usual places the engine's own setup puts it."""
+    names = {"llama-server.exe", "llama-server"}
+    roots = list(extra or []) + [Path("C:/AxiomAIEngine/llama"), Path.home() / "AxiomAIEngine" / "llama", Path.home() / "llama.cpp"]
+    for root in roots:
+        if not root.is_dir():
+            continue
+        for directory, folders, files in os.walk(root, followlinks=False):
+            for name in files:
+                if name.lower() in names:
+                    return str(Path(directory) / name)
+            if directory.count(os.sep) - str(root).count(os.sep) >= 3:
+                folders[:] = []
+    return ""
+
+
 def find_gguf_files(folder: Path, limit: int = 500) -> list[dict]:
     found = []
     for directory, folders, files in os.walk(folder, followlinks=False):
