@@ -49,6 +49,26 @@ def _get(url: str, timeout: float = 3) -> tuple[int, Any]:
         return 0, None
 
 
+def external_model_ids(payload: Any) -> list[str]:
+    """Model ids from an OpenAI-style /v1/models answer, skipping embedding models."""
+
+    items = payload.get("data") if isinstance(payload, dict) else None
+    names = []
+    for item in items or []:
+        if isinstance(item, dict) and item.get("id"):
+            name = str(item["id"])
+            if "embed" not in name.lower():
+                names.append(name)
+    return names
+
+
+def list_external_models(url: str) -> list[str]:
+    code, payload = _get(f"{url}/v1/models")
+    if code != 200:
+        raise EngineError("No model server answered at that address. Start it (for example in LM Studio) and try again.")
+    return external_model_ids(payload)
+
+
 def build_args(engine_path: str, model_path: str, port: int, settings: dict[str, Any]) -> list[str]:
     slots = int(settings.get("parallel_agents", 1))
     args = [
@@ -107,8 +127,12 @@ class EngineManager:
                 if code != 200:
                     self.state, self.error = "failed", "No model server answered at that address. Start it (for example in LM Studio) and try again."
                     return self.status()
-                models = (payload or {}).get("data") or [] if isinstance(payload, dict) else []
-                self.model_name = str(models[0].get("id")) if models else "local"
+                names = external_model_ids(payload)
+                wanted = settings.get("external_model") or ""
+                if wanted and wanted not in names:
+                    self.state, self.error = "failed", f"The server has no model called {wanted!r}. It has: {', '.join(names) or 'none'}."
+                    return self.status()
+                self.model_name = wanted or (names[0] if names else "local")
                 self.state = "ready"
                 return self.status()
             engine = Path(settings["engine_path"])

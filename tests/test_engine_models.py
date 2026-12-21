@@ -63,3 +63,21 @@ def test_suggestions_by_hardware():
     assert suggest(16, 16)["name"].startswith("gpt-oss-20b")
     assert suggest(8, 16)["name"].startswith("Qwen3 8B")
     assert suggest(0, 8)["name"].startswith("Qwen3 4B")
+
+
+def test_external_server_model_can_be_chosen(home, monkeypatch):
+    from axiom_ai_engine import engine as engine_module
+    from axiom_ai_engine.engine import EngineManager, external_model_ids
+    from axiom_ai_engine.models import ModelLibrary
+
+    payload = {"data": [{"id": "text-embedding-nomic"}, {"id": "qwen3.5-9b"}, {"id": "qwen3.8-27b"}]}
+    assert external_model_ids(payload) == ["qwen3.5-9b", "qwen3.8-27b"]
+    monkeypatch.setattr(engine_module, "_get", lambda url, timeout=3: (200, payload))
+    settings = {**DEFAULT_SETTINGS, "engine_mode": "external"}
+    manager = EngineManager(home, ModelLibrary(home))
+    assert manager.start(settings)["model"] == "qwen3.5-9b"
+    manager.stop()
+    assert manager.start({**settings, "external_model": "qwen3.8-27b"})["model"] == "qwen3.8-27b"
+    manager.stop()
+    status = manager.start({**settings, "external_model": "missing"})
+    assert status["state"] == "failed" and "qwen3.8-27b" in status["error"]

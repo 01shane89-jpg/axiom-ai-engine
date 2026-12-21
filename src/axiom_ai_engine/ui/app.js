@@ -359,6 +359,7 @@ function fillSettings() {
   $("engine-mode").value = settings.engine_mode;
   $("engine-path").value = settings.engine_path;
   $("external-url").value = settings.external_url;
+  $("external-model").value = settings.external_model || "";
   for (const name of NUMBER_FIELDS) $(name).value = settings[name];
   toggleEngineRows();
   renderModels();
@@ -369,6 +370,7 @@ function toggleEngineRows() {
   const external = $("engine-mode").value === "external";
   $("engine-path-row").hidden = external;
   $("external-url-row").hidden = !external;
+  $("external-model-row").hidden = !external;
 }
 
 function renderModels() {
@@ -411,6 +413,14 @@ $("open-settings").addEventListener("click", async () => {
   } catch (error) { $("hardware-text").textContent = "Could not read the hardware."; }
 });
 $("engine-mode").addEventListener("change", toggleEngineRows);
+$("external-model-load").addEventListener("click", async () => {
+  try {
+    await api("POST", "/api/settings", { ...state.data.settings, engine_mode: "external", external_url: $("external-url").value });
+    const { models } = await api("GET", "/api/engine/external-models");
+    $("external-model-list").replaceChildren(...models.map((name) => el("option", { value: name })));
+    $("settings-error").textContent = models.length ? `Models on the server: ${models.join(", ")}` : "The server lists no models.";
+  } catch (error) { $("settings-error").textContent = error.message; }
+});
 $("engine-browse").addEventListener("click", async () => { const path = await pickWith("pick_file"); if (path) $("engine-path").value = path; });
 $("model-browse").addEventListener("click", async () => { const path = await pickWith("pick_file"); if (path) $("model-path").value = path; });
 $("model-add").addEventListener("click", () => addModel($("model-path").value));
@@ -431,6 +441,7 @@ async function saveSettings() {
     engine_mode: $("engine-mode").value,
     engine_path: $("engine-path").value,
     external_url: $("external-url").value,
+    external_model: $("external-model").value,
     active_model_id: chosen ? chosen.value : state.data.settings.active_model_id,
   };
   for (const name of NUMBER_FIELDS) body[name] = Number($(name).value);

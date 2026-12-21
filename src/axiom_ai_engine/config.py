@@ -21,6 +21,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # server that is already running on this computer (for example LM Studio).
     "engine_mode": "managed",
     "external_url": "http://127.0.0.1:1234",
+    # Which model to use on the external server (its id, e.g. "qwen3.5-9b"). Empty = the
+    # first one the server lists.
+    "external_model": "",
     "active_model_id": "",
     "context_size": 16384,
     "gpu_layers": 99,
@@ -114,6 +117,9 @@ def validate_settings(value: dict[str, Any]) -> dict[str, Any]:
         # over the network.
         raise SettingsError("The external engine must run on this computer (127.0.0.1).")
     result["engine_path"] = str(result["engine_path"] or "").strip()
+    result["external_model"] = str(result["external_model"] or "").strip()
+    if len(result["external_model"]) > 300:
+        raise SettingsError("That model name is too long.")
     result["active_model_id"] = str(result["active_model_id"] or "").strip()
     for key, (low, high) in SETTING_LIMITS.items():
         try:

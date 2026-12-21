@@ -78,6 +78,9 @@
       <label id="external-url-row" hidden>Server address (this computer only)
         <input id="external-url" type="text" placeholder="http://127.0.0.1:1234">
       </label>
+      <label id="external-model-row" hidden>Model on that server (empty = the first it lists)
+        <span class="row"><input id="external-model" type="text" list="external-model-list" placeholder="qwen3.5-9b"><datalist id="external-model-list"></datalist><button id="external-model-load" type="button" class="ghost">List its models</button></span>
+      </label>
     </section>
     <section class="card">
       <h3>Models</h3>

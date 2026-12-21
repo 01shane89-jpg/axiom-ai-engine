@@ -25,7 +25,7 @@ from .agents import AgentTeam, Run, run_turn
 from .audit import AuditLog
 from .commands import CommandRunner
 from .config import SettingsError, SettingsStore
-from .engine import EngineManager
+from .engine import EngineError, EngineManager, list_external_models
 from .folders import FileTools, FolderError, FolderRegistry
 from .hardware import detect
 from .llm import ChatClient, LLMError
@@ -173,6 +173,14 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
     @route("POST", "/api/engine/start")
     def engine_start(body: dict, query: dict) -> Any:
         return services.engine.start(services.settings.load())
+
+    @route("GET", "/api/engine/external-models")
+    def external_models(body: dict, query: dict) -> Any:
+        url = services.settings.load()["external_url"]
+        try:
+            return {"url": url, "models": list_external_models(url)}
+        except EngineError as error:
+            raise ApiError(400, str(error)) from error
 
     @route("POST", "/api/engine/stop")
     def engine_stop(body: dict, query: dict) -> Any:
