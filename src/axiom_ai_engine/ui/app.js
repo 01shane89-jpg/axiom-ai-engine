@@ -213,7 +213,9 @@ class TurnView {
     this.details = el("details", { class: "steps", hidden: true }, this.summary, this.steps);
     this.approvals = el("div");
     this.thinking = el("div", { class: "thinking", text: "Thinking" });
-    this.root.append(this.tasks, this.details, this.approvals, this.thinking);
+    // The answer as it is being written. Plain text only; the finished answer replaces it.
+    this.live = el("div", { class: "answer live", hidden: true, "aria-live": "off" });
+    this.root.append(this.tasks, this.details, this.approvals, this.live, this.thinking);
   }
 
   agentTag(agent) {
@@ -270,6 +272,15 @@ class TurnView {
         }
         break;
       }
+      case "draft":
+        if (replay) break;
+        this.live.hidden = false;
+        this.live.textContent = event.text;
+        break;
+      case "draft_cleared":
+        this.live.hidden = true;
+        this.live.textContent = "";
+        break;
       case "error":
         this.root.append(el("p", { class: "error-msg", text: event.text }));
         break;
@@ -298,6 +309,7 @@ class TurnView {
 
   async finish(text, replay = false) {
     this.thinking.remove();
+    this.live.remove();
     if (text) this.root.append(renderText(text));
     if (!this.runId) return;
     try {
@@ -319,7 +331,7 @@ class TurnView {
 }
 
 // ---- sending and following a turn -----------------------------------------------------
-async function send(text) {
+async function send(text, { spoken = false } = {}) {
   if (!state.conversationId) {
     const conversation = await api("POST", "/api/conversations");
     state.conversationId = conversation.id;
@@ -330,7 +342,7 @@ async function send(text) {
   const box = $("messages");
   box.querySelector(".empty")?.remove();
   box.append(el("div", { class: "user-msg", text }));
-  const { run_id } = await api("POST", `/api/conversations/${state.conversationId}/messages`, { text });
+  const { run_id } = await api("POST", `/api/conversations/${state.conversationId}/messages`, { text, voice: spoken });
   follow(run_id);
 }
 
@@ -341,12 +353,27 @@ async function follow(runId) {
   $("messages").append(view.root);
   setBusy(true);
   let final = "";
+  // In conversation mode the answer is spoken sentence by sentence while it is still
+  // being written, so you hear the start of it as soon as possible.
+  const talking = convo.on;
+  let draft = "";
+  let said = 0;
+  let speaking = false;
+  const sayNew = () => {
+    const [sentences, rest] = takeSentences(draft.slice(said));
+    if (!sentences.length) return;
+    said = draft.length - rest.length;
+    if (!speaking) { beginSpeech(); speaking = true; convoPhase("speaking"); }
+    addSpeech(sentences.join(" "));
+  };
   try {
     for (;;) {
       const result = await api("GET", `/api/runs/${runId}/events?after=${state.after}&wait=20`);
       for (const event of result.events) {
         state.after = event.seq;
         if (event.type === "final") final = event.text;
+        if (talking && convo.on && convo.cutRun !== runId && event.type === "draft") { draft = event.text; sayNew(); }
+        if (event.type === "draft_cleared") { draft = ""; said = 0; }
         view.add(event);
       }
       $("messages").scrollTop = $("messages").scrollHeight;
@@ -358,8 +385,21 @@ async function follow(runId) {
   }
   await view.finish(final);
   setBusy(false);
-  if (final && state.data?.settings?.voice_speak_replies) speak(final);
   state.runId = null;
+  if (talking && convo.on && convo.cutRun === runId) {
+    // You talked over this answer: it was stopped and it is already listening to you.
+    convo.cutRun = null;
+  } else if (talking && convo.on) {
+    // Speak whatever is left after the last whole sentence, then listen again.
+    // The last draft holds the whole answer, so the rest is what follows the part said.
+    const rest = draft ? draft.slice(said) : (speaking ? "" : final);
+    if (rest.trim()) {
+      if (!speaking) { beginSpeech(); speaking = true; convoPhase("speaking"); }
+      addSpeech(rest);
+    }
+    if (speaking) await endSpeech();
+    if (convo.phase === "thinking" || convo.phase === "speaking") resumeListening();
+  } else if (final && state.data?.settings?.voice_speak_replies) speak(final);
   await refresh();
   const current = state.data.conversations.find((chat) => chat.id === state.conversationId);
   if (current) $("chat-title").textContent = current.title;
@@ -757,13 +797,13 @@ async function stopRecording(keep = true) {
 $("mic").addEventListener("click", () => (voice.recording ? stopRecording(true) : startRecording()));
 let holdingToTalk = false;
 document.addEventListener("keydown", (event) => {
-  if (event.code === "Space" && event.ctrlKey && !event.repeat && !document.querySelector("dialog[open]")) {
+  if (event.code === "Space" && event.ctrlKey && !event.shiftKey && !convo.on && !event.repeat && !document.querySelector("dialog[open]")) {
     event.preventDefault();
     holdingToTalk = true;
     startRecording();
   } else if (event.key === "Escape") {
     if (voice.recording) stopRecording(false);
-    stopSpeaking();
+    hushAnswer();
   }
 });
 document.addEventListener("keyup", (event) => {
@@ -773,6 +813,126 @@ document.addEventListener("keyup", (event) => {
   }
 });
 window.addEventListener("blur", () => { if (holdingToTalk) { holdingToTalk = false; stopRecording(true); } });
+
+// ---- conversation mode: talk back and forth without pressing anything ---------------
+// The microphone stays open. When you stop talking for a moment, what you said is
+// turned into text and sent; the answer is spoken; then it listens again. While it is
+// thinking it ignores the microphone, so it never answers itself. Talking over a spoken
+// answer stops it (if that setting is on). Say "stop listening", press the button or
+// Ctrl+Shift+Space to end it.
+const convo = { on: false, phase: "off", cutRun: null, stream: null, ctx: null, source: null, node: null, detector: null, loudRun: 0, ignoreUntil: 0 };
+const CONVO_WORDS = { off: "Conversation", listening: "Listening…", hearing: "Hearing you…", thinking: "Thinking…", speaking: "Speaking…" };
+
+function convoPhase(phase) {
+  convo.phase = phase;
+  const button = $("convo");
+  button.dataset.phase = phase;
+  button.setAttribute("aria-pressed", convo.on ? "true" : "false");
+  button.textContent = convo.on ? CONVO_WORDS[phase] || "Conversation" : "Conversation";
+  $("mic").disabled = convo.on;
+}
+
+async function startConversation() {
+  if (convo.on) return;
+  if (voice.recording) stopRecording(false);
+  stopSpeaking();
+  try {
+    convo.stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+  } catch (error) {
+    alertInline("The microphone is not available. In Windows, open Settings > Privacy & security > Microphone and allow desktop apps.");
+    return;
+  }
+  const settings = state.data?.settings || {};
+  convo.on = true;
+  convo.detector = new SpeechDetector({ pauseMs: Math.round((Number(settings.voice_conversation_pause) || 1) * 1000) });
+  convo.ctx = new AudioContext();
+  convo.source = convo.ctx.createMediaStreamSource(convo.stream);
+  convo.node = convo.ctx.createScriptProcessor(2048, 1, 1);
+  convo.node.onaudioprocess = (event) => onConvoAudio(new Float32Array(event.inputBuffer.getChannelData(0)), convo.ctx.sampleRate);
+  convo.source.connect(convo.node);
+  convo.node.connect(convo.ctx.destination);
+  convoPhase("listening");
+  hint("Conversation mode: just talk. Say \"stop listening\" or press the button to end it.");
+  // Load the speech model now, so the first thing you say isn't slowed down.
+  api("POST", "/api/voice/warm").catch((error) => alertInline(error.message));
+}
+
+function stopConversation() {
+  if (!convo.on) return;
+  convo.on = false;
+  convo.node?.disconnect();
+  convo.source?.disconnect();
+  convo.stream?.getTracks().forEach((track) => track.stop());
+  convo.ctx?.close().catch(() => {});
+  convo.node = convo.source = convo.stream = convo.ctx = convo.detector = null;
+  convoPhase("off");
+  hint("");
+}
+
+function resumeListening() {
+  if (!convo.on) return;
+  convo.detector?.reset();
+  convo.loudRun = 0;
+  // Skip a moment of audio so the tail of the spoken answer isn't taken as you talking.
+  convo.ignoreUntil = Date.now() + 300;
+  convoPhase("listening");
+}
+
+function onConvoAudio(frame, rate) {
+  if (!convo.on || !convo.detector || Date.now() < convo.ignoreUntil) return;
+  if (convo.phase === "speaking") {
+    // Interrupt: clearly louder than the room for about a quarter second.
+    if (!state.data?.settings?.voice_barge_in) return;
+    const loud = SpeechDetector.rms(frame) > Math.max(0.05, convo.detector.floor * 8);
+    convo.loudRun = loud ? convo.loudRun + 1 : 0;
+    if (convo.loudRun >= 6) {
+      if (state.runId) { convo.cutRun = state.runId; api("POST", `/api/runs/${state.runId}/stop`).catch(() => {}); }
+      stopSpeaking();
+      resumeListening();
+      convo.ignoreUntil = 0;
+      convo.detector.push(frame, rate);
+    }
+    return;
+  }
+  if (convo.phase !== "listening" && convo.phase !== "hearing") return;
+  const result = convo.detector.push(frame, rate);
+  if (!result) return;
+  if (result.event === "start") convoPhase("hearing");
+  else if (result.event === "end") heardInConversation(result.frames, result.speechMs, rate);
+}
+
+async function heardInConversation(frames, speechMs, rate) {
+  convoPhase("thinking");
+  hint("Turning your speech into text…");
+  let text = "";
+  try {
+    ({ text } = await apiAudio("/api/voice/transcribe", encodeWav(downsample(frames, rate), TARGET_RATE)));
+  } catch (error) {
+    alertInline(error.message);
+    resumeListening();
+    return;
+  }
+  hint("");
+  if (!convo.on) return;
+  if (likelyNoise(text, speechMs)) { resumeListening(); return; }
+  if (isStopPhrase(text)) { stopConversation(); hint("Conversation mode ended."); return; }
+  if (state.runId) { resumeListening(); return; }
+  try {
+    await send(text, { spoken: true });
+  } catch (error) {
+    alertInline(error.message);
+    setBusy(false);
+    resumeListening();
+  }
+}
+
+$("convo").addEventListener("click", () => (convo.on ? stopConversation() : startConversation()));
+document.addEventListener("keydown", (event) => {
+  if (event.code === "Space" && event.ctrlKey && event.shiftKey && !event.repeat && !document.querySelector("dialog[open]")) {
+    event.preventDefault();
+    convo.on ? stopConversation() : startConversation();
+  }
+});
 
 function localSystemVoices() {
   if (!("speechSynthesis" in window)) return [];
@@ -786,7 +946,12 @@ function stopSpeaking() {
   if ("speechSynthesis" in window) window.speechSynthesis.cancel();
   if (voice.audio) { voice.audio.pause(); voice.audio = null; }
   if (voice.url) { URL.revokeObjectURL(voice.url); voice.url = null; }
+  // Let anything waiting on the speech queue or on playback finish now.
+  speechQueue.closed = true;
+  speechQueue.wake?.();
+  voice.audioDone?.();
   $("stop-speaking").hidden = true;
+  if (convo.on && convo.phase === "speaking") resumeListening();
 }
 
 function speakSystem(chunk, settings) {
@@ -807,47 +972,88 @@ function playBlob(blob) {
     if (voice.url) URL.revokeObjectURL(voice.url);
     voice.url = URL.createObjectURL(blob);
     voice.audio = new Audio(voice.url);
+    voice.audioDone = resolve;
     voice.audio.onended = resolve;
     voice.audio.onerror = resolve;
     voice.audio.play().catch(resolve);
   });
 }
 
-async function speak(text) {
-  const settings = state.data?.settings || {};
-  if (settings.voice_tts === "off") return;
+// Speech goes through one queue, so text can be added while earlier sentences play:
+// beginSpeech(), addSpeech(text) as often as needed, then endSpeech() resolves when all
+// of it has been said (or speaking was stopped).
+const speechQueue = { pending: [], closed: true, wake: null, done: Promise.resolve() };
+
+function beginSpeech() {
   stopSpeaking();
-  const token = voice.speakToken;
-  let chunks;
-  try { ({ chunks } = await api("POST", "/api/voice/script", { text })); } catch (error) { return; }
-  if (!chunks.length || token !== voice.speakToken) return;
-  voice.speaking = true;
-  $("stop-speaking").hidden = false;
+  speechQueue.pending = [];
+  speechQueue.closed = false;
+  speechQueue.wake = null;
+  speechQueue.done = runSpeech(voice.speakToken);
+}
+
+function addSpeech(text) {
+  if (speechQueue.closed || !String(text || "").trim()) return;
+  // The server cleans the text for speaking (no markdown, links or code) and splits it.
+  speechQueue.pending.push(api("POST", "/api/voice/script", { text }).then((result) => result.chunks).catch(() => []));
+  speechQueue.wake?.();
+}
+
+function endSpeech() {
+  speechQueue.closed = true;
+  speechQueue.wake?.();
+  return speechQueue.done;
+}
+
+async function runSpeech(token) {
+  const settings = state.data?.settings || {};
+  const live = () => token === voice.speakToken;
+  const chunks = [];
+  let ahead = null;
   try {
-    if (settings.voice_tts === "system") {
-      if (!localSystemVoices().length) throw new Error("No Windows voices are installed on this computer.");
-      for (const chunk of chunks) {
-        if (token !== voice.speakToken) return;
+    for (;;) {
+      if (!live()) return;
+      if (!chunks.length) {
+        if (speechQueue.pending.length) { chunks.push(...await speechQueue.pending.shift()); continue; }
+        if (speechQueue.closed) return;
+        await new Promise((resolve) => { speechQueue.wake = resolve; });
+        speechQueue.wake = null;
+        continue;
+      }
+      if (settings.voice_tts === "off") { chunks.length = 0; continue; }
+      if (!voice.speaking) { voice.speaking = true; $("stop-speaking").hidden = false; }
+      const chunk = chunks.shift();
+      if (settings.voice_tts === "system") {
+        if (!localSystemVoices().length) throw new Error("No Windows voices are installed on this computer.");
         await speakSystem(chunk, settings);
+        continue;
       }
-    } else {
       // Make the next piece while this one plays, so there are no long gaps.
-      let next = apiSpeech(chunks[0]);
-      for (let i = 0; i < chunks.length; i += 1) {
-        const blob = await next;
-        if (token !== voice.speakToken) return;
-        next = i + 1 < chunks.length ? apiSpeech(chunks[i + 1]) : null;
-        next?.catch(() => {});
-        await playBlob(blob);
-      }
+      const audio = ahead && ahead.text === chunk ? ahead.audio : apiSpeech(chunk);
+      ahead = null;
+      if (chunks.length) { ahead = { text: chunks[0], audio: apiSpeech(chunks[0]) }; ahead.audio.catch(() => {}); }
+      const blob = await audio;
+      if (!live()) return;
+      await playBlob(blob);
     }
   } catch (error) {
-    if (token === voice.speakToken) alertInline(`Could not speak the answer: ${error.message}`);
+    if (live()) alertInline(`Could not speak the answer: ${error.message}`);
   } finally {
-    if (token === voice.speakToken) { voice.speaking = false; $("stop-speaking").hidden = true; }
+    if (live()) { voice.speaking = false; $("stop-speaking").hidden = true; }
   }
 }
-$("stop-speaking").addEventListener("click", stopSpeaking);
+
+function speak(text) {
+  beginSpeech();
+  addSpeech(text);
+  return endSpeech();
+}
+// Stop speaking: in conversation mode the rest of this answer is also not spoken.
+function hushAnswer() {
+  if (convo.on && state.runId) convo.cutRun = state.runId;
+  stopSpeaking();
+}
+$("stop-speaking").addEventListener("click", hushAnswer);
 
 function renderSpeakToggle() {
   const on = Boolean(state.data?.settings?.voice_speak_replies);
@@ -866,7 +1072,7 @@ $("speak-toggle").addEventListener("click", async () => {
 });
 
 const VOICE_TEXT_FIELDS = ["voice_stt_path", "voice_stt_model", "voice_language", "voice_piper_path", "voice_piper_model", "voice_kokoro_model", "voice_kokoro_voices", "voice_kokoro_voice"];
-const VOICE_CHECK_FIELDS = ["voice_stt_gpu", "voice_auto_send", "voice_speak_replies"];
+const VOICE_CHECK_FIELDS = ["voice_stt_gpu", "voice_auto_send", "voice_speak_replies", "voice_barge_in"];
 
 function fillSystemVoices(selected) {
   const select = $("voice_system_voice");
@@ -889,6 +1095,7 @@ async function fillVoiceSettings() {
   for (const name of VOICE_CHECK_FIELDS) $(name).checked = Boolean(settings[name]);
   $("voice_tts").value = settings.voice_tts;
   $("voice_speed").value = settings.voice_speed;
+  $("voice_conversation_pause").value = settings.voice_conversation_pause;
   fillSystemVoices(settings.voice_system_voice);
   toggleVoiceRows();
   try {
@@ -905,6 +1112,7 @@ function voiceSettingsBody() {
   body.voice_tts = $("voice_tts").value;
   body.voice_system_voice = $("voice_system_voice").value;
   body.voice_speed = Number($("voice_speed").value) || 1;
+  body.voice_conversation_pause = Number($("voice_conversation_pause").value) || 1;
   return body;
 }
 

@@ -6,7 +6,7 @@ from __future__ import annotations
 import json
 import urllib.error
 import urllib.request
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import urlsplit
 
 
@@ -25,13 +25,16 @@ class ChatClient:
         self.max_tokens = max_tokens
         self.timeout = timeout
 
-    def chat(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    def chat(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None, on_text: Callable[[str], None] | None = None) -> dict[str, Any]:
+        """One model call. With on_text, the answer streams: on_text gets each new piece
+        of text as the model writes it, so the app can show and speak it early."""
+
         body: dict[str, Any] = {
             "model": self.model,
             "messages": messages,
             "temperature": self.temperature,
             "max_tokens": self.max_tokens,
-            "stream": False,
+            "stream": on_text is not None,
         }
         if tools:
             body["tools"] = tools
@@ -46,6 +49,8 @@ class ChatClient:
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         try:
             with opener.open(request, timeout=self.timeout) as response:
+                if on_text is not None and "text/event-stream" in (response.headers.get("Content-Type") or ""):
+                    return _read_stream(response, on_text)
                 payload = json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as error:
             detail = error.read().decode("utf-8", errors="replace")[:500]
@@ -58,16 +63,70 @@ class ChatClient:
             message = payload["choices"][0]["message"]
         except (KeyError, IndexError, TypeError) as error:
             raise LLMError("The model server's answer had no message.") from error
-        calls = []
-        for index, call in enumerate(message.get("tool_calls") or []):
-            function = call.get("function") or {}
-            calls.append({
-                "id": call.get("id") or f"call_{index}",
-                "name": str(function.get("name") or ""),
-                "arguments": function.get("arguments") or "{}",
-            })
+        content = message.get("content") or ""
+        if on_text is not None and content:
+            on_text(content)
         return {
-            "content": message.get("content") or "",
-            "tool_calls": calls,
+            "content": content,
+            "tool_calls": _tool_calls(message.get("tool_calls") or []),
             "usage": payload.get("usage") or {},
         }
+
+
+def _tool_calls(raw: list[Any]) -> list[dict[str, Any]]:
+    calls = []
+    for index, call in enumerate(raw):
+        function = call.get("function") or {}
+        calls.append({
+            "id": call.get("id") or f"call_{index}",
+            "name": str(function.get("name") or ""),
+            "arguments": function.get("arguments") or "{}",
+        })
+    return calls
+
+
+MAX_STREAM_BYTES = 8 * 1024 * 1024
+
+
+def _read_stream(response: Any, on_text: Callable[[str], None]) -> dict[str, Any]:
+    """Read an OpenAI-style server-sent event stream. Text pieces go to on_text; tool
+    calls arrive in pieces keyed by index and are joined here."""
+
+    content: list[str] = []
+    calls: dict[int, dict[str, Any]] = {}
+    usage: dict[str, Any] = {}
+    total = 0
+    for raw_line in response:
+        total += len(raw_line)
+        if total > MAX_STREAM_BYTES:
+            raise LLMError("The model's answer was too long.")
+        line = raw_line.decode("utf-8", errors="replace").strip()
+        if not line.startswith("data:"):
+            continue
+        data = line[5:].strip()
+        if data == "[DONE]":
+            break
+        try:
+            chunk = json.loads(data)
+        except json.JSONDecodeError as error:
+            raise LLMError("The model server sent something that isn't JSON.") from error
+        if not isinstance(chunk, dict):
+            continue
+        if isinstance(chunk.get("error"), dict):
+            raise LLMError(f"The model server reported: {str(chunk['error'].get('message') or 'an error')[:300]}")
+        usage = chunk.get("usage") or usage
+        for choice in chunk.get("choices") or []:
+            delta = choice.get("delta") or {}
+            piece = delta.get("content")
+            if isinstance(piece, str) and piece:
+                content.append(piece)
+                on_text(piece)
+            for part in delta.get("tool_calls") or []:
+                index = int(part.get("index") or 0)
+                slot = calls.setdefault(index, {"id": None, "function": {"name": "", "arguments": ""}})
+                if part.get("id"):
+                    slot["id"] = part["id"]
+                function = part.get("function") or {}
+                slot["function"]["name"] += str(function.get("name") or "")
+                slot["function"]["arguments"] += str(function.get("arguments") or "")
+    return {"content": "".join(content), "tool_calls": _tool_calls([calls[key] for key in sorted(calls)]), "usage": usage}

@@ -62,10 +62,14 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "voice_speak_replies": False,
     # Send what you said as soon as it is turned into text.
     "voice_auto_send": True,
+    # Conversation mode: how long a pause (seconds) means you have finished talking.
+    "voice_conversation_pause": 1.0,
+    # Conversation mode: talking over a spoken answer stops it and listens to you.
+    "voice_barge_in": True,
 }
 
 VOICE_PATH_KEYS = ("voice_stt_path", "voice_stt_model", "voice_piper_path", "voice_piper_model", "voice_kokoro_model", "voice_kokoro_voices")
-VOICE_BOOL_KEYS = ("voice_stt_gpu", "voice_speak_replies", "voice_auto_send")
+VOICE_BOOL_KEYS = ("voice_stt_gpu", "voice_speak_replies", "voice_auto_send", "voice_barge_in")
 TTS_MODES = ("system", "piper", "kokoro", "off")
 
 SETTING_LIMITS: dict[str, tuple[int, int]] = {
@@ -177,6 +181,13 @@ def _validate_voice(result: dict[str, Any]) -> None:
     if not 0.5 <= speed <= 2.0:
         raise SettingsError("voice_speed must be between 0.5 and 2.")
     result["voice_speed"] = speed
+    try:
+        pause = float(result["voice_conversation_pause"])
+    except (TypeError, ValueError) as error:
+        raise SettingsError("voice_conversation_pause must be a number of seconds.") from error
+    if not 0.4 <= pause <= 4:
+        raise SettingsError("The conversation pause must be between 0.4 and 4 seconds.")
+    result["voice_conversation_pause"] = round(pause, 2)
 
 
 class SettingsStore:

@@ -344,7 +344,7 @@ class AgentTeam:
         return system_prompt(role, self.folders.list(), files_on=extra["files_on"], skills=extra["skills"], plugin_names=extra["plugin_names"])
 
     # ---- the loop ------------------------------------------------------------------
-    def run_loop(self, role: str, messages: list[dict[str, Any]], run: Run, agent: str) -> str:
+    def run_loop(self, role: str, messages: list[dict[str, Any]], run: Run, agent: str, *, stream: bool = False) -> str:
         tools = self.tools(role)
         limit = self.settings["max_steps_per_turn"]
         for _step in range(limit):
@@ -352,7 +352,12 @@ class AgentTeam:
                 return "Stopped by the person."
             self._trim(messages)
             run.emit("thinking", agent=agent)
-            reply = self.client.chat(messages, tools)
+            if stream:
+                draft = DraftStream(run, agent)
+                reply = self.client.chat(messages, tools, on_text=draft.add)
+                draft.finish(cleared=bool(reply["tool_calls"]))
+            else:
+                reply = self.client.chat(messages, tools)
             assistant: dict[str, Any] = {"role": "assistant", "content": reply["content"]}
             if reply["tool_calls"]:
                 assistant["tool_calls"] = [
@@ -535,15 +540,60 @@ class AgentTeam:
         return json.dumps({"reports": reports}, ensure_ascii=False), f"Delegated {len(jobs)} job{'s' if len(jobs) != 1 else ''} ({roles})", {}
 
 
-def run_turn(team: AgentTeam, run: Run, history: list[dict[str, Any]], text: str, on_done: Callable[[Run, list[dict[str, Any]]], None]) -> None:
+class DraftStream:
+    """Turns the lead's streamed text into "draft" events the window can show and speak
+    while the rest is still being written. Sends the whole text so far, at most a few
+    times a second, and always at the end of a sentence."""
+
+    INTERVAL = 0.25
+
+    def __init__(self, run: Run, agent: str) -> None:
+        self.run = run
+        self.agent = agent
+        self.parts: list[str] = []
+        self.sent = 0
+        self.last = 0.0
+
+    def add(self, piece: str) -> None:
+        self.parts.append(piece)
+        now = time.monotonic()
+        if now - self.last >= self.INTERVAL or piece.rstrip().endswith((".", "!", "?", "\n")):
+            self._send(now)
+
+    def _send(self, now: float) -> None:
+        text = "".join(self.parts)
+        if len(text) == self.sent:
+            return
+        self.sent = len(text)
+        self.last = now
+        self.run.emit("draft", agent=self.agent, text=text)
+
+    def finish(self, *, cleared: bool) -> None:
+        if cleared:
+            if self.sent:
+                self.run.emit("draft_cleared", agent=self.agent)
+            return
+        self._send(time.monotonic())
+
+
+VOICE_RULES = (
+    "\n\nThe person is talking with you out loud in conversation mode, and your answer will be "
+    "spoken. Answer in one to three short sentences in plain spoken words: no lists, tables, "
+    "headings, code or links, unless they ask for detail or for something to be written down "
+    "(then write it to a draft and say where it is)."
+)
+
+
+def run_turn(team: AgentTeam, run: Run, history: list[dict[str, Any]], text: str, on_done: Callable[[Run, list[dict[str, Any]]], None], *, voice: bool = False) -> None:
     """Run the lead agent for one message. Called on a background thread."""
 
-    messages = [{"role": "system", "content": team.prompt("lead")}, *history, {"role": "user", "content": text}]
+    system = team.prompt("lead") + (VOICE_RULES if voice else "")
+    messages = [{"role": "system", "content": system}, *history, {"role": "user", "content": text}]
     run.emit("started")
     for problem in team.extras()["problems"]:
         run.emit("note", agent="lead", text=f"A plugin could not start: {problem}")
     try:
-        final = team.run_loop("lead", messages, run, "lead")
+        final = team.run_loop("lead", messages, run, "lead", stream=True)
         run.final = final
         run.emit("final", text=final)
     except LLMError as error:
