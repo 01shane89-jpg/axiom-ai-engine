@@ -22,12 +22,14 @@ class ScriptedClient:
         self.calls: list[dict[str, Any]] = []
         self._lock = threading.Lock()
 
-    def chat(self, messages, tools=None):
+    def chat(self, messages, tools=None, on_text=None):
         with self._lock:
             self.calls.append({"messages": json.loads(json.dumps(messages)), "tools": [tool["function"]["name"] for tool in tools or []]})
-            if not self.replies:
-                return {"content": "done", "tool_calls": [], "usage": {}}
-            return self.replies.pop(0)
+            reply = self.replies.pop(0) if self.replies else {"content": "done", "tool_calls": [], "usage": {}}
+        if on_text is not None and reply["content"]:
+            for piece in reply["content"].split(" "):
+                on_text(piece + " ")
+        return reply
 
 
 def tool_call(name: str, call_id: str = "1", **arguments: Any) -> dict[str, Any]:

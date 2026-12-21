@@ -142,6 +142,12 @@ label.check { display: flex; gap: 8px; align-items: center; flex-direction: row;
 label.check input { width: auto; }
 button.mic[aria-pressed="true"] { background: var(--bad); color: var(--on-accent); border-color: var(--bad); }
 button.mic.working { opacity: 0.7; }
+button.convo { min-width: 9.5em; }
+button.convo[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+button.convo[data-phase="hearing"] { background: var(--bad); color: var(--on-accent); border-color: var(--bad); }
+button.convo[data-phase="thinking"] { opacity: 0.75; }
+button.convo[data-phase="speaking"] { border-color: var(--ok); color: var(--ok); }
+.answer.live { white-space: pre-wrap; color: var(--muted); }
 #speak-toggle[aria-pressed="true"] { border-color: var(--ok); color: var(--ok); }
 .row.end { align-items: flex-end; }
 .row.end button { margin-bottom: 10px; }

@@ -34,12 +34,13 @@ from .plugins import PluginBroker, PluginError
 from .skills import SkillError, SkillLibrary
 from .models import ModelError, ModelLibrary, default_search_folders, find_gguf_files, find_llama_server
 from .store import ConversationStore
-from .voice import MAX_AUDIO_BYTES, SpeechToText, TextToSpeech, VoiceError, kokoro_available, speech_chunks
+from .voice import MAX_AUDIO_BYTES, silent_wav, SpeechToText, TextToSpeech, VoiceError, kokoro_available, speech_chunks
 
 MAX_BODY_BYTES = 2 * 1024 * 1024
 STATIC_FILES = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/vad.js": ("vad.js", "text/javascript; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
     "/logo.png": ("logo.png", "image/png"),
     "/plex-sans.woff2": ("plex-sans.woff2", "font/woff2"),
@@ -193,7 +194,7 @@ class Services:
         except (ModelError, SettingsError, OSError) as error:
             self.switching = {"state": "failed", "name": self.switching.get("name", ""), "stage": "", "error": str(error)}
 
-    def start_chat(self, conversation_id: str, text: str) -> Run:
+    def start_chat(self, conversation_id: str, text: str, *, voice: bool = False) -> Run:
         text = str(text or "").strip()
         if not text:
             raise ApiError(400, "Type a message first.")
@@ -214,7 +215,7 @@ class Services:
             self.active_by_conversation[conversation_id] = run.id
         client = self.client_factory(self.engine.base_url, self.engine.model_name or "local", settings)
         team = AgentTeam(client=client, folders=self.folders, files=self.files, commands=self.commands, audit=self.audit, settings=settings, skills=self.skills, plugins=self.plugins)
-        self.audit.record("turn_started", run_id=run.id, conversation_id=conversation_id, chars=len(text))
+        self.audit.record("turn_started", run_id=run.id, conversation_id=conversation_id, chars=len(text), voice=voice)
 
         def on_done(finished: Run, history: list[dict[str, Any]]) -> None:
             steps = [event for event in finished.events if event["type"] in ("step", "note", "tasks", "helper_started", "helper_finished", "approval_needed", "approval_answered", "error")]
@@ -222,7 +223,7 @@ class Services:
             self.conversations.save_turn(conversation_id, turn, _compact_history(history))
             self.audit.record("turn_finished", run_id=finished.id, conversation_id=conversation_id, stopped=finished.stop.is_set())
 
-        thread = threading.Thread(target=run_turn, args=(team, run, list(conversation.get("history") or []), text, on_done), daemon=True)
+        thread = threading.Thread(target=run_turn, args=(team, run, list(conversation.get("history") or []), text, on_done), kwargs={"voice": voice}, daemon=True)
         thread.start()
         return run
 
@@ -378,7 +379,7 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
 
     @route("POST", "/api/conversations/(?P<conversation_id>c[0-9a-f]{12})/messages")
     def send_message(body: dict, query: dict, conversation_id: str) -> Any:
-        run = services.start_chat(conversation_id, str(body.get("text") or ""))
+        run = services.start_chat(conversation_id, str(body.get("text") or ""), voice=body.get("voice") is True)
         return {"run_id": run.id}
 
     @route("GET", "/api/runs/(?P<run_id>r[0-9a-f]{12})/events")
@@ -438,6 +439,20 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
         # Only sizes go in the log: never the recording, never the words.
         services.audit.record("voice_heard", seconds=result["seconds"], chars=len(result["text"]))
         return result
+
+    @route("POST", "/api/voice/warm")
+    def voice_warm(body: dict, query: dict) -> Any:
+        """Start speech recognition ahead of time, so the first thing said in
+        conversation mode is not slowed down by loading the speech model."""
+        settings = services.settings.load()
+        try:
+            services.stt.ensure_started(settings)
+            # One tiny transcription as well: the first one on a graphics card can take
+            # half a minute while it prepares, and that should not happen mid-sentence.
+            services.stt.transcribe(silent_wav(0.6), settings)
+        except VoiceError as error:
+            raise ApiError(400, str(error)) from error
+        return services.stt.status()
 
     @route("POST", "/api/voice/stop")
     def voice_stop(body: dict, query: dict) -> Any:

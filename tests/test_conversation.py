@@ -1,0 +1,251 @@
+"""Conversation mode: streamed answers, spoken-style answers, settings, and the
+in-window speech detector (vad.js, checked with Node when it is installed)."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from importlib import resources
+
+import pytest
+
+from axiom_ai_engine.agents import VOICE_NOTE, VOICE_RULES, DraftStream, Run, run_turn
+from axiom_ai_engine.config import DEFAULT_SETTINGS, SettingsError, validate_settings
+from axiom_ai_engine.llm import ChatClient, LLMError
+from conftest import ScriptedClient, answer, make_team, tool_call
+from test_server import app, request  # noqa: F401  (fixture)
+
+
+def _sse(*chunks: dict | str) -> bytes:
+    lines = []
+    for chunk in chunks:
+        lines.append(f"data: {chunk if isinstance(chunk, str) else json.dumps(chunk)}\n\n")
+    return "".join(lines).encode()
+
+
+class StreamingModel(BaseHTTPRequestHandler):
+    body = b""
+    seen: list = []
+
+    def log_message(self, *args):
+        return
+
+    def do_POST(self):
+        StreamingModel.seen.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        self.wfile.write(StreamingModel.body)
+
+
+@pytest.fixture
+def model_server():
+    server = HTTPServer(("127.0.0.1", 0), StreamingModel)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    StreamingModel.seen = []
+    yield f"http://127.0.0.1:{server.server_address[1]}"
+    server.shutdown()
+
+
+def test_streamed_text_arrives_in_pieces(model_server):
+    StreamingModel.body = _sse(
+        {"choices": [{"delta": {"role": "assistant"}}]},
+        {"choices": [{"delta": {"content": "Hello. "}}]},
+        {"choices": [{"delta": {"content": "It is sunny."}}]},
+        {"choices": [{"delta": {}, "finish_reason": "stop"}], "usage": {"completion_tokens": 6}},
+        "[DONE]",
+    )
+    pieces: list[str] = []
+    reply = ChatClient(model_server).chat([{"role": "user", "content": "hi"}], on_text=pieces.append)
+    assert pieces == ["Hello. ", "It is sunny."]
+    assert reply == {"content": "Hello. It is sunny.", "tool_calls": [], "usage": {"completion_tokens": 6}}
+    assert StreamingModel.seen[0]["stream"] is True
+
+
+def test_streamed_tool_calls_are_joined(model_server):
+    StreamingModel.body = _sse(
+        {"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "call_1", "function": {"name": "list_", "arguments": ""}}]}}]},
+        {"choices": [{"delta": {"tool_calls": [{"index": 0, "function": {"name": "folder", "arguments": "{\"folder_id\":"}}]}}]},
+        {"choices": [{"delta": {"tool_calls": [{"index": 0, "function": {"arguments": " \"f1\"}"}}]}}]},
+        "[DONE]",
+    )
+    reply = ChatClient(model_server).chat([{"role": "user", "content": "hi"}], on_text=lambda piece: None)
+    assert reply["content"] == ""
+    assert reply["tool_calls"] == [{"id": "call_1", "name": "list_folder", "arguments": "{\"folder_id\": \"f1\"}"}]
+
+
+def test_stream_errors_are_reported(model_server):
+    StreamingModel.body = _sse({"error": {"message": "context full"}})
+    with pytest.raises(LLMError, match="context full"):
+        ChatClient(model_server).chat([{"role": "user", "content": "hi"}], on_text=lambda piece: None)
+    StreamingModel.body = b"data: {not json\n\n"
+    with pytest.raises(LLMError, match="isn't JSON"):
+        ChatClient(model_server).chat([{"role": "user", "content": "hi"}], on_text=lambda piece: None)
+
+
+def test_stream_cut_off_before_any_text_is_an_error(model_server):
+    StreamingModel.body = _sse({"choices": [{"delta": {"reasoning_content": "hmm"}}]}, {"choices": [{"delta": {}, "finish_reason": "length"}]}, "[DONE]")
+    with pytest.raises(LLMError, match="whole answer length"):
+        ChatClient(model_server, max_tokens=64).chat([{"role": "user", "content": "hi"}], on_text=lambda piece: None)
+    assert StreamingModel.seen[0]["chat_template_kwargs"] == {"enable_thinking": False}
+
+
+def test_draft_events_show_the_answer_while_it_is_written(parts):
+    client = ScriptedClient([answer("First sentence. Second sentence.")])
+    team = make_team(parts, client)
+    run = Run("c000000000001")
+    run_turn(team, run, [], "hi", lambda finished, history: None)
+    drafts = [event["text"] for event in run.events if event["type"] == "draft"]
+    assert drafts and drafts[-1].strip() == "First sentence. Second sentence."
+    assert all(later.startswith(earlier) for earlier, later in zip(drafts, drafts[1:]))
+    types = [event["type"] for event in run.events]
+    assert types.index("draft") < types.index("final")
+    assert run.final == "First sentence. Second sentence."
+
+
+def test_text_before_a_tool_call_is_cleared(parts, workspace):
+    registry = parts[0]
+    folder = registry.add(str(workspace), "read")
+    folder_id = folder.id
+    first = tool_call("list_folder", folder_id=folder_id, path=".")
+    first["content"] = "Let me look."
+    client = ScriptedClient([first, answer("Two files.")])
+    run = Run("c000000000001")
+    run_turn(make_team(parts, client), run, [], "what's there?", lambda finished, history: None)
+    types = [event["type"] for event in run.events]
+    assert "draft_cleared" in types
+    assert types.index("draft_cleared") < types.index("final")
+    assert run.final == "Two files."
+
+
+def test_draft_stream_sends_at_sentence_ends_and_not_too_often():
+    run = Run("c000000000001")
+    draft = DraftStream(run, "lead")
+    draft.last = time.monotonic()  # as if it had just sent
+    for piece in ["One", " two", " three"]:
+        draft.add(piece)
+    assert not [event for event in run.events if event["type"] == "draft"]
+    draft.add(".")
+    assert [event["text"] for event in run.events if event["type"] == "draft"] == ["One two three."]
+    draft.finish(cleared=False)
+    assert len([event for event in run.events if event["type"] == "draft"]) == 1  # nothing new to send
+
+
+def test_voice_turns_ask_for_short_spoken_answers(parts):
+    client = ScriptedClient([answer("Sure."), answer("Sure.")])
+    team = make_team(parts, client)
+    run_turn(team, Run("c000000000001"), [], "hi", lambda finished, history: None, voice=True)
+    run_turn(team, Run("c000000000001"), [], "hi", lambda finished, history: None)
+    assert client.calls[0]["messages"][0]["content"].endswith(VOICE_RULES)
+    assert client.calls[0]["messages"][-1]["content"] == "hi" + VOICE_NOTE
+    assert VOICE_RULES not in client.calls[1]["messages"][0]["content"]
+    assert client.calls[1]["messages"][-1]["content"] == "hi"
+
+
+def test_the_voice_note_is_not_saved_in_the_conversation(parts):
+    saved = {}
+    run_turn(make_team(parts, ScriptedClient([answer("Sure.")])), Run("c000000000001"), [], "hi", lambda finished, history: saved.update(history=history), voice=True)
+    assert saved["history"][0] == {"role": "user", "content": "hi"}
+
+
+def test_warm_also_runs_one_tiny_transcription(app, monkeypatch):  # noqa: F811
+    server, services, _ = app
+    heard = []
+    monkeypatch.setattr(services.stt, "ensure_started", lambda settings: None)
+    monkeypatch.setattr(services.stt, "transcribe", lambda audio, settings: heard.append(len(audio)) or {"text": "", "seconds": 0.6})
+    assert request(server, "POST", "/api/voice/warm", {})[0] == 200
+    assert heard and heard[0] < 40_000
+
+
+def test_voice_flag_reaches_the_turn_through_the_api(app):  # noqa: F811
+    server, services, holder = app
+    holder["client"] = ScriptedClient([answer("Hi.")])
+    services.engine.state = "ready"
+    services.engine.mode = "external"
+    services.engine.external_url = "http://127.0.0.1:9"
+    conversation = json.loads(request(server, "POST", "/api/conversations", {})[1])
+    run_id = json.loads(request(server, "POST", f"/api/conversations/{conversation['id']}/messages", {"text": "hello", "voice": True})[1])["run_id"]
+    for _ in range(50):
+        if json.loads(request(server, "GET", f"/api/runs/{run_id}/events?after=0&wait=1")[1])["done"]:
+            break
+    assert holder["client"].calls[0]["messages"][0]["content"].endswith(VOICE_RULES)
+    # Only the true boolean turns it on.
+    holder["client"] = ScriptedClient([answer("Hi.")])
+    time.sleep(0.2)
+    run_id = json.loads(request(server, "POST", f"/api/conversations/{conversation['id']}/messages", {"text": "hello", "voice": "yes"})[1])["run_id"]
+    for _ in range(50):
+        if json.loads(request(server, "GET", f"/api/runs/{run_id}/events?after=0&wait=1")[1])["done"]:
+            break
+    assert VOICE_RULES not in holder["client"].calls[0]["messages"][0]["content"]
+
+
+def test_warm_needs_speech_setup(app):  # noqa: F811
+    server, *_ = app
+    status, data, _ = request(server, "POST", "/api/voice/warm", {})
+    assert status == 400
+
+
+def test_vad_script_is_served(app):  # noqa: F811
+    server, *_ = app
+    status, data, headers = request(server, "GET", "/vad.js", token=False)
+    assert status == 200 and b"class SpeechDetector" in data and headers["Content-Type"].startswith("text/javascript")
+    page = request(server, "GET", "/", token=False)[1]
+    assert page.index(b"/vad.js") < page.index(b"/app.js")
+
+
+def test_conversation_settings_are_checked():
+    good = validate_settings({**DEFAULT_SETTINGS, "voice_conversation_pause": "1.5", "voice_barge_in": False})
+    assert good["voice_conversation_pause"] == 1.5 and good["voice_barge_in"] is False
+    assert validate_settings({})["voice_conversation_pause"] == 1.0
+    for bad in ({"voice_conversation_pause": 0.1}, {"voice_conversation_pause": 9}, {"voice_conversation_pause": "soon"}, {"voice_barge_in": "yes"}):
+        with pytest.raises(SettingsError):
+            validate_settings({**DEFAULT_SETTINGS, **bad})
+
+
+NODE_CHECK = r"""
+const { SpeechDetector, likelyNoise, isStopPhrase, takeSentences } = require(process.argv[2]);
+const rate = 16000, n = 640;  // 40 ms frames
+const frame = (amp) => { const f = new Float32Array(n); for (let i = 0; i < n; i++) f[i] = amp * Math.sin(i / 3); return f; };
+const out = {};
+const d = new SpeechDetector({ pauseMs: 800 });
+const events = [];
+const feed = (amp, count) => { for (let i = 0; i < count; i++) { const r = d.push(frame(amp), rate); if (r) events.push(r); } };
+feed(0.003, 25);           // 1 s of room noise
+feed(0.2, 30);             // 1.2 s of talking
+feed(0.003, 25);           // 1 s pause
+out.events = events.map((e) => e.event);
+out.speechMs = events[1] && events[1].speechMs;
+out.seconds = events[1] && events[1].frames.length * n / rate;
+const d2 = new SpeechDetector({ pauseMs: 800 });
+const clicks = [];
+const keep = (r) => { if (r) clicks.push(r.event); };
+for (let i = 0; i < 3; i++) keep(d2.push(frame(0.2), rate));   // a short click
+for (let i = 0; i < 30; i++) keep(d2.push(frame(0.003), rate));
+out.click = clicks;
+out.noise = [likelyNoise("Thank you.", 900), likelyNoise("Thank you.", 2500), likelyNoise("", 3000), likelyNoise("What's the weather?", 900)];
+out.stop = [isStopPhrase("Stop listening."), isStopPhrase("Please stop listening to the radio")];
+out.sentences = takeSentences("It rained. Then it stopped! And then");
+console.log(JSON.stringify(out));
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node is not installed")
+def test_speech_detector_hears_start_and_end(tmp_path):
+    script = tmp_path / "check.js"
+    script.write_text(NODE_CHECK, encoding="utf-8")
+    vad = tmp_path / "vad.js"
+    vad.write_bytes(resources.files("axiom_ai_engine").joinpath("ui", "vad.js").read_bytes())
+    result = subprocess.run(["node", str(script), str(vad)], capture_output=True, text=True, timeout=60, check=True)
+    out = json.loads(result.stdout)
+    assert out["events"] == ["start", "end"]
+    assert 1100 <= out["speechMs"] <= 1300
+    # Lead-in + speech + a little of the pause, not the whole second of quiet.
+    assert 1.3 <= out["seconds"] <= 1.8
+    assert out["click"] == ["start"]  # too short to send: no "end"
+    assert out["noise"] == [True, False, True, False]
+    assert out["stop"] == [True, False]
+    assert out["sentences"] == [["It rained.", "Then it stopped!"], " And then"]
