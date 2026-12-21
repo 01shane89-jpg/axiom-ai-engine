@@ -1042,6 +1042,18 @@ async function apiSpeech(text, trial = null) {
   return response.blob();
 }
 
+// Speech for Sam's live face: the sound comes back padded to whole video frames, with
+// where it starts on her timeline (null when her face did not take it).
+async function apiSpeechFace(text, face) {
+  const response = await fetch("/api/voice/speak", { method: "POST", headers: { "X-Axiom-Token": TOKEN, "Content-Type": "application/json" }, body: JSON.stringify({ text, face }) });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => ({}));
+    throw new Error(payload.error || `Request failed (${response.status})`);
+  }
+  const start = response.headers.get("X-Face-Start");
+  return { blob: await response.blob(), faceStart: start === null ? null : Number(start) };
+}
+
 function hint(text) { $("composer-hint").textContent = text || ""; }
 
 function updateMic() {
@@ -1208,6 +1220,7 @@ async function startConversation() {
   convo.source.connect(convo.node);
   convo.node.connect(convo.ctx.destination);
   convoPhase("listening");
+  showStage(true);
   hint("Conversation mode: just talk. Say \"stop listening\" or press the button to end it.");
   if (state.data?.engine?.state !== "ready") {
     // Conversation needs the chat model: start it now instead of failing on the first answer.
@@ -1232,6 +1245,8 @@ function stopConversation() {
   convo.ctx?.close().catch(() => {});
   convo.node = convo.source = convo.stream = convo.ctx = convo.detector = null;
   convo.engineStart = null;
+  convo.muted = false;
+  showStage(false);
   convoPhase("off");
   hint("");
 }
@@ -1246,7 +1261,7 @@ function resumeListening() {
 }
 
 function onConvoAudio(frame, rate) {
-  if (!convo.on || !convo.detector || Date.now() < convo.ignoreUntil) return;
+  if (!convo.on || !convo.detector || convo.muted || Date.now() < convo.ignoreUntil) return;
   if (convo.phase === "speaking") {
     // Interrupt: clearly louder than the room for about a quarter second.
     if (!state.data?.settings?.voice_barge_in) return;
@@ -1337,6 +1352,7 @@ function stopSpeaking() {
   speechQueue.closed = true;
   speechQueue.wake?.();
   voice.audioDone?.();
+  AxiomSam.cancel();
   $("stop-speaking").hidden = true;
   if (convo.on && convo.phase === "speaking") resumeListening();
 }
@@ -1354,12 +1370,13 @@ function speakSystem(chunk, settings) {
   });
 }
 
-function playBlob(blob) {
+function playBlob(blob, faceStart = null) {
   return new Promise((resolve) => {
     if (voice.url) URL.revokeObjectURL(voice.url);
     voice.url = URL.createObjectURL(blob);
     voice.audio = new Audio(voice.url);
     AxiomAvatar.follow(voice.audio);
+    AxiomSam.follow(voice.audio, faceStart);
     voice.audioDone = resolve;
     voice.audio.onended = resolve;
     voice.audio.onerror = resolve;
@@ -1398,6 +1415,8 @@ async function runSpeech(token) {
   const live = () => token === voice.speakToken;
   const chunks = [];
   let ahead = null;
+  let face = null;  // Sam's face session for this answer, made with the first sound
+  const say = (text) => (face ? apiSpeechFace(text, AxiomSam.nextPiece(face)) : apiSpeech(text).then((blob) => ({ blob, faceStart: null })));
   try {
     for (;;) {
       if (!live()) return;
@@ -1416,18 +1435,24 @@ async function runSpeech(token) {
         await speakSystem(chunk, settings);
         continue;
       }
-      // Make the next piece while this one plays, so there are no long gaps.
-      const audio = ahead && ahead.text === chunk ? ahead.audio : apiSpeech(chunk);
-      ahead = null;
-      if (chunks.length) { ahead = { text: chunks[0], audio: apiSpeech(chunks[0]) }; ahead.audio.catch(() => {}); }
-      const blob = await audio;
+      if (face === null && AxiomSam.live()) face = (await AxiomSam.beginReply()) || false;
       if (!live()) return;
-      await playBlob(blob);
+      // Make the next piece while this one plays, so there are no long gaps.
+      const audio = ahead && ahead.text === chunk ? ahead.audio : say(chunk);
+      ahead = null;
+      if (chunks.length) { ahead = { text: chunks[0], audio: say(chunks[0]) }; ahead.audio.catch(() => {}); }
+      const { blob, faceStart } = await audio;
+      if (!live()) return;
+      AxiomSam.caption(chunk, chunks[0] || "");
+      await AxiomSam.ready(faceStart);
+      if (!live()) return;
+      await playBlob(blob, faceStart);
     }
   } catch (error) {
     if (live()) alertInline(`Could not speak the answer: ${error.message}`);
   } finally {
-    if (live()) { voice.speaking = false; $("stop-speaking").hidden = true; }
+    if (face) AxiomSam.endReply(face);
+    if (live()) { voice.speaking = false; $("stop-speaking").hidden = true; AxiomSam.caption("", ""); AxiomSam.setMode("idle"); }
   }
 }
 
@@ -1511,7 +1536,7 @@ function voiceSettingsBody() {
 $("voice_tts").addEventListener("change", toggleVoiceRows);
 $("voice_indonesian_model").addEventListener("input", toggleVoiceRows);
 for (const button of document.querySelectorAll("[data-pick]")) {
-  button.addEventListener("click", async () => { const path = await pickWith("pick_file"); if (path) $(button.dataset.pick).value = path; });
+  button.addEventListener("click", async () => { const path = await pickWith(button.dataset.pickFolder ? "pick_folder" : "pick_file"); if (path) $(button.dataset.pick).value = path; });
 }
 $("voice-test").addEventListener("click", async () => {
   if (await saveSettings()) speak("Hello. This is how I will sound when I read my answers to you.");
@@ -1554,3 +1579,40 @@ $("avatar-remove").addEventListener("click", async () => {
   try { await api("DELETE", "/api/avatar"); await AxiomAvatar.setPicture(null); } catch (error) { $("avatar-error").textContent = error.message; }
 });
 loadAvatarPicture();
+
+// ---- Sam: the live face panel and the conversation stage ---------------------------
+// Conversation mode shows Sam big, over the chat, when her live face is on.
+function showStage(on) {
+  const stage = on && AxiomSam.live();
+  $("convo-stage").hidden = !stage;
+  document.body.classList.toggle("stage-on", stage);
+}
+$("stage-hold").addEventListener("click", () => { hushAnswer(); resumeListening(); });
+$("stage-mute").addEventListener("click", () => {
+  convo.muted = !convo.muted;
+  convo.detector?.reset();
+  $("stage-mute").setAttribute("aria-pressed", convo.muted ? "true" : "false");
+  $("stage-mute").textContent = convo.muted ? "Unmute mic" : "Mute mic";
+});
+$("stage-chat").addEventListener("click", () => showStage(false));
+$("stage-end").addEventListener("click", () => stopConversation());
+$("sam-stop").addEventListener("click", hushAnswer);
+$("sam-talk").addEventListener("click", () => $("mic").click());
+
+function fillFaceSettings() {
+  const settings = state.data?.settings || {};
+  $("avatar_face").checked = Boolean(settings.avatar_face);
+  $("avatar_face_runtime").value = settings.avatar_face_runtime || "";
+}
+$("face-save").addEventListener("click", async () => {
+  $("face-error").textContent = "";
+  try {
+    await api("POST", "/api/settings", { avatar_face: $("avatar_face").checked, avatar_face_runtime: $("avatar_face_runtime").value.trim() });
+    if (!$("avatar_face").checked) await api("POST", "/api/face/stop");
+    await refresh();
+    $("face-status").textContent = $("avatar_face").checked ? "Saved. Sam is waking up (about half a minute)." : "Saved. Live face off.";
+    AxiomSam.refresh();
+  } catch (error) { $("face-error").textContent = error.message; }
+});
+$("open-settings").addEventListener("click", fillFaceSettings);
+AxiomSam.mount();

@@ -28,7 +28,7 @@ const AxiomAvatar = (() => {
     canvas: null, ctx: null, readMode: () => "idle", label: null,
     level: Object.fromEntries(MODES.map((mode) => [mode, mode === "off" ? 1 : 0])),
     amp: 0, raf: 0, last: 0, drawnAt: 0, mode: "off", spin: 0,
-    pic: null, face: null, director: null, voice: null, audioCtx: null, analyser: null, samples: null, routed: new WeakSet(), liveAudio: null,
+    pic: null, voice: null, audioCtx: null, analyser: null, samples: null, routed: new WeakSet(), liveAudio: null,
   };
   const reduceQuery = window.matchMedia ? window.matchMedia("(prefers-reduced-motion: reduce)") : null;
   const reduced = () => Boolean(reduceQuery && reduceQuery.matches);
@@ -222,19 +222,6 @@ const AxiomAvatar = (() => {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.fillStyle = "#060B16"; ctx.fillRect(0, 0, size, size);
     const k = size / side;
-    const pose = view.pose;
-    if (view.face && pose) {
-      const drawn = view.face.draw(pose, size, { x: crop.x * W - side / 2, y: crop.y * H - side / 2, side });
-      if (drawn) {
-        ctx.drawImage(drawn, 0, 0);
-        ctx.setTransform(k, 0, 0, k, -(crop.x * W - side / 2) * k, -(crop.y * H - side / 2) * k);
-        const px = FACE.pivot.x * W, py = FACE.pivot.y * H;
-        ctx.translate(px + pose.shiftX * W / 1254, py + pose.shiftY * W / 1254); ctx.rotate(pose.tilt); ctx.translate(-px, -py);
-        overlays(ctx, pic, size, t, L, a, live * pose.dim);
-        return;
-      }
-      view.face = null;
-    }
     ctx.setTransform(k, 0, 0, k, -(crop.x * W - side / 2) * k, -(crop.y * H - side / 2) * k);
     // Head and shoulders move a little: breathing, a tilt to listen, nods while talking.
     const px = FACE.pivot.x * W, py = FACE.pivot.y * H;
@@ -301,7 +288,6 @@ const AxiomAvatar = (() => {
     const heard = mode === "speaking" ? (still ? { amp: 0.4, low: 1, mid: 0.3, high: 0.1 } : voiceNow(t)) : null;
     const target = heard ? heard.amp : 0;
     view.amp += (target - view.amp) * Math.min(1, dt * 18);
-    if (view.director) view.pose = view.director.update(t, dt, view.level, heard ? { ...heard, amp: view.amp } : null);
     view.spin += dt * (0.4 + 1.6 * view.level.thinking + 0.5 * view.level.listening);
     const { ctx, canvas } = view;
     if (view.pic) {
@@ -381,14 +367,11 @@ const AxiomAvatar = (() => {
     // Use a portrait (a data: URL) instead of the signal ring; null goes back to the ring.
     async setPicture(url) {
       view.pic = await loadPicture(url);
-      view.face = view.pic && typeof AxiomFace !== "undefined" ? AxiomFace.create(view.pic) : null;
-      view.director = view.face ? AxiomFace.createDirector() : null;
-      view.pose = null;
       if (view.canvas) restart();
       return Boolean(view.pic);
     },
-    // A one-off expression: surprise, pleased, laugh, concerned, hmm, wink, smirk, nod, eyebrows.
-    react(name) { view.director?.react(name); },
+    // A one-off expression (pleased, concerned...). Sam's live face takes it from here.
+    react(name) { if (typeof AxiomSam !== "undefined") AxiomSam.react(name); },
     modes: MODES,
   };
 })();
