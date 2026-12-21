@@ -13,7 +13,7 @@ from importlib import resources
 
 import pytest
 
-from axiom_ai_engine.agents import VOICE_RULES, DraftStream, Run, run_turn
+from axiom_ai_engine.agents import VOICE_NOTE, VOICE_RULES, DraftStream, Run, run_turn
 from axiom_ai_engine.config import DEFAULT_SETTINGS, SettingsError, validate_settings
 from axiom_ai_engine.llm import ChatClient, LLMError
 from conftest import ScriptedClient, answer, make_team, tool_call
@@ -141,7 +141,24 @@ def test_voice_turns_ask_for_short_spoken_answers(parts):
     run_turn(team, Run("c000000000001"), [], "hi", lambda finished, history: None, voice=True)
     run_turn(team, Run("c000000000001"), [], "hi", lambda finished, history: None)
     assert client.calls[0]["messages"][0]["content"].endswith(VOICE_RULES)
+    assert client.calls[0]["messages"][-1]["content"] == "hi" + VOICE_NOTE
     assert VOICE_RULES not in client.calls[1]["messages"][0]["content"]
+    assert client.calls[1]["messages"][-1]["content"] == "hi"
+
+
+def test_the_voice_note_is_not_saved_in_the_conversation(parts):
+    saved = {}
+    run_turn(make_team(parts, ScriptedClient([answer("Sure.")])), Run("c000000000001"), [], "hi", lambda finished, history: saved.update(history=history), voice=True)
+    assert saved["history"][0] == {"role": "user", "content": "hi"}
+
+
+def test_warm_also_runs_one_tiny_transcription(app, monkeypatch):  # noqa: F811
+    server, services, _ = app
+    heard = []
+    monkeypatch.setattr(services.stt, "ensure_started", lambda settings: None)
+    monkeypatch.setattr(services.stt, "transcribe", lambda audio, settings: heard.append(len(audio)) or {"text": "", "seconds": 0.6})
+    assert request(server, "POST", "/api/voice/warm", {})[0] == 200
+    assert heard and heard[0] < 40_000
 
 
 def test_voice_flag_reaches_the_turn_through_the_api(app):  # noqa: F811
