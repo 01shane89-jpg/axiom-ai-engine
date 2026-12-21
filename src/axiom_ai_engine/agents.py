@@ -590,11 +590,18 @@ VOICE_RULES = (
 )
 
 
+VOICE_NOTE = "\n\n(Said out loud in conversation mode: reply in one to three short spoken sentences.)"
+
+
 def run_turn(team: AgentTeam, run: Run, history: list[dict[str, Any]], text: str, on_done: Callable[[Run, list[dict[str, Any]]], None], *, voice: bool = False) -> None:
     """Run the lead agent for one message. Called on a background thread."""
 
     system = team.prompt("lead") + (VOICE_RULES if voice else "")
-    messages = [{"role": "system", "content": system}, *history, {"role": "user", "content": text}]
+    # Models follow a reminder next to the question far better than one in the system
+    # prompt, so a spoken turn also carries a short note. It is taken off again before
+    # the conversation is saved.
+    user_message = {"role": "user", "content": text + (VOICE_NOTE if voice else "")}
+    messages = [{"role": "system", "content": system}, *history, user_message]
     run.emit("started")
     for problem in team.extras()["problems"]:
         run.emit("note", agent="lead", text=f"A plugin could not start: {problem}")
@@ -613,4 +620,5 @@ def run_turn(team: AgentTeam, run: Run, history: list[dict[str, Any]], text: str
             run.done = True
             run._cond.notify_all()
         run.emit("done")
+        user_message["content"] = text
         on_done(run, messages[1:])

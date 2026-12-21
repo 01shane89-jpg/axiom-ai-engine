@@ -34,7 +34,7 @@ from .plugins import PluginBroker, PluginError
 from .skills import SkillError, SkillLibrary
 from .models import ModelError, ModelLibrary, default_search_folders, find_gguf_files, find_llama_server
 from .store import ConversationStore, ProjectStore
-from .voice import MAX_AUDIO_BYTES, SpeechToText, TextToSpeech, VoiceError, kokoro_available, speech_chunks
+from .voice import MAX_AUDIO_BYTES, SpeechToText, TextToSpeech, VoiceError, kokoro_available, silent_wav, speech_chunks
 
 MAX_BODY_BYTES = 2 * 1024 * 1024
 STATIC_FILES = {
@@ -484,8 +484,12 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
     def voice_warm(body: dict, query: dict) -> Any:
         """Start speech recognition ahead of time, so the first thing said in
         conversation mode is not slowed down by loading the speech model."""
+        settings = services.settings.load()
         try:
-            services.stt.ensure_started(services.settings.load())
+            services.stt.ensure_started(settings)
+            # One tiny transcription as well: the first one on a graphics card can take
+            # half a minute while it prepares, and that should not happen mid-sentence.
+            services.stt.transcribe(silent_wav(0.6), settings)
         except VoiceError as error:
             raise ApiError(400, str(error)) from error
         return services.stt.status()

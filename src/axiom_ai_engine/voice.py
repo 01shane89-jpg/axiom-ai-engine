@@ -143,6 +143,17 @@ def inspect_wav(data: bytes) -> dict[str, Any]:
     return {"channels": channels, "rate": rate, "seconds": round(seconds, 2)}
 
 
+def silent_wav(seconds: float, rate: int = 16000) -> bytes:
+    """A short, quiet 16 kHz WAV, used to warm up speech recognition."""
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as out:
+        out.setnchannels(1)
+        out.setsampwidth(2)
+        out.setframerate(rate)
+        out.writeframes(b"\x00\x00" * int(seconds * rate))
+    return buffer.getvalue()
+
+
 def float_samples_to_wav(samples: Any, rate: int) -> bytes:
     """Write float samples (-1..1, any iterable or numpy array) as 16-bit mono WAV."""
 
