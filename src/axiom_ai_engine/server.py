@@ -1,0 +1,378 @@
+"""The local web server behind the app window.
+
+It listens only on 127.0.0.1. Every API call must carry the random session token that
+is written into the page when it loads, and the Host header must be this server, so
+other web pages open in a browser can't drive the app.
+"""
+
+from __future__ import annotations
+
+import hmac
+import json
+import re
+import secrets
+import threading
+from dataclasses import asdict
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from importlib import resources
+from pathlib import Path
+from typing import Any, Callable
+from urllib.parse import parse_qs, urlsplit
+
+from . import APP_NAME, __version__
+from .agents import AgentTeam, Run, run_turn
+from .audit import AuditLog
+from .commands import CommandRunner
+from .config import SettingsError, SettingsStore
+from .engine import EngineManager
+from .folders import FileTools, FolderError, FolderRegistry
+from .hardware import detect
+from .llm import ChatClient, LLMError
+from .models import ModelError, ModelLibrary, default_search_folders, find_gguf_files
+from .store import ConversationStore
+
+MAX_BODY_BYTES = 2 * 1024 * 1024
+STATIC_FILES = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript; charset=utf-8"), "/style.css": ("style.css", "text/css; charset=utf-8")}
+SECURITY_HEADERS = {
+    "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "Cache-Control": "no-store",
+}
+
+
+class ApiError(Exception):
+    def __init__(self, status: int, message: str) -> None:
+        super().__init__(message)
+        self.status = status
+        self.message = message
+
+
+def _compact_history(history: list[dict[str, Any]], limit: int = 4000) -> list[dict[str, Any]]:
+    """Keep saved chat history small: long tool results are shortened."""
+
+    result = []
+    for item in history:
+        copy = dict(item)
+        if copy.get("role") == "tool" and len(str(copy.get("content") or "")) > limit:
+            copy["content"] = str(copy["content"])[:limit] + " [...shortened when saved]"
+        result.append(copy)
+    return result[-200:]
+
+
+class Services:
+    def __init__(self, home: Path, *, client_factory: Callable[[str, str, dict[str, Any]], ChatClient] | None = None) -> None:
+        self.home = home
+        self.settings = SettingsStore(home)
+        self.folders = FolderRegistry(home)
+        self.files = FileTools(self.folders, home / "backups")
+        self.commands = CommandRunner(self.files)
+        self.audit = AuditLog(home)
+        self.conversations = ConversationStore(home)
+        self.library = ModelLibrary(home)
+        self.engine = EngineManager(home, self.library)
+        self.runs: dict[str, Run] = {}
+        self.active_by_conversation: dict[str, str] = {}
+        self._lock = threading.Lock()
+        self._hardware: dict[str, Any] | None = None
+        self.client_factory = client_factory or (lambda url, model, settings: ChatClient(url, model, temperature=settings["temperature"], max_tokens=settings["max_output_tokens"]))
+
+    def hardware(self) -> dict[str, Any]:
+        if self._hardware is None:
+            self._hardware = detect()
+        return self._hardware
+
+    def state(self) -> dict[str, Any]:
+        return {
+            "app": APP_NAME,
+            "version": __version__,
+            "settings": self.settings.load(),
+            "engine": self.engine.status(),
+            "models": [asdict(entry) for entry in self.library.list()],
+            "folders": [asdict(grant) for grant in self.folders.list()],
+            "conversations": self.conversations.list(),
+        }
+
+    def start_chat(self, conversation_id: str, text: str) -> Run:
+        text = str(text or "").strip()
+        if not text:
+            raise ApiError(400, "Type a message first.")
+        if len(text) > 100_000:
+            raise ApiError(400, "That message is too long.")
+        conversation = self.conversations.get(conversation_id)
+        if self.engine.status()["state"] != "ready":
+            raise ApiError(409, "Start the engine first (top right).")
+        settings = self.settings.load()
+        with self._lock:
+            active = self.active_by_conversation.get(conversation_id)
+            if active and not self.runs[active].done:
+                raise ApiError(409, "This chat is still working. Wait for it or press Stop.")
+            run = Run(conversation_id)
+            self.runs[run.id] = run
+            self.active_by_conversation[conversation_id] = run.id
+        client = self.client_factory(self.engine.base_url, self.engine.model_name or "local", settings)
+        team = AgentTeam(client=client, folders=self.folders, files=self.files, commands=self.commands, audit=self.audit, settings=settings)
+        self.audit.record("turn_started", run_id=run.id, conversation_id=conversation_id, chars=len(text))
+
+        def on_done(finished: Run, history: list[dict[str, Any]]) -> None:
+            steps = [event for event in finished.events if event["type"] in ("step", "note", "tasks", "helper_started", "helper_finished", "approval_needed", "approval_answered", "error")]
+            turn = {"run_id": finished.id, "user": text, "final": finished.final, "events": steps}
+            self.conversations.save_turn(conversation_id, turn, _compact_history(history))
+            self.audit.record("turn_finished", run_id=finished.id, conversation_id=conversation_id, stopped=finished.stop.is_set())
+
+        thread = threading.Thread(target=run_turn, args=(team, run, list(conversation.get("history") or []), text, on_done), daemon=True)
+        thread.start()
+        return run
+
+    def run(self, run_id: str) -> Run:
+        run = self.runs.get(run_id)
+        if run is None:
+            raise ApiError(404, "Unknown run.")
+        return run
+
+
+def make_handler(services: Services, token: str, port_holder: dict[str, int]) -> type[BaseHTTPRequestHandler]:
+    routes: list[tuple[str, re.Pattern[str], Callable[..., Any]]] = []
+
+    def route(method: str, pattern: str) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+        def register(function: Callable[..., Any]) -> Callable[..., Any]:
+            routes.append((method, re.compile(f"^{pattern}$"), function))
+            return function
+        return register
+
+    @route("GET", "/api/state")
+    def get_state(body: dict, query: dict) -> Any:
+        return services.state()
+
+    @route("GET", "/api/hardware")
+    def get_hardware(body: dict, query: dict) -> Any:
+        return services.hardware()
+
+    @route("POST", "/api/settings")
+    def post_settings(body: dict, query: dict) -> Any:
+        try:
+            return services.settings.update(body)
+        except SettingsError as error:
+            raise ApiError(400, str(error)) from error
+
+    @route("POST", "/api/engine/start")
+    def engine_start(body: dict, query: dict) -> Any:
+        return services.engine.start(services.settings.load())
+
+    @route("POST", "/api/engine/stop")
+    def engine_stop(body: dict, query: dict) -> Any:
+        return services.engine.stop()
+
+    @route("POST", "/api/models")
+    def add_model(body: dict, query: dict) -> Any:
+        try:
+            return asdict(services.library.add(str(body.get("path") or "")))
+        except ModelError as error:
+            raise ApiError(400, str(error)) from error
+
+    @route("DELETE", "/api/models/(?P<model_id>m[0-9a-f]{8})")
+    def remove_model(body: dict, query: dict, model_id: str) -> Any:
+        return {"removed": services.library.remove(model_id)}
+
+    @route("POST", "/api/models/scan")
+    def scan_models(body: dict, query: dict) -> Any:
+        folder = str(body.get("folder") or "").strip()
+        folders = [Path(folder)] if folder else default_search_folders()
+        found = []
+        for item in folders:
+            if item.is_dir():
+                found.extend(find_gguf_files(item))
+        return {"searched": [str(item) for item in folders], "files": found}
+
+    @route("POST", "/api/folders")
+    def add_folder(body: dict, query: dict) -> Any:
+        try:
+            grant = services.folders.add(str(body.get("path") or ""), str(body.get("mode") or "read"), str(body.get("label") or ""))
+        except FolderError as error:
+            raise ApiError(400, str(error)) from error
+        services.audit.record("folder_added", folder_id=grant.id, mode=grant.mode)
+        return asdict(grant)
+
+    @route("DELETE", "/api/folders/(?P<folder_id>f[0-9a-f]{8})")
+    def remove_folder(body: dict, query: dict, folder_id: str) -> Any:
+        removed = services.folders.remove(folder_id)
+        services.audit.record("folder_removed", folder_id=folder_id)
+        return {"removed": removed}
+
+    @route("POST", "/api/conversations")
+    def new_conversation(body: dict, query: dict) -> Any:
+        return services.conversations.create()
+
+    @route("GET", "/api/conversations/(?P<conversation_id>c[0-9a-f]{12})")
+    def get_conversation(body: dict, query: dict, conversation_id: str) -> Any:
+        conversation = services.conversations.get(conversation_id)
+        conversation.pop("history", None)
+        active = services.active_by_conversation.get(conversation_id)
+        conversation["active_run"] = active if active and not services.runs[active].done else None
+        return conversation
+
+    @route("DELETE", "/api/conversations/(?P<conversation_id>c[0-9a-f]{12})")
+    def delete_conversation(body: dict, query: dict, conversation_id: str) -> Any:
+        return {"deleted": services.conversations.delete(conversation_id)}
+
+    @route("POST", "/api/conversations/(?P<conversation_id>c[0-9a-f]{12})/messages")
+    def send_message(body: dict, query: dict, conversation_id: str) -> Any:
+        run = services.start_chat(conversation_id, str(body.get("text") or ""))
+        return {"run_id": run.id}
+
+    @route("GET", "/api/runs/(?P<run_id>r[0-9a-f]{12})/events")
+    def run_events(body: dict, query: dict, run_id: str) -> Any:
+        run = services.run(run_id)
+        after = int((query.get("after") or ["0"])[0] or 0)
+        wait = min(25.0, float((query.get("wait") or ["0"])[0] or 0))
+        events = run.events_after(after, wait)
+        return {"events": events, "done": run.done, "tasks": run.tasks}
+
+    @route("POST", "/api/runs/(?P<run_id>r[0-9a-f]{12})/stop")
+    def stop_run(body: dict, query: dict, run_id: str) -> Any:
+        run = services.run(run_id)
+        run.stop.set()
+        run.emit("note", agent="app", text="Stop pressed. Finishing the current step.")
+        return {"stopping": True}
+
+    @route("POST", "/api/runs/(?P<run_id>r[0-9a-f]{12})/approvals/(?P<approval_id>a[0-9a-f]{10})")
+    def answer_approval(body: dict, query: dict, run_id: str, approval_id: str) -> Any:
+        run = services.run(run_id)
+        decision = str(body.get("decision") or "")
+        if not run.answer(approval_id, decision):
+            raise ApiError(400, "That request was already answered or has expired.")
+        services.audit.record("command_decision", run_id=run_id, approval_id=approval_id, decision=decision)
+        return {"ok": True}
+
+    @route("GET", "/api/runs/(?P<run_id>r[0-9a-f]{12})/changes")
+    def run_changes(body: dict, query: dict, run_id: str) -> Any:
+        return {"changes": services.files.list_changes(run_id)}
+
+    @route("POST", "/api/changes/(?P<change_id>c\\d+[0-9a-f]{6})/undo")
+    def undo_change(body: dict, query: dict, change_id: str) -> Any:
+        try:
+            result = services.files.undo_change(change_id)
+        except FolderError as error:
+            raise ApiError(400, str(error)) from error
+        services.audit.record("change_undone", change_id=change_id)
+        return result
+
+    @route("GET", "/api/audit")
+    def audit_tail(body: dict, query: dict) -> Any:
+        return {"entries": services.audit.tail()}
+
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "AxiomAIEngine"
+        sys_version = ""
+
+        def log_message(self, format: str, *args: Any) -> None:  # keep the console quiet
+            return
+
+        def _send(self, status: int, payload: bytes, content_type: str) -> None:
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(payload)))
+            for name, value in SECURITY_HEADERS.items():
+                self.send_header(name, value)
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def _json(self, status: int, value: Any) -> None:
+            self._send(status, json.dumps(value, ensure_ascii=False, default=str).encode("utf-8"), "application/json; charset=utf-8")
+
+        def _host_ok(self) -> bool:
+            port = port_holder["port"]
+            return self.headers.get("Host", "") in {f"127.0.0.1:{port}", f"localhost:{port}"}
+
+        def _dispatch(self, method: str) -> None:
+            if not self._host_ok():
+                self._json(HTTPStatus.FORBIDDEN, {"error": "Wrong host."})
+                return
+            parts = urlsplit(self.path)
+            if method == "GET" and parts.path in STATIC_FILES:
+                name, kind = STATIC_FILES[parts.path]
+                data = resources.files("axiom_ai_engine").joinpath("ui", name).read_bytes()
+                if name == "index.html":
+                    data = data.replace(b"__AXIOM_TOKEN__", token.encode("ascii"))
+                self._send(HTTPStatus.OK, data, kind)
+                return
+            if not parts.path.startswith("/api/"):
+                self._json(HTTPStatus.NOT_FOUND, {"error": "Not found."})
+                return
+            supplied = self.headers.get("X-Axiom-Token", "")
+            if not hmac.compare_digest(supplied.encode("utf-8"), token.encode("utf-8")):
+                self._json(HTTPStatus.FORBIDDEN, {"error": "Missing or wrong session token."})
+                return
+            body: dict[str, Any] = {}
+            if method in ("POST", "DELETE"):
+                length = int(self.headers.get("Content-Length") or 0)
+                if length > MAX_BODY_BYTES:
+                    self._json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "Request too large."})
+                    return
+                if length:
+                    if not self.headers.get("Content-Type", "").startswith("application/json"):
+                        self._json(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, {"error": "Send JSON."})
+                        return
+                    try:
+                        body = json.loads(self.rfile.read(length).decode("utf-8"))
+                    except (UnicodeDecodeError, json.JSONDecodeError):
+                        self._json(HTTPStatus.BAD_REQUEST, {"error": "Body is not valid JSON."})
+                        return
+                    if not isinstance(body, dict):
+                        self._json(HTTPStatus.BAD_REQUEST, {"error": "Body must be a JSON object."})
+                        return
+            query = parse_qs(parts.query)
+            for route_method, pattern, function in routes:
+                if route_method != method:
+                    continue
+                match = pattern.match(parts.path)
+                if match:
+                    try:
+                        self._json(HTTPStatus.OK, function(body, query, **match.groupdict()))
+                    except ApiError as error:
+                        self._json(error.status, {"error": error.message})
+                    except KeyError as error:
+                        self._json(HTTPStatus.NOT_FOUND, {"error": str(error).strip("'")})
+                    except (ValueError, LLMError) as error:
+                        self._json(HTTPStatus.BAD_REQUEST, {"error": str(error)})
+                    return
+            self._json(HTTPStatus.NOT_FOUND, {"error": "Not found."})
+
+        def do_GET(self) -> None:
+            self._dispatch("GET")
+
+        def do_POST(self) -> None:
+            self._dispatch("POST")
+
+        def do_DELETE(self) -> None:
+            self._dispatch("DELETE")
+
+    return Handler
+
+
+class AppServer:
+    def __init__(self, services: Services, port: int = 0) -> None:
+        self.services = services
+        self.token = secrets.token_urlsafe(32)
+        self._port = {"port": 0}
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", port), make_handler(services, self.token, self._port))
+        self.httpd.daemon_threads = True
+        self._port["port"] = int(self.httpd.server_address[1])
+        self._thread: threading.Thread | None = None
+
+    @property
+    def port(self) -> int:
+        return self._port["port"]
+
+    @property
+    def url(self) -> str:
+        return f"http://127.0.0.1:{self.port}/"
+
+    def start(self) -> None:
+        self._thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self.httpd.shutdown()
+        self.httpd.server_close()

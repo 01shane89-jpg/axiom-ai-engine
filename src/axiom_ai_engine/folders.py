@@ -1,0 +1,418 @@
+"""Folders the person has approved, and the file tools the AI may use inside them.
+
+Rules that hold for every tool:
+- Deny by default. The AI can only touch folders the person added, by their id.
+- Paths are relative to the approved folder. Absolute paths, "..", drive letters,
+  Windows alternate data streams and links/junctions that lead elsewhere are refused.
+- Three modes:
+    read  - list, read, search, file info.
+    draft - read, plus write NEW files into an "AI drafts" subfolder. Never overwrites.
+    code  - read, plus create, edit and overwrite files anywhere in the folder (except
+            inside .git), and run commands there after the person allows each one.
+            Every change keeps a backup so it can be undone.
+"""
+
+from __future__ import annotations
+
+import fnmatch
+import json
+import os
+import re
+import threading
+import time
+from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
+from pathlib import Path, PurePosixPath, PureWindowsPath
+from typing import Any
+from uuid import uuid4
+
+from .fileio import atomic_write_bytes, atomic_write_json, is_link_or_junction
+
+MODES = ("read", "draft", "code")
+DRAFTS_FOLDER = "AI drafts"
+MAX_READ_BYTES = 512 * 1024
+MAX_WRITE_BYTES = 2 * 1024 * 1024
+MAX_LIST_ENTRIES = 500
+MAX_SEARCH_RESULTS = 60
+MAX_SEARCH_FILES = 4000
+MAX_SEARCH_FILE_BYTES = 2 * 1024 * 1024
+SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", ".mypy_cache", ".pytest_cache", "dist", "build", ".next", "target"}
+# Drafts must never be something that runs when double-clicked.
+BLOCKED_DRAFT_SUFFIXES = {
+    ".exe", ".dll", ".bat", ".cmd", ".com", ".ps1", ".psm1", ".vbs", ".vbe", ".js", ".jse",
+    ".wsf", ".wsh", ".msi", ".msp", ".scr", ".lnk", ".url", ".hta", ".cpl", ".jar", ".reg",
+    ".sh", ".app", ".pif", ".inf", ".sys", ".drv",
+}
+_RESERVED_WINDOWS_NAMES = {"con", "prn", "aux", "nul", *{f"com{i}" for i in range(1, 10)}, *{f"lpt{i}" for i in range(1, 10)}}
+
+
+class FolderError(ValueError):
+    """A refused file operation. The message is shown to the AI and the person."""
+
+
+@dataclass
+class FolderGrant:
+    id: str
+    path: str
+    mode: str
+    label: str
+    created_at: str
+
+
+class FolderRegistry:
+    def __init__(self, home: Path) -> None:
+        self.path = home / "folders.json"
+        self._lock = threading.Lock()
+
+    def _load(self) -> list[FolderGrant]:
+        if not self.path.exists():
+            return []
+        try:
+            raw = json.loads(self.path.read_text(encoding="utf-8"))
+            return [FolderGrant(**item) for item in raw.get("folders", []) if item.get("mode") in MODES]
+        except (OSError, json.JSONDecodeError, TypeError):
+            return []
+
+    def list(self) -> list[FolderGrant]:
+        with self._lock:
+            return self._load()
+
+    def get(self, folder_id: str) -> FolderGrant:
+        for grant in self.list():
+            if grant.id == folder_id:
+                return grant
+        raise FolderError(f"No approved folder with id '{folder_id}'. Use one of the folder ids you were given.")
+
+    def add(self, path: str, mode: str, label: str = "") -> FolderGrant:
+        if mode not in MODES:
+            raise FolderError(f"Mode must be one of {', '.join(MODES)}.")
+        candidate = Path(str(path).strip().strip('"')).expanduser()
+        if not candidate.is_absolute():
+            raise FolderError("Give the full path of the folder.")
+        if is_link_or_junction(candidate):
+            raise FolderError("That folder is a link or junction. Add the real folder instead.")
+        root = candidate.resolve()
+        if not root.is_dir():
+            raise FolderError("That folder does not exist.")
+        if root == Path(root.anchor):
+            raise FolderError("A whole drive cannot be added. Pick a folder.")
+        if root == Path.home().resolve():
+            raise FolderError("Your whole home folder cannot be added. Pick a folder inside it.")
+        grant = FolderGrant(
+            id=f"f{uuid4().hex[:8]}",
+            path=str(root),
+            mode=mode,
+            label=(label.strip() or root.name)[:80],
+            created_at=datetime.now(timezone.utc).isoformat(),
+        )
+        with self._lock:
+            grants = [item for item in self._load() if Path(item.path) != root]
+            grants.append(grant)
+            atomic_write_json(self.path, {"folders": [asdict(item) for item in grants]})
+        return grant
+
+    def remove(self, folder_id: str) -> bool:
+        with self._lock:
+            grants = self._load()
+            kept = [item for item in grants if item.id != folder_id]
+            atomic_write_json(self.path, {"folders": [asdict(item) for item in kept]})
+            return len(kept) != len(grants)
+
+
+def _relative_parts(relative: str) -> list[str]:
+    text = str(relative or ".").strip()
+    if "\x00" in text:
+        raise FolderError("Path contains a null character.")
+    if text.startswith(("/", "\\")) or PureWindowsPath(text).drive or PureWindowsPath(text).is_absolute():
+        raise FolderError("Use a path relative to the approved folder, not a full path.")
+    parts = [part for part in re.split(r"[\\/]+", text) if part not in ("", ".")]
+    for part in parts:
+        if part == "..":
+            raise FolderError("'..' is not allowed. Stay inside the approved folder.")
+        if ":" in part:
+            raise FolderError("':' is not allowed in a path.")
+        if part.split(".")[0].lower() in _RESERVED_WINDOWS_NAMES:
+            raise FolderError(f"'{part}' is a reserved Windows name.")
+    return parts
+
+
+def resolve_inside(root: Path, relative: str) -> Path:
+    """Turn a relative path into a real path inside root, refusing anything that escapes."""
+
+    parts = _relative_parts(relative)
+    current = root
+    for part in parts:
+        current = current / part
+        if is_link_or_junction(current):
+            raise FolderError(f"'{PurePosixPath(*parts)}' goes through a link or junction, which is not followed.")
+    resolved = current.resolve()
+    try:
+        resolved.relative_to(root.resolve())
+    except ValueError as error:
+        raise FolderError("That path leads outside the approved folder.") from error
+    return resolved
+
+
+def _display(root: Path, path: Path) -> str:
+    relative = path.relative_to(root).as_posix()
+    return relative or "."
+
+
+def _looks_binary(sample: bytes) -> bool:
+    return b"\x00" in sample[:8192]
+
+
+class FileTools:
+    """The tools the AI calls. Each returns (result_for_model, summary_for_person, meta)."""
+
+    def __init__(self, registry: FolderRegistry, backups_home: Path) -> None:
+        self.registry = registry
+        self.backups_home = backups_home
+
+    # ---- helpers -------------------------------------------------------------------
+    def _grant(self, folder_id: str, *, need: str = "read") -> tuple[FolderGrant, Path]:
+        grant = self.registry.get(folder_id)
+        root = Path(grant.path)
+        if not root.is_dir():
+            raise FolderError(f"The folder '{grant.label}' is no longer there.")
+        if need == "draft" and grant.mode not in ("draft", "code"):
+            raise FolderError(f"'{grant.label}' is read-only. The person must give it draft or code access first.")
+        if need == "code" and grant.mode != "code":
+            raise FolderError(f"'{grant.label}' does not have code access. The person must switch it to code mode first.")
+        return grant, root.resolve()
+
+    # ---- read tools ----------------------------------------------------------------
+    def list_folder(self, folder_id: str, path: str = ".") -> dict[str, Any]:
+        grant, root = self._grant(folder_id)
+        target = resolve_inside(root, path)
+        if not target.is_dir():
+            raise FolderError("That is not a folder.")
+        entries = []
+        truncated = False
+        for child in sorted(target.iterdir(), key=lambda item: (not item.is_dir(), item.name.lower())):
+            if len(entries) >= MAX_LIST_ENTRIES:
+                truncated = True
+                break
+            link = is_link_or_junction(child)
+            kind = "link" if link else ("folder" if child.is_dir() else "file")
+            entry: dict[str, Any] = {"name": child.name, "type": kind}
+            if kind == "file":
+                try:
+                    entry["bytes"] = child.stat().st_size
+                except OSError:
+                    pass
+            entries.append(entry)
+        return {"folder": grant.label, "path": _display(root, target), "entries": entries, "truncated": truncated}
+
+    def read_file(self, folder_id: str, path: str, offset: int = 0, max_bytes: int = MAX_READ_BYTES) -> dict[str, Any]:
+        grant, root = self._grant(folder_id)
+        target = resolve_inside(root, path)
+        if not target.is_file():
+            raise FolderError("That file does not exist.")
+        size = target.stat().st_size
+        offset = max(0, int(offset))
+        max_bytes = max(1, min(int(max_bytes), MAX_READ_BYTES))
+        with target.open("rb") as stream:
+            head = stream.read(8192)
+            if _looks_binary(head):
+                raise FolderError("That file is binary (not text). It can't be read as text.")
+            stream.seek(offset)
+            data = stream.read(max_bytes)
+        return {
+            "folder": grant.label,
+            "path": _display(root, target),
+            "bytes_total": size,
+            "offset": offset,
+            "bytes_read": len(data),
+            "more": offset + len(data) < size,
+            "text": data.decode("utf-8", errors="replace"),
+        }
+
+    def search_files(self, folder_id: str, query: str, path: str = ".", glob: str = "*", regex: bool = False) -> dict[str, Any]:
+        grant, root = self._grant(folder_id)
+        base = resolve_inside(root, path)
+        if not query:
+            raise FolderError("Give text to search for.")
+        if regex:
+            try:
+                pattern = re.compile(query, re.I)
+            except re.error as error:
+                raise FolderError(f"Bad search pattern: {error}") from error
+        else:
+            pattern = re.compile(re.escape(query), re.I)
+        results: list[dict[str, Any]] = []
+        scanned = 0
+        name_matches: list[str] = []
+        for directory, folders, files in os.walk(base, followlinks=False):
+            folders[:] = [name for name in folders if name not in SKIP_DIRS and not is_link_or_junction(Path(directory) / name)]
+            for name in sorted(files):
+                file_path = Path(directory) / name
+                if not fnmatch.fnmatch(name.lower(), glob.lower()) or is_link_or_junction(file_path):
+                    continue
+                if pattern.search(name) and len(name_matches) < MAX_SEARCH_RESULTS:
+                    name_matches.append(_display(root, file_path))
+                scanned += 1
+                if scanned > MAX_SEARCH_FILES or len(results) >= MAX_SEARCH_RESULTS:
+                    break
+                try:
+                    if file_path.stat().st_size > MAX_SEARCH_FILE_BYTES:
+                        continue
+                    data = file_path.read_bytes()
+                except OSError:
+                    continue
+                if _looks_binary(data):
+                    continue
+                for number, line in enumerate(data.decode("utf-8", errors="replace").splitlines(), start=1):
+                    if pattern.search(line):
+                        results.append({"path": _display(root, file_path), "line": number, "text": line.strip()[:240]})
+                        if len(results) >= MAX_SEARCH_RESULTS:
+                            break
+            if scanned > MAX_SEARCH_FILES or len(results) >= MAX_SEARCH_RESULTS:
+                break
+        return {
+            "folder": grant.label,
+            "matches": results,
+            "file_name_matches": name_matches,
+            "files_scanned": min(scanned, MAX_SEARCH_FILES),
+            "truncated": scanned > MAX_SEARCH_FILES or len(results) >= MAX_SEARCH_RESULTS,
+        }
+
+    def file_info(self, folder_id: str, path: str) -> dict[str, Any]:
+        grant, root = self._grant(folder_id)
+        target = resolve_inside(root, path)
+        if not target.exists():
+            raise FolderError("Nothing exists at that path.")
+        info = target.stat()
+        return {
+            "folder": grant.label,
+            "path": _display(root, target),
+            "type": "folder" if target.is_dir() else "file",
+            "bytes": info.st_size,
+            "modified": datetime.fromtimestamp(info.st_mtime, timezone.utc).isoformat(),
+        }
+
+    # ---- draft tool ----------------------------------------------------------------
+    def write_draft(self, folder_id: str, name: str, content: str) -> dict[str, Any]:
+        grant, root = self._grant(folder_id, need="draft")
+        clean = str(name or "").strip()
+        if not clean or re.search(r"[\\/:*?\"<>|\x00]", clean) or clean.startswith("."):
+            raise FolderError("Give a plain file name, like 'summary.md' (no folders or special characters).")
+        if Path(clean).suffix.lower() in BLOCKED_DRAFT_SUFFIXES:
+            raise FolderError("Drafts can't be programs or scripts. Use a document type like .md or .txt.")
+        _relative_parts(clean)
+        data = str(content).encode("utf-8")
+        if len(data) > MAX_WRITE_BYTES:
+            raise FolderError("That draft is too large.")
+        drafts = resolve_inside(root, DRAFTS_FOLDER)
+        drafts.mkdir(exist_ok=True)
+        target = resolve_inside(root, f"{DRAFTS_FOLDER}/{clean}")
+        try:
+            with target.open("xb") as stream:
+                stream.write(data)
+        except FileExistsError as error:
+            raise FolderError("A draft with that name already exists. Drafts never overwrite; pick a new name.") from error
+        return {"folder": grant.label, "path": _display(root, target), "bytes_written": len(data)}
+
+    # ---- code tools ----------------------------------------------------------------
+    def _check_code_target(self, root: Path, path: str) -> Path:
+        parts = _relative_parts(path)
+        if not parts:
+            raise FolderError("Give a file path.")
+        if any(part.lower() == ".git" for part in parts):
+            raise FolderError("Files inside .git can't be changed directly. Run a git command instead.")
+        return resolve_inside(root, path)
+
+    def _backup(self, run_id: str, grant: FolderGrant, root: Path, target: Path) -> dict[str, Any]:
+        """Save what was there before a change, so the person can undo it."""
+
+        change_id = f"c{int(time.time() * 1000)}{uuid4().hex[:6]}"
+        record: dict[str, Any] = {
+            "change_id": change_id,
+            "run_id": run_id,
+            "folder_id": grant.id,
+            "path": _display(root, target),
+            "existed": target.exists(),
+            "time": datetime.now(timezone.utc).isoformat(),
+        }
+        store = self.backups_home / change_id
+        store.mkdir(parents=True, exist_ok=True)
+        if target.exists():
+            atomic_write_bytes(store / "before.bin", target.read_bytes())
+        atomic_write_json(store / "change.json", record)
+        return record
+
+    def write_file(self, folder_id: str, path: str, content: str, *, run_id: str = "") -> dict[str, Any]:
+        grant, root = self._grant(folder_id, need="code")
+        target = self._check_code_target(root, path)
+        data = str(content).encode("utf-8")
+        if len(data) > MAX_WRITE_BYTES:
+            raise FolderError("That file is too large to write in one step.")
+        if target.is_dir():
+            raise FolderError("That path is a folder.")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        # Re-check after creating parents, in case a link appeared.
+        target = self._check_code_target(root, path)
+        record = self._backup(run_id, grant, root, target)
+        atomic_write_bytes(target, data)
+        return {"folder": grant.label, "path": record["path"], "created": not record["existed"], "bytes_written": len(data), "change_id": record["change_id"]}
+
+    def edit_file(self, folder_id: str, path: str, old_text: str, new_text: str, replace_all: bool = False, *, run_id: str = "") -> dict[str, Any]:
+        grant, root = self._grant(folder_id, need="code")
+        target = self._check_code_target(root, path)
+        if not target.is_file():
+            raise FolderError("That file does not exist. Use write_file to create it.")
+        raw = target.read_bytes()
+        if _looks_binary(raw):
+            raise FolderError("That file is binary and can't be edited as text.")
+        text = raw.decode("utf-8", errors="strict") if raw else ""
+        if not old_text:
+            raise FolderError("old_text must not be empty.")
+        # Keep the file's own line endings.
+        if "\r\n" in text and "\r\n" not in old_text:
+            old_text = old_text.replace("\n", "\r\n")
+            new_text = new_text.replace("\n", "\r\n")
+        count = text.count(old_text)
+        if count == 0:
+            raise FolderError("old_text was not found in the file. Read the file again and copy the text exactly.")
+        if count > 1 and not replace_all:
+            raise FolderError(f"old_text appears {count} times. Include more surrounding text so it is unique, or set replace_all.")
+        updated = text.replace(old_text, new_text) if replace_all else text.replace(old_text, new_text, 1)
+        record = self._backup(run_id, grant, root, target)
+        atomic_write_bytes(target, updated.encode("utf-8"))
+        return {"folder": grant.label, "path": record["path"], "replacements": count if replace_all else 1, "change_id": record["change_id"]}
+
+    def list_changes(self, run_id: str | None = None) -> list[dict[str, Any]]:
+        if not self.backups_home.exists():
+            return []
+        changes = []
+        for store in self.backups_home.iterdir():
+            record_path = store / "change.json"
+            if not record_path.is_file():
+                continue
+            try:
+                record = json.loads(record_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            if run_id is None or record.get("run_id") == run_id:
+                changes.append(record)
+        return sorted(changes, key=lambda item: item.get("change_id", ""))
+
+    def undo_change(self, change_id: str) -> dict[str, Any]:
+        if not re.fullmatch(r"c\d+[0-9a-f]{6}", change_id or ""):
+            raise FolderError("Unknown change.")
+        store = self.backups_home / change_id
+        record_path = store / "change.json"
+        if not record_path.is_file():
+            raise FolderError("Unknown change.")
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+        if record.get("undone"):
+            raise FolderError("That change was already undone.")
+        grant, root = self._grant(record["folder_id"])
+        target = resolve_inside(root, record["path"])
+        if record.get("existed"):
+            atomic_write_bytes(target, (store / "before.bin").read_bytes())
+        elif target.exists():
+            target.unlink()
+        record["undone"] = datetime.now(timezone.utc).isoformat()
+        atomic_write_json(record_path, record)
+        return {"folder": grant.label, "path": record["path"], "restored": bool(record.get("existed"))}

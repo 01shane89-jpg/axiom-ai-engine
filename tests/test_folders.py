@@ -1,0 +1,150 @@
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+from axiom_ai_engine.folders import DRAFTS_FOLDER, FolderError, resolve_inside
+
+
+def test_add_folder_requires_real_absolute_folder(parts, workspace, tmp_path):
+    registry, *_ = parts
+    with pytest.raises(FolderError):
+        registry.add("relative/path", "read")
+    with pytest.raises(FolderError):
+        registry.add(str(tmp_path / "missing"), "read")
+    with pytest.raises(FolderError):
+        registry.add(str(workspace), "admin")
+    with pytest.raises(FolderError):
+        registry.add(str(Path.home()), "read")
+    grant = registry.add(str(workspace), "read")
+    assert grant.mode == "read" and registry.get(grant.id).path == str(workspace.resolve())
+
+
+@pytest.mark.parametrize("bad", ["../outside.txt", "src/../../x", "/etc/passwd", "C:\\Windows\\win.ini", "C:secret", "notes.txt:stream", "nul", "a\x00b"])
+def test_paths_that_escape_are_refused(workspace, bad):
+    with pytest.raises(FolderError):
+        resolve_inside(workspace.resolve(), bad)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need admin rights on Windows")
+def test_links_are_not_followed(parts, workspace, tmp_path):
+    registry, files, *_ = parts
+    secret = tmp_path / "secret"
+    secret.mkdir()
+    (secret / "key.txt").write_text("private", encoding="utf-8")
+    os.symlink(secret, workspace / "shortcut")
+    grant = registry.add(str(workspace), "code")
+    with pytest.raises(FolderError):
+        files.read_file(grant.id, "shortcut/key.txt")
+    with pytest.raises(FolderError):
+        files.write_file(grant.id, "shortcut/new.txt", "x")
+    found = files.search_files(grant.id, "private")
+    assert found["matches"] == []
+
+
+def test_unknown_or_removed_folder_is_refused(parts, workspace):
+    registry, files, *_ = parts
+    grant = registry.add(str(workspace), "read")
+    assert files.read_file(grant.id, "notes.txt")["text"].startswith("hello")
+    registry.remove(grant.id)
+    with pytest.raises(FolderError):
+        files.read_file(grant.id, "notes.txt")
+    with pytest.raises(FolderError):
+        files.list_folder("fdeadbeef")
+
+
+def test_read_list_search_info(parts, workspace):
+    registry, files, *_ = parts
+    grant = registry.add(str(workspace), "read")
+    listing = files.list_folder(grant.id)
+    assert [entry["name"] for entry in listing["entries"]] == ["src", "notes.txt"]
+    result = files.search_files(grant.id, "return")
+    assert result["matches"][0]["path"] == "src/app.py" and result["matches"][0]["line"] == 2
+    assert files.file_info(grant.id, "src/app.py")["type"] == "file"
+    part = files.read_file(grant.id, "notes.txt", offset=6, max_bytes=5)
+    assert part["text"] == "world" and part["more"] is True
+
+
+def test_binary_files_are_not_read_as_text(parts, workspace):
+    registry, files, *_ = parts
+    (workspace / "image.bin").write_bytes(b"\x89PNG\x00\x00data")
+    grant = registry.add(str(workspace), "read")
+    with pytest.raises(FolderError):
+        files.read_file(grant.id, "image.bin")
+
+
+def test_read_mode_cannot_write(parts, workspace):
+    registry, files, *_ = parts
+    grant = registry.add(str(workspace), "read")
+    with pytest.raises(FolderError):
+        files.write_draft(grant.id, "a.md", "x")
+    with pytest.raises(FolderError):
+        files.write_file(grant.id, "a.md", "x")
+    with pytest.raises(FolderError):
+        files.edit_file(grant.id, "notes.txt", "hello", "bye")
+    assert (workspace / "notes.txt").read_text(encoding="utf-8").startswith("hello")
+
+
+def test_drafts_are_new_files_only_and_never_programs(parts, workspace):
+    registry, files, *_ = parts
+    grant = registry.add(str(workspace), "draft")
+    result = files.write_draft(grant.id, "summary.md", "# Summary")
+    assert result["path"] == f"{DRAFTS_FOLDER}/summary.md"
+    with pytest.raises(FolderError):
+        files.write_draft(grant.id, "summary.md", "again")
+    assert (workspace / DRAFTS_FOLDER / "summary.md").read_text(encoding="utf-8") == "# Summary"
+    for name in ("run.bat", "evil.ps1", "x.exe", "../escape.md", "sub/dir.md", ".hidden"):
+        with pytest.raises(FolderError):
+            files.write_draft(grant.id, name, "x")
+    with pytest.raises(FolderError):
+        files.write_file(grant.id, "other.md", "x")
+
+
+def test_code_mode_edit_write_and_undo(parts, workspace):
+    registry, files, *_ = parts
+    grant = registry.add(str(workspace), "code")
+    edit = files.edit_file(grant.id, "src/app.py", "return a - b", "return a + b", run_id="r1")
+    assert "a + b" in (workspace / "src" / "app.py").read_text(encoding="utf-8")
+    created = files.write_file(grant.id, "src/new/util.py", "X = 1\n", run_id="r1")
+    assert created["created"] is True and (workspace / "src" / "new" / "util.py").exists()
+    changes = files.list_changes("r1")
+    assert [change["path"] for change in changes] == ["src/app.py", "src/new/util.py"]
+    files.undo_change(edit["change_id"])
+    assert "a - b" in (workspace / "src" / "app.py").read_text(encoding="utf-8")
+    files.undo_change(created["change_id"])
+    assert not (workspace / "src" / "new" / "util.py").exists()
+    with pytest.raises(FolderError):
+        files.undo_change(created["change_id"])
+
+
+def test_edit_needs_unique_exact_text(parts, workspace):
+    registry, files, *_ = parts
+    (workspace / "dup.txt").write_text("x\nx\n", encoding="utf-8")
+    grant = registry.add(str(workspace), "code")
+    with pytest.raises(FolderError):
+        files.edit_file(grant.id, "dup.txt", "x", "y")
+    with pytest.raises(FolderError):
+        files.edit_file(grant.id, "dup.txt", "missing", "y")
+    assert files.edit_file(grant.id, "dup.txt", "x", "y", replace_all=True)["replacements"] == 2
+
+
+def test_edit_keeps_windows_line_endings(parts, workspace):
+    registry, files, *_ = parts
+    (workspace / "crlf.txt").write_bytes(b"one\r\ntwo\r\n")
+    grant = registry.add(str(workspace), "code")
+    files.edit_file(grant.id, "crlf.txt", "one\ntwo", "uno\ndos")
+    assert (workspace / "crlf.txt").read_bytes() == b"uno\r\ndos\r\n"
+
+
+def test_git_folder_is_off_limits_for_writes(parts, workspace):
+    registry, files, *_ = parts
+    (workspace / ".git").mkdir()
+    (workspace / ".git" / "config").write_text("[core]\n", encoding="utf-8")
+    grant = registry.add(str(workspace), "code")
+    with pytest.raises(FolderError):
+        files.write_file(grant.id, ".git/config", "evil")
+    with pytest.raises(FolderError):
+        files.edit_file(grant.id, ".git/config", "[core]", "[evil]")

@@ -1,0 +1,67 @@
+"""Conversations, saved on this computer only."""
+
+from __future__ import annotations
+
+import json
+import re
+import threading
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+
+from .fileio import atomic_write_json
+
+_ID = re.compile(r"^c[0-9a-f]{12}$")
+
+
+class ConversationStore:
+    def __init__(self, home: Path) -> None:
+        self.root = home / "conversations"
+        self.root.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.Lock()
+
+    def _path(self, conversation_id: str) -> Path:
+        if not _ID.match(conversation_id or ""):
+            raise KeyError("Unknown conversation.")
+        return self.root / f"{conversation_id}.json"
+
+    def create(self, title: str = "New chat") -> dict[str, Any]:
+        now = datetime.now(timezone.utc).isoformat()
+        conversation = {"id": f"c{uuid4().hex[:12]}", "title": title, "created_at": now, "updated_at": now, "turns": [], "history": []}
+        with self._lock:
+            atomic_write_json(self._path(conversation["id"]), conversation)
+        return conversation
+
+    def get(self, conversation_id: str) -> dict[str, Any]:
+        path = self._path(conversation_id)
+        if not path.is_file():
+            raise KeyError("Unknown conversation.")
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    def list(self) -> list[dict[str, Any]]:
+        items = []
+        for path in self.root.glob("c*.json"):
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                continue
+            items.append({"id": data["id"], "title": data.get("title", "Chat"), "updated_at": data.get("updated_at", "")})
+        return sorted(items, key=lambda item: item["updated_at"], reverse=True)
+
+    def save_turn(self, conversation_id: str, turn: dict[str, Any], history: list[dict[str, Any]]) -> None:
+        with self._lock:
+            conversation = self.get(conversation_id)
+            conversation["turns"].append(turn)
+            conversation["history"] = history
+            if conversation.get("title") in ("New chat", "") and turn.get("user"):
+                conversation["title"] = turn["user"].strip().splitlines()[0][:60] or "Chat"
+            conversation["updated_at"] = datetime.now(timezone.utc).isoformat()
+            atomic_write_json(self._path(conversation_id), conversation)
+
+    def delete(self, conversation_id: str) -> bool:
+        path = self._path(conversation_id)
+        if path.is_file():
+            path.unlink()
+            return True
+        return False

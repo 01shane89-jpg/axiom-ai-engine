@@ -1,0 +1,176 @@
+"""Start and stop the local model server (llama.cpp's llama-server).
+
+The app never downloads anything. The person points it at llama-server.exe (from the
+official llama.cpp releases) and at a GGUF model in the library. The server only
+listens on 127.0.0.1, on a free port picked at start.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import socket
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+from .models import ModelError, ModelLibrary
+
+START_TIMEOUT_SECONDS = 600
+
+
+class EngineError(RuntimeError):
+    pass
+
+
+def free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def _get(url: str, timeout: float = 3) -> tuple[int, Any]:
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(url, timeout=timeout) as response:
+            body = response.read().decode("utf-8", errors="replace")
+            try:
+                return response.status, json.loads(body)
+            except json.JSONDecodeError:
+                return response.status, body
+    except urllib.error.HTTPError as error:
+        return error.code, None
+    except (urllib.error.URLError, OSError, TimeoutError):
+        return 0, None
+
+
+def build_args(engine_path: str, model_path: str, port: int, settings: dict[str, Any]) -> list[str]:
+    slots = int(settings.get("parallel_agents", 1))
+    args = [
+        engine_path,
+        "--model", model_path,
+        "--host", "127.0.0.1",
+        "--port", str(port),
+        # llama-server shares the context between slots, so give each slot the full size.
+        "--ctx-size", str(int(settings["context_size"]) * slots),
+        "--parallel", str(slots),
+        "--n-gpu-layers", str(int(settings["gpu_layers"])),
+        "--jinja",
+        "--alias", "local",
+    ]
+    if int(settings.get("cpu_moe_layers") or 0) > 0:
+        args += ["--n-cpu-moe", str(int(settings["cpu_moe_layers"]))]
+    if int(settings.get("threads") or 0) > 0:
+        args += ["--threads", str(int(settings["threads"]))]
+    return args
+
+
+class EngineManager:
+    def __init__(self, home: Path, library: ModelLibrary) -> None:
+        self.home = home
+        self.library = library
+        self._lock = threading.Lock()
+        self._process: subprocess.Popen | None = None
+        self._log = None
+        self.state = "stopped"  # stopped | starting | ready | failed
+        self.error = ""
+        self.port = 0
+        self.model_name = ""
+        self.mode = "managed"
+        self.external_url = ""
+
+    @property
+    def base_url(self) -> str:
+        if self.mode == "external":
+            return self.external_url
+        return f"http://127.0.0.1:{self.port}"
+
+    def status(self) -> dict[str, Any]:
+        if self.mode == "managed" and self.state == "ready" and self._process is not None and self._process.poll() is not None:
+            self.state, self.error = "failed", f"The engine stopped unexpectedly (code {self._process.returncode}). See engine.log."
+        return {"state": self.state, "error": self.error, "mode": self.mode, "model": self.model_name, "url": self.base_url if self.state == "ready" else ""}
+
+    def start(self, settings: dict[str, Any], *, wait: bool = False) -> dict[str, Any]:
+        with self._lock:
+            if self.state in ("starting", "ready"):
+                return self.status()
+            self.mode = settings["engine_mode"]
+            self.error = ""
+            if self.mode == "external":
+                self.external_url = settings["external_url"]
+                code, payload = _get(f"{self.external_url}/v1/models")
+                if code != 200:
+                    self.state, self.error = "failed", "No model server answered at that address. Start it (for example in LM Studio) and try again."
+                    return self.status()
+                models = (payload or {}).get("data") or [] if isinstance(payload, dict) else []
+                self.model_name = str(models[0].get("id")) if models else "local"
+                self.state = "ready"
+                return self.status()
+            engine = Path(settings["engine_path"])
+            if not settings["engine_path"] or not engine.is_file():
+                self.state, self.error = "failed", "Set the path to llama-server.exe in Settings first."
+                return self.status()
+            if engine.stem.lower() != "llama-server":
+                self.state, self.error = "failed", "The engine path must point to llama-server (from llama.cpp)."
+                return self.status()
+            try:
+                model = self.library.verify_for_load(settings["active_model_id"])
+            except ModelError as error:
+                self.state, self.error = "failed", str(error) if settings["active_model_id"] else "Pick a model in Settings first."
+                return self.status()
+            self.port = free_port()
+            self.model_name = model.name
+            args = build_args(str(engine), model.path, self.port, settings)
+            self._log = (self.home / "engine.log").open("ab")
+            kwargs: dict[str, Any] = {"stdout": self._log, "stderr": subprocess.STDOUT, "stdin": subprocess.DEVNULL, "cwd": str(engine.parent)}
+            if sys.platform == "win32":
+                kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            try:
+                self._process = subprocess.Popen(args, **kwargs)
+            except OSError as error:
+                self.state, self.error = "failed", f"Could not start the engine: {error}"
+                return self.status()
+            self.state = "starting"
+        watcher = threading.Thread(target=self._wait_ready, daemon=True)
+        watcher.start()
+        if wait:
+            watcher.join()
+        return self.status()
+
+    def _wait_ready(self) -> None:
+        deadline = time.monotonic() + START_TIMEOUT_SECONDS
+        while time.monotonic() < deadline:
+            process = self._process
+            if process is None or self.state != "starting":
+                return
+            if process.poll() is not None:
+                self.state, self.error = "failed", f"The engine closed while loading (code {process.returncode}). The model may be too big for this computer; see engine.log."
+                return
+            code, _ = _get(f"http://127.0.0.1:{self.port}/health", timeout=2)
+            if code == 200:
+                self.state = "ready"
+                return
+            time.sleep(0.5)
+        self.state, self.error = "failed", "The engine took too long to load the model."
+        self.stop()
+        self.state = "failed"
+
+    def stop(self) -> dict[str, Any]:
+        with self._lock:
+            process, self._process = self._process, None
+            if process is not None and process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=15)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+            if self._log is not None:
+                self._log.close()
+                self._log = None
+            self.state, self.error = "stopped", ""
+            return self.status()
