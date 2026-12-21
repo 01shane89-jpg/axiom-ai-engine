@@ -97,7 +97,9 @@ Set it up once in **Settings > Voice**:
   vault with your standing rules: how you want analysis done, words you never use, report formats.
   Its text goes into every answer. Link longer method notes from it with `[[Note name]]`.
 - **Playbooks.** Repeatable jobs (a report format, a checklist) are skills: a folder with a
-  `SKILL.md` in the app's `skills` folder. The assistant loads one when a task matches it.
+  `SKILL.md` in the app's `skills` folder. The assistant loads one when a task matches it. A
+  header line like `triggers: sitrep, situation report` hands the skill over with any message that
+  contains one of those words, so a small model doesn't have to remember to load it.
 - **Tests.** A folder of test notes, each with `## Task`, `## Ideal answer`, `## Must include` and
   `## Must not include` sections (see `src/axiom_ai_engine/evals.py`). "Run the tests" answers every
   task as a fresh, read-only chat, scores the plain checks and asks the model for a 1-5 grade

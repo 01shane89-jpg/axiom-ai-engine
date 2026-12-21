@@ -176,9 +176,10 @@ def check(answer: str, case: EvalCase) -> dict[str, Any]:
 
 
 GRADER_PROMPT = """You grade an assistant's answer for an intelligence analysis team.
-Compare the ANSWER with the IDEAL ANSWER and the TEAM RULES. Judge substance, not wording:
-are the key facts and numbers right, does it follow the rules (format, banned words, sourcing,
-what kind of product it is), and does it avoid claims the material does not support?
+Compare the ANSWER with the IDEAL ANSWER and the PRODUCT GUIDANCE for this kind of task. Judge
+substance, not wording: are the key facts and numbers right, does it follow the guidance (format,
+banned words, sourcing), and does it avoid claims the material does not support? The ideal answer
+shows what this product allows: if it uses a word or section, the answer may use it too.
 
 Marks: 5 = as good as the ideal; 4 = minor gaps; 3 = usable but misses something important;
 2 = breaks a rule or gets a key fact wrong; 1 = wrong or unusable.
@@ -188,9 +189,9 @@ MARK: <1-5>
 REASON: <one sentence>"""
 
 
-def grade_messages(case: EvalCase, answer: str, rules: str) -> list[dict[str, str]]:
+def grade_messages(case: EvalCase, answer: str, guidance: str) -> list[dict[str, str]]:
     body = (
-        f"TEAM RULES:\n{rules or '(none)'}\n\nTASK:\n{case.task}\n\nIDEAL ANSWER:\n{case.ideal}\n\n"
+        f"PRODUCT GUIDANCE:\n{guidance or '(none beyond the ideal answer)'}\n\nTASK:\n{case.task}\n\nIDEAL ANSWER:\n{case.ideal}\n\n"
         f"ANSWER:\n{answer or '(no answer)'}"
     )
     return [{"role": "system", "content": GRADER_PROMPT}, {"role": "user", "content": body}]
@@ -212,6 +213,9 @@ def combined_score(checks: float, mark: int) -> float:
 Answerer = Callable[[EvalCase, threading.Event], str]
 # Asks the model for a grade. Supplied by the server.
 Grader = Callable[[list[dict[str, str]]], str]
+# The guidance the grader judges a test by: the same whatever the assistant's own settings
+# are, so runs before and after a change are graded alike. Supplied by the server.
+Guidance = Callable[[EvalCase], str]
 
 
 class EvalRunner:
@@ -261,7 +265,7 @@ class EvalRunner:
         self._stop.set()
         return dict(self.state)
 
-    def start(self, tests: list[EvalCase], answer: Answerer, grade: Grader, *, rules: str, model: str, label: str = "", background: bool = True) -> dict[str, Any]:
+    def start(self, tests: list[EvalCase], answer: Answerer, grade: Grader, *, guidance: Guidance, model: str, label: str = "", background: bool = True) -> dict[str, Any]:
         with self._lock:
             if self.busy():
                 raise EvalError("The tests are already running.")
@@ -270,14 +274,14 @@ class EvalRunner:
             self._stop.clear()
             started = datetime.now(timezone.utc)
             self.state = {"state": "running", "id": started.strftime("%Y%m%dT%H%M%SZ"), "done": 0, "count": len(tests), "current": tests[0].id, "error": ""}
-        args = (tests, answer, grade, rules, model, label, started)
+        args = (tests, answer, grade, guidance, model, label, started)
         if background:
             threading.Thread(target=self._run, args=args, name="evals", daemon=True).start()
         else:
             self._run(*args)
         return dict(self.state)
 
-    def _run(self, tests: list[EvalCase], answer: Answerer, grade: Grader, rules: str, model: str, label: str, started: datetime) -> None:
+    def _run(self, tests: list[EvalCase], answer: Answerer, grade: Grader, guidance: Guidance, model: str, label: str, started: datetime) -> None:
         rows: list[dict[str, Any]] = []
         try:
             for index, case in enumerate(tests):
@@ -295,7 +299,7 @@ class EvalRunner:
                 mark, reason = 0, ""
                 if reply and not self._stop.is_set():
                     try:
-                        mark, reason = parse_grade(grade(grade_messages(case, reply, rules)))
+                        mark, reason = parse_grade(grade(grade_messages(case, reply, guidance(case))))
                     except Exception as problem:
                         reason = f"The grader failed ({problem.__class__.__name__})."
                 rows.append({

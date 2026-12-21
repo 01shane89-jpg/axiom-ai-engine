@@ -165,7 +165,7 @@ class Services:
         run = Run("test")
         run.request_approval = lambda request, agent: "deny"  # type: ignore[method-assign]
         passages = self.context_for(team, settings, case.task)
-        worker = threading.Thread(target=run_turn, args=(team, run, [], case.task, lambda finished, history: None), kwargs={"memory": self.instructions(), "passages": passages}, daemon=True)
+        worker = threading.Thread(target=run_turn, args=(team, run, [], case.task, lambda finished, history: None), kwargs={"memory": self.instructions(), "passages": passages, "skills": self.skills_for(case.task)}, daemon=True)
         worker.start()
         while worker.is_alive():
             if stop.is_set():
@@ -173,6 +173,21 @@ class Services:
             worker.join(0.2)
         self.audit.record("test_answered", test=case.id, chars=len(run.final))
         return run.final
+
+    def grading_guidance(self, case: EvalCase) -> str:
+        """What the grader judges a test by: the playbook the test names, read whether or
+        not that skill is switched on, so 'before' and 'after' runs are graded the same."""
+        if not case.skill:
+            return ""
+        for skill in self.skills.list():
+            if skill.name == case.skill:
+                try:
+                    from .skills import parse_skill
+
+                    return parse_skill(Path(skill.path).read_text(encoding="utf-8"))[1]
+                except (OSError, UnicodeDecodeError):
+                    return ""
+        return ""
 
     def grade_test(self, messages: list[dict[str, str]]) -> str:
         settings = dict(self.settings.load())
@@ -188,11 +203,20 @@ class Services:
             wanted = {str(item) for item in ids}
             tests = [case for case in tests if case.id in wanted]
         try:
-            state = self.evals.start(tests, self.answer_test, self.grade_test, rules=self.rules(), model=self.engine.status().get("model") or "", label=label)
+            state = self.evals.start(tests, self.answer_test, self.grade_test, guidance=self.grading_guidance, model=self.engine.status().get("model") or "", label=label)
         except EvalError as error:
             raise ApiError(409, str(error)) from error
         self.audit.record("tests_started", count=len(tests))
         return state
+
+    def skills_for(self, text: str) -> list[tuple[str, str]]:
+        found = []
+        for skill in self.skills.matching(text):
+            try:
+                found.append((skill.name, self.skills.load(skill.name)))
+            except (SkillError, OSError):
+                continue
+        return found
 
     def hardware(self) -> dict[str, Any]:
         if self._hardware is None:
@@ -320,7 +344,7 @@ class Services:
             self.conversations.save_turn(conversation_id, turn, _compact_history(history))
             self.audit.record("turn_finished", run_id=finished.id, conversation_id=conversation_id, stopped=finished.stop.is_set())
 
-        thread = threading.Thread(target=run_turn, args=(team, run, list(conversation.get("history") or []), text, on_done), kwargs={"voice": voice, "memory": memory, "passages": passages}, daemon=True)
+        thread = threading.Thread(target=run_turn, args=(team, run, list(conversation.get("history") or []), text, on_done), kwargs={"voice": voice, "memory": memory, "passages": passages, "skills": self.skills_for(text)}, daemon=True)
         thread.start()
         return run
 

@@ -83,7 +83,7 @@ def test_runner_saves_results_and_survives_a_failing_test(tmp_path):
             raise RuntimeError("model fell over")
         return "We checked the records: 17 incidents."
 
-    state = runner.start(cases, answer_test, lambda messages: "MARK: 5\nREASON: Good.", rules="rules", model="m", background=False)
+    state = runner.start(cases, answer_test, lambda messages: "MARK: 5\nREASON: Good.", guidance=lambda case: "guide", model="m", background=False)
     assert state["state"] == "done"
     assert runner.state["state"] == "done" and runner.state["score"] == 0.5
     saved = runner.result(runner.state["id"])
@@ -165,3 +165,38 @@ def test_test_run_is_read_only_and_scored(app, tmp_path, workspace):  # noqa: F8
     assert row["checks"]["score"] == 1.0 and row["mark"] == 4 and result["score"] == pytest.approx(0.875)
     # No conversation was saved for the test.
     assert json.loads(request(server, "GET", "/api/state")[1])["conversations"] == []
+
+
+def test_matching_skill_is_handed_over_with_the_message(app, tmp_path):  # noqa: F811
+    server, services, holder = app
+    folder = services.skills.folder / "sitrep"
+    write(folder / "SKILL.md", "---\nname: sitrep\ndescription: Situation reports.\ntriggers: sitrep, situation report\n---\nUse Key observations.\n")
+    _ready(services)
+    holder["client"] = ScriptedClient([answer("SITREP ..."), answer("Hi.")])
+    chat = json.loads(request(server, "POST", "/api/conversations", {})[1])
+
+    def ask(text):
+        run_id = json.loads(request(server, "POST", f"/api/conversations/{chat['id']}/messages", {"text": text})[1])["run_id"]
+        for _ in range(50):
+            if json.loads(request(server, "GET", f"/api/runs/{run_id}/events?after=0&wait=1")[1])["done"]:
+                break
+
+    # Switched off: not handed over.
+    ask("Write a SITREP on the floods.")
+    assert "Use Key observations." not in holder["client"].calls[-1]["messages"][-1]["content"]
+    services.skills.set_enabled("sitrep", True)
+    holder["client"].replies = [answer("SITREP ...")]
+    ask("Write a SITREP on the floods.")
+    assert "matches the skill 'sitrep'" in holder["client"].calls[-1]["messages"][-1]["content"]
+    holder["client"].replies = [answer("Hi.")]
+    ask("Hello there, how are the reps going?")
+    assert "matches the skill" not in holder["client"].calls[-1]["messages"][-1]["content"]
+
+
+def test_grader_uses_the_named_playbook_whether_or_not_it_is_on(app):  # noqa: F811
+    _server, services, _holder = app
+    write(services.skills.folder / "reel-script" / "SKILL.md", "---\nname: reel-script\ndescription: Reels.\n---\nRank with likely and unlikely.\n")
+    case = parse_test(TEST_NOTE.replace("skill: claim-check", "skill: reel-script"), "T01.md")
+    assert services.grading_guidance(case) == "Rank with likely and unlikely."
+    case.skill = ""
+    assert services.grading_guidance(case) == ""

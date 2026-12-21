@@ -725,16 +725,26 @@ def lead_system(team: AgentTeam, memory: str = "", voice: bool = False) -> str:
     return team.prompt("lead") + memory + (VOICE_RULES if voice else "")
 
 
-def run_turn(team: AgentTeam, run: Run, history: list[dict[str, Any]], text: str, on_done: Callable[[Run, list[dict[str, Any]]], None], *, voice: bool = False, memory: str = "", passages: list[dict[str, Any]] | None = None) -> None:
+def skill_note(skills: list[tuple[str, str]]) -> str:
+    """Skills that match this message, with their instructions, for this turn only."""
+    if not skills:
+        return ""
+    parts = [f"\n\n(This task matches the skill '{name}'. Follow its instructions:)\n{text}" for name, text in skills]
+    return "".join(parts)
+
+
+def run_turn(team: AgentTeam, run: Run, history: list[dict[str, Any]], text: str, on_done: Callable[[Run, list[dict[str, Any]]], None], *, voice: bool = False, memory: str = "", passages: list[dict[str, Any]] | None = None, skills: list[tuple[str, str]] | None = None) -> None:
     """Run the lead agent for one message. Called on a background thread."""
 
     system = lead_system(team, memory, voice)
     # Models follow a reminder next to the question far better than one in the system
     # prompt, so a spoken turn also carries a short note. It is taken off again before
     # the conversation is saved.
-    user_message = {"role": "user", "content": text + context_note(passages or []) + (VOICE_NOTE if voice else "")}
+    user_message = {"role": "user", "content": text + skill_note(skills or []) + context_note(passages or []) + (VOICE_NOTE if voice else "")}
     messages = [{"role": "system", "content": system}, *history, user_message]
     run.emit("started")
+    for name, _text in skills or []:
+        run.emit("step", agent="lead", tool="use_skill", ok=True, summary=f"Matched the {_short(name, 40)} skill")
     if passages:
         where = ", ".join(f"{hit['folder']}/{hit['path']}:{hit['lines']}" for hit in passages)
         run.emit("step", agent="lead", tool="find_passages", ok=True, summary=f"Looked in the file brain: {where}")
