@@ -171,7 +171,7 @@ function renderEngine() {
   pill.title = engine.error || "";
   const toggle = $("engine-toggle");
   toggle.textContent = engine.state === "ready" || engine.state === "starting" ? "Stop engine" : "Start engine";
-  $("composer-hint").textContent = engine.error || (engine.state === "ready" ? "" : "Start the engine to chat.");
+  $("composer-hint").textContent = engine.error || (engine.state === "ready" ? "" : engine.state === "starting" ? "Starting the model… you can already type or talk." : "Start the engine to chat.");
   if (engine.state === "starting") setTimeout(refresh, 1500);
 }
 
