@@ -50,6 +50,11 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # Load the chat model when the app opens, so chat and conversation mode answer at once.
     "engine_autostart": True,
     "memory_vault": "",
+    # A note in the memory vault with standing rules: how the person wants work done.
+    # Its text goes into the lead's instructions on every turn. Empty = no rules note.
+    "rules_note": "Sam Rules.md",
+    # A folder of test notes (see evals.py). Empty = <data home>/tests.
+    "tests_folder": "",
     "max_steps_per_turn": 16,
     # How many helper agents may think at the same time. 1 = take turns (best on one
     # laptop graphics card). More needs more graphics memory.
@@ -182,6 +187,14 @@ def validate_settings(value: dict[str, Any]) -> dict[str, Any]:
             raise SettingsError("A whole drive cannot be the memory vault. Pick a folder.")
         vault = str(folder.resolve())
     result["memory_vault"] = vault
+    rules = str(result.get("rules_note") or "").strip()
+    if rules and (len(rules) > 120 or not rules.lower().endswith(".md") or re.search(r'[\\/:*?"<>|\x00]', rules) or rules.startswith(".")):
+        raise SettingsError("The rules note is the name of a note in your vault, like 'Sam Rules.md'.")
+    result["rules_note"] = rules
+    tests = str(result.get("tests_folder") or "").strip().strip('"')
+    if tests and (len(tests) > 1024 or "\x00" in tests or not Path(tests).expanduser().is_absolute()):
+        raise SettingsError("The tests folder must be a full folder path.")
+    result["tests_folder"] = tests
     if result.get("theme") not in {"light", "gray", "dark"}:
         result["theme"] = "light"
     name = " ".join(str(result["assistant_name"] or "").split())

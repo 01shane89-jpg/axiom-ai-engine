@@ -21,7 +21,7 @@ from typing import Any, Callable
 from urllib.parse import parse_qs, urlsplit
 
 from . import APP_NAME, __version__
-from .agents import AgentTeam, Run, lead_system, memory_block, run_turn
+from .agents import AgentTeam, Run, lead_system, memory_block, rules_block, run_turn
 from .brain import FileIndex
 from .audit import AuditLog
 from .commands import CommandRunner
@@ -34,7 +34,8 @@ from .llm import ChatClient, LLMError
 from .plugins import PluginBroker, PluginError
 from .skills import SkillError, SkillLibrary
 from .models import ModelError, ModelLibrary, default_search_folders, find_gguf_files, find_llama_server
-from .store import ConversationStore, MemoryStore, ProjectStore
+from .evals import EvalError, EvalRunner, EvalCase, load_tests
+from .store import ConversationStore, MemoryStore, ProjectStore, read_rules
 from .voice import KOKORO_NAME, MAX_AUDIO_BYTES, SpeechToText, TextToSpeech, VoiceError, describe_kokoro_voice, kokoro_available, silent_wav, speech_chunks
 
 MAX_BODY_BYTES = 2 * 1024 * 1024
@@ -106,12 +107,92 @@ class Services:
         self.tts = TextToSpeech(home)
         self.arbiter = GpuArbiter(self.engine.yield_gpu, self.engine.resume_after_gpu)
         self.jobs = JobQueue(home, self.arbiter, job_handlers)
+        self.evals = EvalRunner(home)
         self.runs: dict[str, Run] = {}
         self.active_by_conversation: dict[str, str] = {}
         self._lock = threading.Lock()
         self._hardware: dict[str, Any] | None = None
         self.switching: dict[str, str] = {}
         self.client_factory = client_factory or (lambda url, model, settings: ChatClient(url, model, temperature=settings["temperature"], max_tokens=settings["max_output_tokens"], thinking=settings["model_thinking"]))
+
+    def rules(self) -> str:
+        """The person's standing rules note from the vault ('' when there is none)."""
+        settings = self.settings.load()
+        return read_rules(settings.get("memory_vault") or "", settings.get("rules_note") or "")
+
+    def instructions(self, conversation_id: str = "") -> str:
+        """Rules plus remembered facts, added to the lead's instructions on every turn."""
+        chat = self.conversations.memory(conversation_id) if conversation_id else ""
+        return rules_block(self.rules()) + memory_block(self.memory.load(), chat)
+
+    def make_team(self, client: ChatClient, settings: dict[str, Any], remember: Callable[[str, str], str] | None, *, read_only: bool = False) -> AgentTeam:
+        return AgentTeam(client=client, folders=self.folders, files=self.files, commands=self.commands, audit=self.audit, settings=settings, skills=self.skills, plugins=self.plugins, remember=remember, brain=self.brain, read_only=read_only)
+
+    def context_for(self, team: AgentTeam, settings: dict[str, Any], text: str) -> list[dict[str, Any]]:
+        """Passages from the file brain for this question (setting auto_context)."""
+        if not (settings["auto_context"] and team.extras()["files_on"]):
+            return []
+        # Only passages that share at least two words with the question (one for a
+        # one-word question), so small talk doesn't drag files into the answer.
+        passages = self.brain.search(text, limit=3, min_terms=2)
+        return passages + self.brain.follow_links(passages)
+
+    # ---- tests (evals.py) ----------------------------------------------------------
+    def tests_folder(self) -> Path:
+        folder = self.settings.load().get("tests_folder") or ""
+        return Path(folder).expanduser() if folder else self.home / "tests"
+
+    def tests_overview(self) -> dict[str, Any]:
+        tests, problems = load_tests(self.tests_folder())
+        return {
+            "folder": str(self.tests_folder()),
+            "tests": [{"id": case.id, "title": case.title, "skill": case.skill} for case in tests],
+            "problems": problems,
+            "state": dict(self.evals.state),
+            "results": self.evals.results(),
+        }
+
+    def answer_test(self, case: EvalCase, stop: threading.Event) -> str:
+        """One test, run as a fresh chat with the person's rules, memory, skills and vault.
+        Nothing is saved as a conversation, tools that change files or memory are left
+        out, and any approval a plugin asks for is refused: a test must not change anything."""
+        status = self.engine.status()["state"]
+        if status != "ready":
+            raise EvalError("The model is not running (" + status + ").")
+        settings = self.settings.load()
+        client = self.client_factory(self.engine.base_url, self.engine.model_name or "local", settings)
+        team = self.make_team(client, settings, None, read_only=True)
+        run = Run("test")
+        run.request_approval = lambda request, agent: "deny"  # type: ignore[method-assign]
+        passages = self.context_for(team, settings, case.task)
+        worker = threading.Thread(target=run_turn, args=(team, run, [], case.task, lambda finished, history: None), kwargs={"memory": self.instructions(), "passages": passages}, daemon=True)
+        worker.start()
+        while worker.is_alive():
+            if stop.is_set():
+                run.stop.set()
+            worker.join(0.2)
+        self.audit.record("test_answered", test=case.id, chars=len(run.final))
+        return run.final
+
+    def grade_test(self, messages: list[dict[str, str]]) -> str:
+        settings = dict(self.settings.load())
+        settings["temperature"] = 0.0
+        client = self.client_factory(self.engine.base_url, self.engine.model_name or "local", settings)
+        return client.chat(messages).get("content") or ""
+
+    def run_tests(self, ids: list[str] | None = None, label: str = "") -> dict[str, Any]:
+        if self.engine.status()["state"] != "ready":
+            raise ApiError(409, "Start the engine first (top right).")
+        tests, _problems = load_tests(self.tests_folder())
+        if ids:
+            wanted = {str(item) for item in ids}
+            tests = [case for case in tests if case.id in wanted]
+        try:
+            state = self.evals.start(tests, self.answer_test, self.grade_test, rules=self.rules(), model=self.engine.status().get("model") or "", label=label)
+        except EvalError as error:
+            raise ApiError(409, str(error)) from error
+        self.audit.record("tests_started", count=len(tests))
+        return state
 
     def hardware(self) -> dict[str, Any]:
         if self._hardware is None:
@@ -228,14 +309,9 @@ class Services:
             self.audit.record("memory_added", run_id=run.id, conversation_id=conversation_id, scope=scope, chars=len(fact))
             return saved
 
-        team = AgentTeam(client=client, folders=self.folders, files=self.files, commands=self.commands, audit=self.audit, settings=settings, skills=self.skills, plugins=self.plugins, remember=remember, brain=self.brain)
-        memory = memory_block(self.memory.load(), self.conversations.memory(conversation_id))
-        passages: list[dict[str, Any]] = []
-        if settings["auto_context"] and team.extras()["files_on"]:
-            # Only passages that share at least two words with the question (one for a
-            # one-word question), so small talk doesn't drag files into the answer.
-            passages = self.brain.search(text, limit=3, min_terms=2)
-            passages += self.brain.follow_links(passages)
+        team = self.make_team(client, settings, remember)
+        memory = self.instructions(conversation_id)
+        passages = self.context_for(team, settings, text)
         self.audit.record("turn_started", run_id=run.id, conversation_id=conversation_id, chars=len(text), voice=voice)
 
         def on_done(finished: Run, history: list[dict[str, Any]]) -> None:
@@ -262,11 +338,11 @@ class Services:
             return None
         settings = self.settings.load()
         client = self.client_factory(self.engine.base_url, self.engine.model_name or "local", settings)
-        team = AgentTeam(client=client, folders=self.folders, files=self.files, commands=self.commands, audit=self.audit, settings=settings, skills=self.skills, plugins=self.plugins, remember=lambda fact, scope: "", brain=self.brain)
+        team = self.make_team(client, settings, lambda fact, scope: "")
 
         def work() -> None:
             try:
-                system = lead_system(team, memory_block(self.memory.load(), self.conversations.memory(conversation_id)), voice)
+                system = lead_system(team, self.instructions(conversation_id), voice)
                 messages = [{"role": "system", "content": system}, *(conversation.get("history") or []), {"role": "user", "content": "…"}]
                 team._trim(messages)
                 prime = getattr(client, "prime", None)
@@ -298,6 +374,28 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
     @route("GET", "/api/state")
     def get_state(body: dict, query: dict) -> Any:
         return services.state()
+
+    @route("GET", "/api/tests")
+    def tests_overview(body: dict, query: dict) -> Any:
+        return services.tests_overview()
+
+    @route("POST", "/api/tests/run")
+    def tests_run(body: dict, query: dict) -> Any:
+        ids = body.get("ids") or None
+        if ids is not None and (not isinstance(ids, list) or len(ids) > 500):
+            raise ApiError(400, "ids must be a list of test ids.")
+        return services.run_tests(ids, str(body.get("label") or ""))
+
+    @route("POST", "/api/tests/stop")
+    def tests_stop(body: dict, query: dict) -> Any:
+        return services.evals.stop()
+
+    @route("GET", "/api/tests/results/(?P<result_id>\\d{8}T\\d{6}Z)")
+    def tests_result(body: dict, query: dict, result_id: str) -> Any:
+        try:
+            return services.evals.result(result_id)
+        except EvalError as error:
+            raise ApiError(404, str(error)) from error
 
     @route("GET", "/api/hardware")
     def get_hardware(body: dict, query: dict) -> Any:

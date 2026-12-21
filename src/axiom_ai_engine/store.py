@@ -121,6 +121,31 @@ class MemoryStore:
         return text
 
 
+MAX_RULES = 6000
+
+
+def read_rules(vault: str, note: str) -> str:
+    """The text of the rules note in the vault, without its frontmatter. Empty when there
+    is no vault, no such note, or it can't be read. Longer notes are cut at MAX_RULES."""
+    if not vault or not note:
+        return ""
+    folder = Path(vault)
+    path = folder / note
+    try:
+        if path.is_symlink() or not path.is_file() or path.resolve().parent != folder.resolve():
+            return ""
+        text = path.read_text(encoding="utf-8").replace("\r", "")
+    except (OSError, UnicodeDecodeError):
+        return ""
+    lines = text.split("\n")
+    if lines and lines[0].strip() == "---":
+        end = next((index for index in range(1, len(lines)) if lines[index].strip() == "---"), None)
+        if end is not None:
+            lines = lines[end + 1:]
+    text = "\n".join(lines).strip()
+    return text[:MAX_RULES]
+
+
 def _strip_note(text: str) -> str:
     """The facts in an Obsidian note: no frontmatter, headings or the intro line."""
     lines = text.replace("\r", "").split("\n")

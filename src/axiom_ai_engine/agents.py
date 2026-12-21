@@ -52,6 +52,7 @@ ROLE_TOOLS: dict[str, list[str]] = {
     "reviewer": READ_TOOLS + ["run_command"],
 }
 CODE_TOOLS = {"write_file", "edit_file", "run_command"}
+WRITE_TOOLS = CODE_TOOLS | {"write_draft"}
 FOLDER_TOOLS = set(READ_TOOLS) | {"write_draft"} | CODE_TOOLS
 MAX_JOBS_PER_DELEGATION = 4
 MAX_HELPER_REPORT_CHARS = 6000
@@ -317,7 +318,10 @@ class AgentTeam:
         plugins: PluginBroker | None = None,
         remember: Callable[[str, str], str] | None = None,
         brain: FileIndex | None = None,
+        read_only: bool = False,
     ) -> None:
+        # read_only: no tool that changes anything (used for test runs).
+        self.read_only = read_only
         self.remember = remember
         self.brain = brain
         self.skills = skills
@@ -375,8 +379,10 @@ class AgentTeam:
     def tools(self, role: str) -> list[dict[str, Any]]:
         extra = self.extras()
         tools = tools_for(role, self.folders.list(), files_on=extra["files_on"], skills_on=bool(extra["skills"]), extra=extra["specs"])
-        if self.remember is None:
+        if self.remember is None or self.read_only:
             tools = [tool for tool in tools if tool["function"]["name"] != "remember"]
+        if self.read_only:
+            tools = [tool for tool in tools if tool["function"]["name"] not in WRITE_TOOLS]
         if self.brain is None or not self.brain.available:
             tools = [tool for tool in tools if tool["function"]["name"] != "find_passages"]
         return tools
@@ -506,6 +512,8 @@ class AgentTeam:
         if name == "file_info":
             result = self.files.file_info(folder, path)
             return json.dumps(result), f"Checked {result['path']}", {}
+        if self.read_only and name in WRITE_TOOLS:
+            raise FolderError("This is a test run: nothing may be changed.")
         if name == "write_draft":
             result = self.files.write_draft(folder, str(args.get("name") or ""), str(args.get("content") or ""))
             return json.dumps(result), f"Saved draft {result['path']} ({_kb(result['bytes_written'])})", {"path": result["path"]}
@@ -661,6 +669,16 @@ VOICE_RULES = (
 
 
 VOICE_NOTE = "\n\n(Said out loud in conversation mode: reply in one to three short spoken sentences.)"
+
+
+def rules_block(rules: str) -> str:
+    """The person's standing rules (their rules note), put in the lead's instructions."""
+    if not rules:
+        return ""
+    return (
+        "\n\nThe person's standing rules for how to work. They wrote these themselves; follow them "
+        "in every answer, and load the skill a rule names when the task matches it:\n" + rules
+    )
 
 
 def memory_block(always: str, chat: str) -> str:
