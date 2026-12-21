@@ -16,8 +16,12 @@ const AxiomSam = (() => {
     enabled: false, hidden: false, state: "off", error: "", box: null, size: null,
     still: null, idle: [], frames: new Map(), session: "", after: -1, done: false, polling: false,
     audio: null, start: 0, lastShown: null, raf: 0, clockAt: 0, mode: "idle", canvases: [], seq: 0,
-    starting: null,
+    starting: null, source: "idle", fadeFrom: null, fadeAt: 0,
+    // For checking smoothness: frames drawn while she talks, and how many of those had
+    // to repeat an older frame because the right one had not arrived yet.
+    stats: { speaking: 0, held: 0, worstLag: 0 },
   };
+  const FADE_MS = 220;
 
   async function call(method, path, body) {
     const response = await fetch(path, { method, headers: { "X-Axiom-Token": TOKEN, ...(body ? { "Content-Type": "application/json" } : {}) }, body: body ? JSON.stringify(body) : undefined });
@@ -175,15 +179,20 @@ const AxiomSam = (() => {
         view.clockAt = now;
         call("POST", "/api/face/clock", { session: view.session, t: index / FPS }).catch(() => {});
       }
+      view.source = "speech";
+      view.stats.speaking += 1;
       // The newest frame at or before where the sound is.
       for (let i = index; i >= Math.max(0, index - 12); i -= 1) if (view.frames.has(i)) {
-        for (const old of view.frames.keys()) if (old < i - 30) { view.frames.get(old).close?.(); view.frames.delete(old); }
+        if (i !== index) { view.stats.held += 1; view.stats.worstLag = Math.max(view.stats.worstLag, index - i); }
+        for (const old of view.frames.keys()) if (old < i - 60) view.frames.delete(old);
         return view.frames.get(i);
       }
+      view.stats.held += 1;
       return view.lastShown;
     }
     if (view.session && view.lastShown && !view.done) return view.lastShown;  // between pieces
     if (!view.idle.length) return null;
+    view.source = "idle";
     // Idle: play her quiet frames forwards then backwards, so there is no jump.
     const n = view.idle.length, step = Math.floor(performance.now() / (1000 / FPS)) % (2 * n - 2 || 1);
     return view.idle[step < n ? step : 2 * n - 2 - step];
@@ -194,14 +203,22 @@ const AxiomSam = (() => {
     const draw = () => {
       view.raf = requestAnimationFrame(draw);
       if (document.hidden || view.state !== "ready" || !view.still) return;
+      const before = view.source;
       const frame = current();
+      // Switching between her quiet loop and speech: fade over a few frames, no jump.
+      if (view.source !== before && view.lastShown) { view.fadeFrom = view.lastShown; view.fadeAt = performance.now(); }
       if (frame && frame !== view.lastShown) view.lastShown = frame;
+      const fade = view.fadeFrom ? 1 - (performance.now() - view.fadeAt) / FADE_MS : 0;
+      if (fade <= 0) view.fadeFrom = null;
       const [x0, y0, x1, y1] = view.box;
       for (const canvas of view.canvases) {
         if (!canvas.isConnected || canvas.getClientRects().length === 0) continue;
         const ctx = canvas.getContext("2d");
         if (!canvas.dataset.base) { ctx.drawImage(view.still, 0, 0); canvas.dataset.base = "1"; }
-        if (view.lastShown) ctx.drawImage(view.lastShown, x0, y0, x1 - x0, y1 - y0);
+        try {
+          if (view.lastShown) ctx.drawImage(view.lastShown, x0, y0, x1 - x0, y1 - y0);
+          if (view.fadeFrom) { ctx.globalAlpha = fade; ctx.drawImage(view.fadeFrom, x0, y0, x1 - x0, y1 - y0); ctx.globalAlpha = 1; }
+        } catch (error) { ctx.globalAlpha = 1; view.fadeFrom = null; }
       }
     };
     view.raf = requestAnimationFrame(draw);
@@ -259,5 +276,5 @@ const AxiomSam = (() => {
     refresh();
   }
 
-  return { mount, refresh, beginReply, nextPiece, endReply, cancel, ready, follow, caption, setMode, react, live, hide };
+  return { stats: () => ({ ...view.stats }), mount, refresh, beginReply, nextPiece, endReply, cancel, ready, follow, caption, setMode, react, live, hide };
 })();
