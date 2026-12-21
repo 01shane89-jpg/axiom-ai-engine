@@ -10,6 +10,8 @@ Rules:
 - Only approved folders are indexed. When a folder is removed, its passages are deleted.
 - Links and junctions are not followed; the same skip list as the file tools applies.
 - The engine's own data folder (chats, memory, this index) is never indexed.
+- The memory vault (an Obsidian vault, if the person set one) is indexed like a folder, and
+  [[wikilinks]] in found passages are followed one hop to pull in the linked notes.
 - Only text files up to MAX_FILE_BYTES; binary files are skipped.
 - Passages are DATA. Whoever shows them to a model wraps them as untrusted content.
 - The index is a copy, never the source of truth: deleting brain.db is always safe.
@@ -24,7 +26,7 @@ import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 from .fileio import is_link_or_junction
 from .folders import SKIP_DIRS, FolderGrant, FolderRegistry
@@ -38,6 +40,8 @@ TEXT_EXTENSIONS = {
 MAX_FILE_BYTES = 1024 * 1024
 MAX_FILES_PER_FOLDER = 20_000
 PASSAGE_CHARS = 1000
+VAULT_ID = "vault"
+WIKILINK = re.compile(r"\[\[([^\]|#\n]{1,120})(?:[#|][^\]\n]*)?\]\]")
 RESCAN_SECONDS = 120
 STOPWORDS = set(
     "the and for are but not you your yours with this that these those from have has had was were will would "
@@ -86,11 +90,12 @@ def _wanted(path: Path) -> bool:
 
 
 class FileIndex:
-    def __init__(self, home: Path, registry: FolderRegistry) -> None:
+    def __init__(self, home: Path, registry: FolderRegistry, vault: Callable[[], str] | None = None) -> None:
         self.dir = home / "index"
         self.dir.mkdir(parents=True, exist_ok=True)
         self.db_path = self.dir / "brain.db"
         self.registry = registry
+        self._vault = vault or (lambda: "")
         # The engine's own data (saved chats, memory, the index itself) is never indexed,
         # even if the person adds a folder that contains it.
         self.home = home.resolve()
@@ -155,8 +160,16 @@ class FileIndex:
             self._wake.wait(RESCAN_SECONDS)
             self._wake.clear()
 
-    def refresh_all(self) -> None:
+    def sources(self) -> list[FolderGrant]:
+        """Approved folders, plus the memory vault (an Obsidian vault) when one is set."""
         grants = self.registry.list()
+        vault = self._vault()
+        if vault and Path(vault).is_dir() and not any(Path(grant.path) == Path(vault) for grant in grants):
+            grants.append(FolderGrant(id=VAULT_ID, path=vault, mode="read", label="Vault", created_at=""))
+        return grants
+
+    def refresh_all(self) -> None:
+        grants = self.sources()
         with self._lock, self._connect() as db:
             known = {row[0] for row in db.execute("SELECT folder_id FROM folders")} | {row[0] for row in db.execute("SELECT DISTINCT folder_id FROM files")}
             for gone in known - {grant.id for grant in grants}:
@@ -187,6 +200,8 @@ class FileIndex:
                     continue
                 for name in names:
                     path = Path(directory) / name
+                    if grant.id == VAULT_ID and name == "Axiom Memory.md":
+                        continue  # already sent in full with every message
                     if not _wanted(path) or is_link_or_junction(path):
                         continue
                     try:
@@ -246,7 +261,7 @@ class FileIndex:
         terms = query_terms(text)
         if not terms:
             return []
-        allowed = {grant.id: grant for grant in self.registry.list()}
+        allowed = {grant.id: grant for grant in self.sources()}
         if folder_ids is not None:
             allowed = {key: value for key, value in allowed.items() if key in folder_ids}
         if not allowed:
@@ -275,6 +290,42 @@ class FileIndex:
             if len(results) >= limit:
                 break
         return results
+
+    def follow_links(self, hits: list[dict[str, Any]], limit: int = 2) -> list[dict[str, Any]]:
+        """Notes the found passages link to with [[Note name]] (Obsidian style), one hop.
+        A note about a person that links to [[Reels]] brings in the Reels note too, which
+        search alone would miss when the question doesn't use the word."""
+        if not self.available or not hits:
+            return []
+        allowed = {grant.id: grant for grant in self.sources()}
+        have = {(hit["folder_id"], hit["path"]) for hit in hits}
+        wanted: list[tuple[str, str, str]] = []
+        for hit in hits:
+            for name in WIKILINK.findall(hit["text"]):
+                name = name.strip()
+                if name and (hit["folder_id"], name) not in [(item[0], item[1]) for item in wanted]:
+                    wanted.append((hit["folder_id"], name, hit["path"]))
+        found: list[dict[str, Any]] = []
+        try:
+            with self._connect() as db:
+                for folder_id, name, source in wanted:
+                    if len(found) >= limit or folder_id not in allowed:
+                        break
+                    target = name if name.lower().endswith(".md") else f"{name}.md"
+                    row = db.execute(
+                        "SELECT path, start_line, end_line, text FROM passages WHERE folder_id = ? AND (lower(path) = lower(?) OR lower(path) LIKE lower(?)) "
+                        "ORDER BY length(path), start_line LIMIT 1",
+                        (folder_id, target, f"%/{target}"),
+                    ).fetchone()
+                    if row and (folder_id, row[0]) not in have:
+                        have.add((folder_id, row[0]))
+                        found.append({
+                            "folder_id": folder_id, "folder": allowed[folder_id].label, "path": row[0],
+                            "lines": f"{row[1]}-{row[2]}", "text": row[3][:900], "matched": [], "score": 0.0, "linked_from": source,
+                        })
+        except sqlite3.Error:
+            return found
+        return found
 
     def status(self) -> dict[str, Any]:
         if not self.available:

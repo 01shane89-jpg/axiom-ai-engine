@@ -80,6 +80,10 @@
     <p class="hint">The AI reads these on every message, and speech recognition uses them to spell names your way. When you correct a name or spelling, the AI adds it here itself. One fact per line.</p>
     <label>This chat<textarea id="memory-chat" rows="5" maxlength="2000" placeholder="- Kelsea is spelled K-E-L-S-E-A"></textarea></label>
     <label>All chats<textarea id="memory-always" rows="5" maxlength="2000" placeholder="- My name is …"></textarea></label>
+    <label>Obsidian vault (optional)
+      <span class="row"><input id="memory-vault" type="text" placeholder="C:\Users\you\Documents\My vault"><button id="memory-vault-browse" type="button" class="ghost">Browse…</button></span>
+    </label>
+    <p class="hint">With a vault, the "All chats" facts live in its note "Axiom Memory", so you can edit them in Obsidian. The AI also searches your notes and follows their [[links]] to related notes.</p>
     <p id="memory-error" class="error" role="alert"></p>
     <div class="dialog-actions"><button value="cancel" class="ghost" formnovalidate>Cancel</button><button id="memory-save" class="primary" value="default">Save</button></div>
   </form>
