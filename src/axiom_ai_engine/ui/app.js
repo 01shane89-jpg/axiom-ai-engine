@@ -1599,6 +1599,7 @@ function beginSpeech() {
   speechQueue.pending = [];
   speechQueue.closed = false;
   speechQueue.wake = null;
+  speechQueue.onClose = null;
   speechQueue.done = runSpeech(voice.speakToken);
 }
 
@@ -1609,8 +1610,15 @@ function addSpeech(text) {
   speechQueue.wake?.();
 }
 
+// The first piece of an answer, split after its first sentence when that is shorter.
+function firstSentence(text) {
+  const match = /^(.{20,200}?[.!?])\s+(\S.*)$/s.exec(text || "");
+  return match ? [match[1], match[2]] : [text];
+}
+
 function endSpeech() {
   speechQueue.closed = true;
+  speechQueue.onClose?.();
   speechQueue.wake?.();
   return speechQueue.done;
 }
@@ -1621,7 +1629,12 @@ async function runSpeech(token) {
   const chunks = [];
   let ahead = null;
   let face = null;  // Sam's face session for this answer, made with the first sound
+  let first = true;
   const say = (text) => (face ? apiSpeechFace(text, AxiomSam.nextPiece(face)) : apiSpeech(text).then((blob) => ({ blob, faceStart: null })));
+  // Once the answer is complete and every piece has been asked for, tell her face at once.
+  // (the next piece, made ahead, is still in chunks until it plays)
+  const allAsked = () => speechQueue.closed && !speechQueue.pending.length && (!chunks.length || (chunks.length === 1 && ahead?.text === chunks[0]));
+  speechQueue.onClose = () => { if (face && allAsked()) AxiomSam.endReply(face); };
   try {
     for (;;) {
       if (!live()) return;
@@ -1634,6 +1647,8 @@ async function runSpeech(token) {
       }
       if (settings.voice_tts === "off") { chunks.length = 0; continue; }
       if (!voice.speaking) { voice.speaking = true; $("stop-speaking").hidden = false; }
+      // Start with one short sentence, so the first sound comes quickly.
+      if (first) { first = false; chunks.splice(0, 1, ...firstSentence(chunks[0])); }
       const chunk = chunks.shift();
       if (settings.voice_tts === "system") {
         if (!localSystemVoices().length) throw new Error("No Windows voices are installed on this computer.");
@@ -1646,6 +1661,7 @@ async function runSpeech(token) {
       const audio = ahead && ahead.text === chunk ? ahead.audio : say(chunk);
       ahead = null;
       if (chunks.length) { ahead = { text: chunks[0], audio: say(chunks[0]) }; ahead.audio.catch(() => {}); }
+      if (face && allAsked()) AxiomSam.endReply(face);
       const { blob, faceStart } = await audio;
       if (!live()) return;
       AxiomSam.caption(chunk, chunks[0] || "");

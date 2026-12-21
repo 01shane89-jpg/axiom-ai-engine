@@ -486,7 +486,10 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
     @route("POST", "/api/face/end")
     def face_end(body: dict, query: dict) -> Any:
         session = face_session(body, query)
-        face_call(lambda: services.face.end(session))
+        pieces = body.get("pieces")
+        if pieces is not None and (not isinstance(pieces, int) or isinstance(pieces, bool) or not 0 <= pieces <= 10000):
+            raise ApiError(400, "pieces must be a whole number.")
+        face_call(lambda: services.face.end(session, pieces))
         return {"ok": True}
 
     @route("POST", "/api/face/cancel")

@@ -277,10 +277,19 @@ class LiveFace:
                 session.next_seq += 1
                 self.lock.notify_all()
 
-    def end(self, session_id: str) -> None:
+    def end(self, session_id: str, pieces: int | None = None, timeout: float = 60.0) -> None:
+        """The reply's sound is all handed over: let her finish. The face holds back about
+        3 s of video until it knows nothing follows, so this must come as soon as the last
+        piece is sent, not after it has played. ``pieces`` waits for pieces still on their way."""
+        deadline = time.monotonic() + timeout
         with self.lock:
             session = self._current(session_id)
-            if session.ended or session.stopped:
+            while pieces is not None and session.next_seq < pieces and not (session.stopped or session.ended):
+                left = deadline - time.monotonic()
+                if left <= 0 or self.session is not session:
+                    break
+                self.lock.wait(left)
+            if session.ended or session.stopped or self.session is not session:
                 return
             session.ended = True
             self._send("F")

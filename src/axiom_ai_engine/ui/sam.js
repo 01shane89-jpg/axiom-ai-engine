@@ -106,8 +106,12 @@ const AxiomSam = (() => {
     return { session, seq };
   }
 
+  // Call as soon as the last piece of sound has been asked for: her face holds back the
+  // end of a reply until it knows nothing follows. Safe to call more than once.
   function endReply(session) {
-    if (session && session === view.session) call("POST", "/api/face/end", { session }).catch(() => {});
+    if (!session || session !== view.session || view.ended === session) return;
+    view.ended = session;
+    call("POST", "/api/face/end", { session, pieces: view.seq }).catch(() => {});
   }
 
   function cancel() {

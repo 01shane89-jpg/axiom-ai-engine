@@ -160,6 +160,7 @@ def main(argv: list[str] | None = None) -> int:
         services.engine.stop()
         services.stt.stop()
         services.tts.voicea.stop()
+        services.face.stop()
         server.stop()
 
 

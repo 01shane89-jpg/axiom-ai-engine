@@ -240,3 +240,30 @@ def test_speech_with_face_end_to_end(app, runtime, monkeypatch):  # noqa: F811
     services.arbiter.release("job1")
     entries = [entry["event"] for entry in services.audit.tail()]
     assert "face_started" in entries
+
+
+def test_end_can_come_before_the_last_piece_arrives(home, runtime):
+    # The window says "that's all" as soon as it has asked for the last piece; the end
+    # waits for pieces still being made, so none is lost and her mouth finishes.
+    import threading
+    face = LiveFace(home)
+    try:
+        face.start({"avatar_face_runtime": str(runtime)})
+        wait_for(lambda: face.status()["state"] == "ready")
+        session = face.begin()
+        face.feed(session, 0, make_wav(0.2))
+        ender = threading.Thread(target=face.end, args=(session, 2))
+        ender.start()
+        time.sleep(0.2)
+        assert ender.is_alive()  # still waiting for piece 1
+        face.feed(session, 1, make_wav(0.2))
+        ender.join(5)
+        wait_for(lambda: face.frames(session, -1)[1]["done"])
+        assert sorted(unpack(face.frames(session, -1)[0])) == list(range(20))  # 5 + 5 + 10 quiet
+    finally:
+        face.stop()
+
+
+def test_end_rejects_a_bad_piece_count(app):  # noqa: F811
+    server, *_ = app
+    assert call(server, "POST", "/api/face/end", {"session": "f" + "0" * 16, "pieces": "all"})[0] == 400
