@@ -13,10 +13,16 @@
   <aside class="sidebar" aria-label="Chats and folders">
     <div class="brand"><img class="logo" src="/logo.png" alt=""> Axiom AI Engine</div>
     <button id="new-chat" class="primary wide" type="button">+ New chat</button>
+    <h2 class="side-heading" id="pinned-heading" hidden>Pinned</h2>
+    <ul id="pinned-list" class="side-list"></ul>
     <h2 class="side-heading">Projects <button id="add-project" class="link" type="button" aria-label="New project">+ New</button></h2>
     <div id="project-list" class="project-list"></div>
     <h2 class="side-heading">Chats</h2>
     <ul id="chat-list" class="side-list"></ul>
+    <details id="archived-box" class="archived-box" hidden>
+      <summary>Archived <span id="archived-count" class="count"></span></summary>
+      <ul id="archived-list" class="side-list"></ul>
+    </details>
     <h2 class="side-heading">Folders <button id="add-folder" class="link" type="button" aria-label="Add a folder">+ Add</button></h2>
     <ul id="folder-list" class="side-list"></ul>
     <h2 class="side-heading" id="jobs-heading" hidden>Jobs</h2>
@@ -93,6 +99,8 @@
   </aside>
 </div>
 
+<div id="chat-menu" class="chat-menu" role="menu" aria-label="Chat actions" hidden></div>
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 <dialog id="name-dialog" aria-labelledby="name-dialog-title">
   <form method="dialog" id="name-form">
     <h2 id="name-dialog-title">Name</h2>

@@ -39,7 +39,7 @@ from .plugins import PluginBroker, PluginError
 from .skills import SkillError, SkillLibrary
 from .models import ModelError, ModelLibrary, default_search_folders, find_gguf_files, find_llama_server
 from .evals import EvalError, EvalRunner, EvalCase, load_tests
-from .store import ConversationStore, MemoryStore, ProjectStore, read_rules
+from .store import CHAT_FLAGS, ConversationStore, MemoryStore, ProjectStore, read_rules
 from .voice import KOKORO_NAME, MAX_AUDIO_BYTES, SpeechToText, TextToSpeech, VoiceError, describe_kokoro_voice, kokoro_available, silent_wav, speech_chunks
 
 MAX_BODY_BYTES = 2 * 1024 * 1024
@@ -681,11 +681,20 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
             changes["title"] = body["title"]
         if "project_id" in body:
             changes["project_id"] = project_or_none(body["project_id"])
+        if "section" in body:
+            if body["section"] is not None and not isinstance(body["section"], str):
+                raise ApiError(400, "A section is a name.")
+            changes["section"] = body["section"]
+        for flag in CHAT_FLAGS:
+            if flag in body:
+                if not isinstance(body[flag], bool):
+                    raise ApiError(400, f"{flag} is true or false.")
+                changes[flag] = body[flag]
         if not changes:
             raise ApiError(400, "Nothing to change.")
         conversation = services.conversations.update(conversation_id, **changes)
-        services.audit.record("chat_updated", conversation_id=conversation_id, renamed="title" in changes, project_id=conversation.get("project_id"))
-        return {"id": conversation["id"], "title": conversation["title"], "project_id": conversation.get("project_id")}
+        services.audit.record("chat_updated", conversation_id=conversation_id, renamed="title" in changes, project_id=conversation.get("project_id"), changed=sorted(changes))
+        return {"id": conversation["id"], "title": conversation["title"], "project_id": conversation.get("project_id"), "section": conversation.get("section"), **{flag: bool(conversation.get(flag)) for flag in CHAT_FLAGS}}
 
     @route("POST", "/api/projects")
     def new_project(body: dict, query: dict) -> Any:
@@ -727,7 +736,17 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
 
     @route("DELETE", "/api/conversations/(?P<conversation_id>c[0-9a-f]{12})")
     def delete_conversation(body: dict, query: dict, conversation_id: str) -> Any:
-        return {"deleted": services.conversations.delete(conversation_id)}
+        deleted = services.conversations.delete(conversation_id)
+        if deleted:
+            services.audit.record("chat_deleted", conversation_id=conversation_id)
+        return {"deleted": deleted}
+
+    @route("POST", "/api/conversations/(?P<conversation_id>c[0-9a-f]{12})/restore")
+    def restore_conversation(body: dict, query: dict, conversation_id: str) -> Any:
+        if not services.conversations.restore(conversation_id):
+            raise KeyError("That chat is no longer in the trash.")
+        services.audit.record("chat_restored", conversation_id=conversation_id)
+        return {"restored": True}
 
     @route("POST", "/api/conversations/(?P<conversation_id>c[0-9a-f]{12})/messages")
     def send_message(body: dict, query: dict, conversation_id: str) -> Any:

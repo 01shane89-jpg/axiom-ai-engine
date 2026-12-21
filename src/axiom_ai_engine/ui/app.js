@@ -62,9 +62,35 @@ async function refresh() {
 }
 
 function chatRow(chat) {
-  return el("li", { class: chat.id === state.conversationId ? "active" : "" },
-    el("button", { class: "item", type: "button", text: chat.title, title: chat.title, onclick: () => openConversation(chat.id) }),
-    el("button", { class: "icon", type: "button", text: "✕", "aria-label": `Delete chat ${chat.title}`, onclick: () => deleteConversation(chat.id) }));
+  const classes = [chat.id === state.conversationId ? "active" : "", chat.unread ? "unread" : ""].filter(Boolean).join(" ");
+  const item = el("button", { class: "item", type: "button", title: chat.title, "data-chat": chat.id, onclick: () => openConversation(chat.id) },
+    chat.unread ? el("span", { class: "unread-dot", "aria-hidden": "true" }) : null,
+    el("span", { class: "item-title", text: chat.title }),
+    chat.unread ? el("span", { class: "sr-only", text: " (unread)" }) : null);
+  item.addEventListener("keydown", (event) => chatKey(event, chat, item));
+  const more = el("button", { class: "icon more", type: "button", text: "⋯", title: "More", "aria-haspopup": "menu", "aria-label": `More for chat ${chat.title}` });
+  more.addEventListener("click", (event) => { event.stopPropagation(); const box = more.getBoundingClientRect(); openChatMenu(chat, box.left, box.bottom + 4, more); });
+  const row = el("li", { class: classes }, item, more);
+  row.addEventListener("contextmenu", (event) => { event.preventDefault(); openChatMenu(chat, event.clientX, event.clientY, item); });
+  return row;
+}
+
+// Chats in the Chats list, grouped by section: chats with no section first, then each
+// section under its own label.
+function sectionedRows(chats) {
+  const plain = chats.filter((chat) => !chat.section);
+  const names = [...new Set(chats.map((chat) => chat.section).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  const rows = plain.map(chatRow);
+  for (const name of names) {
+    rows.push(el("li", { class: "section-label", text: name }));
+    rows.push(...chats.filter((chat) => chat.section === name).map(chatRow));
+  }
+  return rows;
+}
+
+// Pinned chats show once, under Pinned; archived chats only under Archived.
+function visibleChats() {
+  return state.data.conversations.filter((chat) => !chat.pinned && !chat.archived);
 }
 
 // A button inside a project's summary line must not also open or close the project.
@@ -77,7 +103,7 @@ function renderSidebar() {
   box.replaceChildren();
   if (!projects.length) box.append(el("p", { class: "hint", text: "Group chats into projects. Use + New, or the project menu at the top of a chat." }));
   for (const project of projects) {
-    const chats = state.data.conversations.filter((chat) => chat.project_id === project.id);
+    const chats = visibleChats().filter((chat) => chat.project_id === project.id);
     const list = el("ul", { class: "side-list" }, ...chats.map(chatRow));
     if (!chats.length) list.append(el("li", { class: "hint", text: "No chats yet." }));
     const details = el("details", { open: !state.closedProjects.has(project.id) },
@@ -91,8 +117,15 @@ function renderSidebar() {
     details.addEventListener("toggle", () => { if (details.open) state.closedProjects.delete(project.id); else state.closedProjects.add(project.id); });
     box.append(details);
   }
+  const pinned = state.data.conversations.filter((chat) => chat.pinned && !chat.archived);
+  $("pinned-heading").hidden = !pinned.length;
+  $("pinned-list").replaceChildren(...pinned.map(chatRow));
   const chats = $("chat-list");
-  chats.replaceChildren(...state.data.conversations.filter((chat) => !chat.project_id || !known.has(chat.project_id)).map(chatRow));
+  chats.replaceChildren(...sectionedRows(visibleChats().filter((chat) => !chat.project_id || !known.has(chat.project_id))));
+  const archived = state.data.conversations.filter((chat) => chat.archived);
+  $("archived-box").hidden = !archived.length;
+  $("archived-count").textContent = String(archived.length);
+  $("archived-list").replaceChildren(...archived.map(chatRow));
   renderChatHead();
   const folders = $("folder-list");
   folders.replaceChildren();
@@ -281,17 +314,17 @@ $("chat-project").addEventListener("change", async () => {
   try { await api("POST", `/api/conversations/${chat.id}`, { project_id: target || null }); await refresh(); } catch (error) { alertInline(error.message); renderChatHead(); }
 });
 
-$("rename-chat").addEventListener("click", async () => {
-  const chat = currentChat();
+async function renameChat(chat) {
   if (!chat) return;
   const title = await askName({ title: "Rename chat", label: "Chat name", value: chat.title });
   if (!title || title === chat.title) return;
   try {
     await api("POST", `/api/conversations/${chat.id}`, { title });
-    $("chat-title").textContent = title;
+    if (chat.id === state.conversationId) $("chat-title").textContent = title;
     await refresh();
   } catch (error) { alertInline(error.message); }
-});
+}
+$("rename-chat").addEventListener("click", () => renameChat(currentChat()));
 $("chat-title").addEventListener("dblclick", () => $("rename-chat").click());
 
 // ---- memory: names, spellings and facts kept for this chat and for every chat ----------
@@ -340,15 +373,187 @@ async function openConversation(id) {
   state.conversationId = id;
   const conversation = await api("GET", `/api/conversations/${id}`);
   renderConversation(conversation);
+  if (conversation.unread) {
+    try { await api("POST", `/api/conversations/${id}`, { unread: false }); await refresh(); } catch (error) { /* the dot stays; harmless */ }
+  }
   renderSidebar();
   if (conversation.active_run) follow(conversation.active_run, conversation.turns.length);
 }
 
-async function deleteConversation(id) {
-  await api("DELETE", `/api/conversations/${id}`);
-  if (state.conversationId === id) { state.conversationId = null; renderConversation(null); }
+// Delete moves the chat to the trash; the toast offers Undo for a few seconds. Chats in
+// the trash are removed for good after 30 days.
+async function deleteConversation(chat) {
+  try { await api("DELETE", `/api/conversations/${chat.id}`); } catch (error) { alertInline(error.message); return; }
+  if (state.conversationId === chat.id) { state.conversationId = null; renderConversation(null); }
   await refresh();
+  showToast(`Deleted "${chat.title}".`, "Undo", async () => {
+    try { await api("POST", `/api/conversations/${chat.id}/restore`); await refresh(); } catch (error) { alertInline(error.message); }
+  });
 }
+
+let toastTimer = null;
+function showToast(message, actionLabel, action) {
+  const toast = $("toast");
+  clearTimeout(toastTimer);
+  const button = actionLabel ? el("button", { class: "link", type: "button", text: actionLabel }) : null;
+  if (button) button.addEventListener("click", () => { toast.hidden = true; action(); });
+  toast.replaceChildren(el("span", { text: message }), button);
+  toast.hidden = false;
+  toastTimer = setTimeout(() => { toast.hidden = true; }, 10000);
+}
+
+// ---- the chat menu: right-click a chat, or its ⋯ button --------------------------------
+async function changeChat(chat, changes) {
+  try { await api("POST", `/api/conversations/${chat.id}`, changes); await refresh(); } catch (error) { alertInline(error.message); }
+}
+
+function openInNewWindow(chat) {
+  if (window.pywebview?.api?.open_chat_window) window.pywebview.api.open_chat_window(chat.id);
+  else window.open(`${location.pathname}#chat=${chat.id}`, "_blank", "noopener");
+}
+
+async function moveToProject(chat, projectId) {
+  if (projectId === "__new") {
+    const project = await createProject();
+    if (!project) return;
+    projectId = project.id;
+  }
+  await changeChat(chat, { project_id: projectId || null });
+}
+
+// Sections group chats in the Chats list. Moving a chat to a section takes it out of
+// its project, so it shows under that section.
+async function moveToSection(chat, section) {
+  if (section === "__new") {
+    section = await askName({ title: "New section", label: "Section name", save: "Create" });
+    if (!section) return;
+  }
+  await changeChat(chat, section ? { section, project_id: null } : { section: null });
+}
+
+// The single-key shortcuts, shown in the menu and also working on a focused chat.
+function chatActions(chat) {
+  return {
+    u: () => changeChat(chat, { unread: !chat.unread }),
+    p: () => changeChat(chat, { pinned: !chat.pinned }),
+    r: () => renameChat(chat),
+    a: () => changeChat(chat, chat.archived ? { archived: false } : { archived: true, pinned: false }),
+    backspace: () => deleteConversation(chat),
+    delete: () => deleteConversation(chat),
+  };
+}
+
+function chatKey(event, chat, anchor) {
+  if (event.ctrlKey || event.metaKey || event.altKey) return;
+  if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) {
+    event.preventDefault();
+    const box = anchor.getBoundingClientRect();
+    openChatMenu(chat, box.left + 24, box.bottom, anchor);
+    return;
+  }
+  const action = chatActions(chat)[event.key.toLowerCase()];
+  if (action && !event.shiftKey) { event.preventDefault(); action(); }
+}
+
+function closeChatMenu(returnFocus = true) {
+  const menu = $("chat-menu");
+  if (menu.hidden) return;
+  menu.hidden = true;
+  menu.replaceChildren();
+  if (returnFocus && menu._returnTo?.isConnected) menu._returnTo.focus();
+}
+
+function menuItem({ label, key, danger, submenu, run }) {
+  const item = el("button", { class: `menu-item${danger ? " danger" : ""}`, type: "button", role: "menuitem", "aria-haspopup": submenu ? "menu" : null, tabindex: "-1" },
+    el("span", { text: label }),
+    el("span", { class: "menu-key", text: submenu ? "›" : key || "" }));
+  if (submenu) {
+    const open = () => showSubmenu(item, submenu);
+    item.addEventListener("click", open);
+    item.addEventListener("mouseenter", open);
+    item.addEventListener("keydown", (event) => { if (event.key === "ArrowRight") { event.preventDefault(); open(); event.stopPropagation(); } });
+  } else {
+    item.addEventListener("click", () => { closeChatMenu(); run(); });
+    item.addEventListener("mouseenter", () => { $("chat-menu").querySelector(".submenu")?.remove(); });
+  }
+  return item;
+}
+
+function showSubmenu(parent, entries) {
+  const menu = $("chat-menu");
+  menu.querySelector(".submenu")?.remove();
+  const box = el("div", { class: "submenu", role: "menu" }, ...entries.map((entry) => entry === "-" ? el("hr") : menuItem(entry)));
+  box.addEventListener("keydown", (event) => {
+    if (event.key === "ArrowLeft" || event.key === "Escape") { event.preventDefault(); event.stopPropagation(); box.remove(); parent.focus(); }
+  });
+  menu.append(box);
+  const top = parent.offsetTop;
+  box.style.top = `${top}px`;
+  const fitsRight = menu.getBoundingClientRect().right + box.offsetWidth + 8 < window.innerWidth;
+  box.style.left = fitsRight ? `${menu.offsetWidth - 4}px` : `${-box.offsetWidth + 4}px`;
+  box.querySelector(".menu-item")?.focus();
+}
+
+function openChatMenu(chat, x, y, returnTo) {
+  const menu = $("chat-menu");
+  const act = chatActions(chat);
+  const projects = state.data.projects || [];
+  const sections = [...new Set(state.data.conversations.map((item) => item.section).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  const projectEntries = [
+    { label: chat.project_id ? "No project" : "✓ No project", run: () => moveToProject(chat, null) },
+    ...projects.map((project) => ({ label: `${project.id === chat.project_id ? "✓ " : ""}${project.name}`, run: () => moveToProject(chat, project.id) })),
+    "-",
+    { label: "New project…", run: () => moveToProject(chat, "__new") },
+  ];
+  const sectionEntries = [
+    { label: chat.section ? "No section" : "✓ No section", run: () => moveToSection(chat, null) },
+    ...sections.map((name) => ({ label: `${name === chat.section ? "✓ " : ""}${name}`, run: () => moveToSection(chat, name) })),
+    "-",
+    { label: "New section…", run: () => moveToSection(chat, "__new") },
+  ];
+  const groups = [
+    [{ label: "Open in new window", run: () => openInNewWindow(chat) },
+     { label: chat.unread ? "Mark as read" : "Mark as unread", key: "U", run: act.u }],
+    [{ label: chat.pinned ? "Unpin" : "Pin", key: "P", run: act.p },
+     { label: "Rename", key: "R", run: act.r },
+     { label: "Move to project", submenu: projectEntries },
+     { label: "Move to section", submenu: sectionEntries }],
+    [{ label: chat.archived ? "Unarchive" : "Archive", key: "A", run: act.a },
+     { label: "Delete", key: "Backspace", danger: true, run: act.backspace }],
+  ];
+  menu.replaceChildren();
+  groups.forEach((group, index) => {
+    if (index) menu.append(el("hr"));
+    for (const entry of group) menu.append(menuItem(entry));
+  });
+  menu._chat = chat;
+  menu._returnTo = returnTo;
+  menu.hidden = false;
+  const width = menu.offsetWidth;
+  const height = menu.offsetHeight;
+  menu.style.left = `${Math.max(8, Math.min(x, window.innerWidth - width - 8))}px`;
+  menu.style.top = `${Math.max(8, Math.min(y, window.innerHeight - height - 8))}px`;
+  menu.querySelector(".menu-item")?.focus();
+}
+
+$("chat-menu").addEventListener("keydown", (event) => {
+  const menu = $("chat-menu");
+  const items = [...(menu.querySelector(".submenu") && menu.querySelector(".submenu").contains(document.activeElement) ? menu.querySelector(".submenu") : menu).querySelectorAll(":scope > .menu-item")];
+  const at = items.indexOf(document.activeElement);
+  if (event.key === "Escape") { event.preventDefault(); closeChatMenu(); return; }
+  if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+    event.preventDefault();
+    const next = (at + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+    items[next]?.focus();
+    return;
+  }
+  if (event.key === "Tab") { event.preventDefault(); return; }
+  const action = menu._chat && !event.ctrlKey && !event.metaKey && !event.altKey && chatActions(menu._chat)[event.key.toLowerCase()];
+  if (action) { event.preventDefault(); closeChatMenu(); action(); }
+});
+document.addEventListener("mousedown", (event) => { if (!$("chat-menu").contains(event.target)) closeChatMenu(false); });
+window.addEventListener("blur", () => closeChatMenu(false));
+window.addEventListener("resize", () => closeChatMenu(false));
 
 // The assistant's name (Settings > Assistant). The lead agent speaks under this name.
 function assistantName() { return (state.data?.settings?.assistant_name || "").trim(); }
@@ -1542,7 +1747,6 @@ $("voice-test").addEventListener("click", async () => {
   if (await saveSettings()) speak("Hello. This is how I will sound when I read my answers to you.");
 });
 
-refresh().then(() => { renderConversation(null); renderSpeakToggle(); pollJobs(); loadModelChoices(); }).catch((error) => alertInline(error.message));
 
 // The avatar in the top bar shows what the engine is doing. Click it to show it bigger.
 function avatarMode() {
@@ -1616,3 +1820,15 @@ $("face-save").addEventListener("click", async () => {
 });
 $("open-settings").addEventListener("click", fillFaceSettings);
 AxiomSam.mount();
+// A chat opened in its own window arrives as #chat=<id>.
+function chatFromHash() {
+  const match = /^#chat=(c[0-9a-f]{12})$/.exec(location.hash);
+  return match ? match[1] : null;
+}
+window.addEventListener("hashchange", () => { const id = chatFromHash(); if (id) openConversation(id).catch((error) => alertInline(error.message)); });
+refresh().then(() => {
+  const id = chatFromHash();
+  if (id && state.data.conversations.some((chat) => chat.id === id)) openConversation(id).catch((error) => alertInline(error.message));
+  else renderConversation(null);
+  renderSpeakToggle(); pollJobs(); loadModelChoices();
+}).catch((error) => alertInline(error.message));

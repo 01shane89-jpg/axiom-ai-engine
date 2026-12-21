@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 import time
 import webbrowser
@@ -12,6 +13,8 @@ from pathlib import Path
 from . import APP_NAME, __version__
 from .config import data_home
 from .server import AppServer, Services
+
+CHAT_ID = re.compile(r"^c[0-9a-f]{12}$")
 
 APP_USER_MODEL_ID = "AxiomIntelligenceSystems.AxiomAIEngine"
 
@@ -91,6 +94,19 @@ class WindowApi:
         # Private on purpose: pywebview exposes every public attribute of js_api to the
         # page and walks it, and walking the window object recurses without end.
         self._window = None
+        self._url = ""
+        self._title = ""
+        self._windows: list = []
+
+    def open_chat_window(self, conversation_id: str) -> bool:
+        """Open one chat in a second window of the app (same server, same sign-in)."""
+        import webview
+
+        if not isinstance(conversation_id, str) or not CHAT_ID.match(conversation_id) or not self._url:
+            return False
+        window = webview.create_window(self._title, f"{self._url}#chat={conversation_id}", width=900, height=820, min_size=(600, 480), js_api=self)
+        self._windows.append(window)
+        return True
 
     def pick_folder(self) -> str:
         import webview
@@ -127,6 +143,7 @@ def main(argv: list[str] | None = None) -> int:
                 title = window_title(settings)
                 use_own_taskbar_identity()
                 api = WindowApi()
+                api._url, api._title = server.url, title
                 api._window = webview.create_window(title, server.url, width=1320, height=860, min_size=(900, 600), js_api=api)
                 webview.start(lambda: set_window_icon(title, settings.get("app_icon") or ""), private_mode=True)
                 return 0
