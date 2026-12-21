@@ -26,6 +26,7 @@
     <header class="topbar">
       <h1 id="chat-title">New chat</h1>
       <div class="engine">
+        <button id="speak-toggle" class="ghost" type="button" aria-pressed="false" title="Read answers out loud">Voice replies off</button>
         <span id="engine-status" class="pill" role="status">Engine stopped</span>
         <button id="engine-toggle" class="primary" type="button">Start engine</button>
       </div>
@@ -36,7 +37,9 @@
       <textarea id="input" rows="3" placeholder="Ask anything, or tell the team what to build. Enter sends, Shift+Enter for a new line."></textarea>
       <div class="composer-actions">
         <span id="composer-hint" class="hint"></span>
+        <button id="stop-speaking" class="ghost" type="button" hidden>Stop speaking</button>
         <button id="stop" class="danger" type="button" hidden>Stop</button>
+        <button id="mic" class="ghost mic" type="button" aria-pressed="false" title="Click to talk, click again to send. Or hold Ctrl+Space.">Talk</button>
         <button id="send" class="primary" type="submit">Send</button>
       </div>
     </form>
@@ -92,6 +95,45 @@
       <label>Steps per agent per message<input id="max_steps_per_turn" type="number" min="1" max="60"></label>
       <label>Temperature<input id="temperature" type="number" min="0" max="2" step="0.1"></label>
       <label>Longest answer (tokens)<input id="max_output_tokens" type="number" min="64" max="32768"></label>
+    </section>
+    <section class="card" id="voice-card">
+      <h3>Voice</h3>
+      <p class="hint">Everything runs on this computer. Recordings are turned into text and never saved.</p>
+      <label>Path to whisper-server.exe (speech to text, from whisper.cpp)
+        <span class="row"><input id="voice_stt_path" type="text" placeholder="C:\whisper.cpp\whisper-server.exe"><button type="button" class="ghost" data-pick="voice_stt_path">Browse…</button></span>
+      </label>
+      <label>Whisper model (ggml-....bin)
+        <span class="row"><input id="voice_stt_model" type="text" placeholder="C:\whisper.cpp\models\ggml-large-v3-turbo.bin"><button type="button" class="ghost" data-pick="voice_stt_model">Browse…</button></span>
+      </label>
+      <div class="grid">
+        <label>Language you speak<input id="voice_language" type="text" placeholder="auto, en, ja…"></label>
+        <label class="check"><input id="voice_stt_gpu" type="checkbox"> Use the graphics card for speech (faster, takes memory from the chat model)</label>
+        <label class="check"><input id="voice_auto_send" type="checkbox"> Send what I said straight away</label>
+        <label class="check"><input id="voice_speak_replies" type="checkbox"> Read answers out loud</label>
+      </div>
+      <label>Voice for answers
+        <select id="voice_tts">
+          <option value="system">Windows voices (no setup)</option>
+          <option value="kokoro">Kokoro (most natural; needs its two files)</option>
+          <option value="piper">Piper (fast; needs piper.exe and a voice)</option>
+          <option value="off">Off</option>
+        </select>
+      </label>
+      <label data-tts="system">Windows voice<select id="voice_system_voice"></select></label>
+      <label data-tts="kokoro">Kokoro model (kokoro-v1.0.onnx)
+        <span class="row"><input id="voice_kokoro_model" type="text"><button type="button" class="ghost" data-pick="voice_kokoro_model">Browse…</button></span>
+      </label>
+      <label data-tts="kokoro">Kokoro voices (voices-v1.0.bin)
+        <span class="row"><input id="voice_kokoro_voices" type="text"><button type="button" class="ghost" data-pick="voice_kokoro_voices">Browse…</button></span>
+      </label>
+      <label data-tts="kokoro">Kokoro voice<input id="voice_kokoro_voice" type="text" list="kokoro-voice-list" placeholder="af_heart"><datalist id="kokoro-voice-list"></datalist></label>
+      <label data-tts="piper">Path to piper.exe
+        <span class="row"><input id="voice_piper_path" type="text"><button type="button" class="ghost" data-pick="voice_piper_path">Browse…</button></span>
+      </label>
+      <label data-tts="piper">Piper voice (.onnx)
+        <span class="row"><input id="voice_piper_model" type="text"><button type="button" class="ghost" data-pick="voice_piper_model">Browse…</button></span>
+      </label>
+      <span class="row end"><label>Speaking speed<input id="voice_speed" type="number" min="0.5" max="2" step="0.1"></label><button id="voice-test" type="button" class="ghost">Save and test the voice</button></span>
     </section>
     <p id="settings-error" class="error" role="alert"></p>
     <div class="dialog-actions"><button value="cancel" class="ghost" formnovalidate>Close</button><button id="settings-save" class="primary" value="default">Save</button></div>

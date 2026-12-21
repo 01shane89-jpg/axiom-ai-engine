@@ -31,15 +31,27 @@ from .hardware import detect
 from .llm import ChatClient, LLMError
 from .models import ModelError, ModelLibrary, default_search_folders, find_gguf_files
 from .store import ConversationStore
+from .voice import MAX_AUDIO_BYTES, SpeechToText, TextToSpeech, VoiceError, kokoro_available, speech_chunks
 
 MAX_BODY_BYTES = 2 * 1024 * 1024
 STATIC_FILES = {"/": ("index.html", "text/html; charset=utf-8"), "/app.js": ("app.js", "text/javascript; charset=utf-8"), "/style.css": ("style.css", "text/css; charset=utf-8")}
 SECURITY_HEADERS = {
-    "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+    "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
     "Cache-Control": "no-store",
 }
+
+
+class RawResponse:
+    """A route answer that is not JSON (spoken audio)."""
+
+    def __init__(self, payload: bytes, content_type: str) -> None:
+        self.payload = payload
+        self.content_type = content_type
+
+
+RAW_UPLOAD_ROUTES = {"/api/voice/transcribe": ("audio/wav", MAX_AUDIO_BYTES)}
 
 
 class ApiError(Exception):
@@ -72,6 +84,8 @@ class Services:
         self.conversations = ConversationStore(home)
         self.library = ModelLibrary(home)
         self.engine = EngineManager(home, self.library)
+        self.stt = SpeechToText(home)
+        self.tts = TextToSpeech(home)
         self.runs: dict[str, Run] = {}
         self.active_by_conversation: dict[str, str] = {}
         self._lock = threading.Lock()
@@ -258,6 +272,44 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
         services.audit.record("change_undone", change_id=change_id)
         return result
 
+    @route("GET", "/api/voice/status")
+    def voice_status(body: dict, query: dict) -> Any:
+        settings = services.settings.load()
+        return {
+            "speech_in": services.stt.status(),
+            "speech_in_ready_to_start": bool(settings["voice_stt_path"] and settings["voice_stt_model"]),
+            "speech_out": settings["voice_tts"],
+            "kokoro_installed": kokoro_available(),
+            "kokoro_voices": services.tts.kokoro_voices(settings) if settings["voice_tts"] == "kokoro" else [],
+        }
+
+    @route("POST", "/api/voice/transcribe")
+    def voice_transcribe(body: dict, query: dict) -> Any:
+        try:
+            result = services.stt.transcribe(body.get("audio") or b"", services.settings.load())
+        except VoiceError as error:
+            raise ApiError(400, str(error)) from error
+        # Only sizes go in the log: never the recording, never the words.
+        services.audit.record("voice_heard", seconds=result["seconds"], chars=len(result["text"]))
+        return result
+
+    @route("POST", "/api/voice/stop")
+    def voice_stop(body: dict, query: dict) -> Any:
+        services.stt.stop()
+        return services.stt.status()
+
+    @route("POST", "/api/voice/script")
+    def voice_script(body: dict, query: dict) -> Any:
+        return {"chunks": speech_chunks(str(body.get("text") or "")[:200_000])}
+
+    @route("POST", "/api/voice/speak")
+    def voice_speak(body: dict, query: dict) -> Any:
+        try:
+            audio = services.tts.synthesize(str(body.get("text") or ""), services.settings.load())
+        except VoiceError as error:
+            raise ApiError(400, str(error)) from error
+        return RawResponse(audio, "audio/wav")
+
     @route("GET", "/api/audit")
     def audit_tail(body: dict, query: dict) -> Any:
         return {"entries": services.audit.tail()}
@@ -305,7 +357,18 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
                 self._json(HTTPStatus.FORBIDDEN, {"error": "Missing or wrong session token."})
                 return
             body: dict[str, Any] = {}
-            if method in ("POST", "DELETE"):
+            raw = RAW_UPLOAD_ROUTES.get(parts.path) if method == "POST" else None
+            if raw is not None:
+                kind, limit = raw
+                length = int(self.headers.get("Content-Length") or 0)
+                if length > limit:
+                    self._json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "That recording is too long."})
+                    return
+                if not self.headers.get("Content-Type", "").startswith(kind):
+                    self._json(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, {"error": f"Send {kind}."})
+                    return
+                body = {"audio": self.rfile.read(length) if length else b""}
+            elif method in ("POST", "DELETE"):
                 length = int(self.headers.get("Content-Length") or 0)
                 if length > MAX_BODY_BYTES:
                     self._json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "Request too large."})
@@ -329,7 +392,11 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
                 match = pattern.match(parts.path)
                 if match:
                     try:
-                        self._json(HTTPStatus.OK, function(body, query, **match.groupdict()))
+                        answer = function(body, query, **match.groupdict())
+                        if isinstance(answer, RawResponse):
+                            self._send(HTTPStatus.OK, answer.payload, answer.content_type)
+                        else:
+                            self._json(HTTPStatus.OK, answer)
                     except ApiError as error:
                         self._json(error.status, {"error": error.message})
                     except KeyError as error:

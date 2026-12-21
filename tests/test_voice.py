@@ -1,0 +1,251 @@
+from __future__ import annotations
+
+import http.client
+import io
+import json
+import os
+import stat
+import sys
+import threading
+import wave
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+
+from axiom_ai_engine.config import DEFAULT_SETTINGS, SettingsError, validate_settings
+from axiom_ai_engine.server import AppServer, Services
+from axiom_ai_engine.voice import (
+    MAX_AUDIO_BYTES,
+    SpeechToText,
+    TextToSpeech,
+    VoiceError,
+    build_stt_args,
+    clean_for_speech,
+    float_samples_to_wav,
+    inspect_wav,
+    speech_chunks,
+)
+
+
+def make_wav(seconds: float = 1.0, rate: int = 16000, channels: int = 1, width: int = 2) -> bytes:
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as writer:
+        writer.setnchannels(channels)
+        writer.setsampwidth(width)
+        writer.setframerate(rate)
+        writer.writeframes(b"\x00" * int(seconds * rate) * channels * width)
+    return buffer.getvalue()
+
+
+# ---- what gets said -------------------------------------------------------------------
+
+
+def test_speech_skips_code_links_and_markdown():
+    text = "## Plan\n\n- **Fix** the `add` function\n- See [the docs](https://example.com/x)\n\n```python\nprint('hi')\n```\nDone at https://example.com/page"
+    spoken = clean_for_speech(text)
+    assert "print" not in spoken and "```" not in spoken and "**" not in spoken and "#" not in spoken
+    assert "https" not in spoken and "the docs" in spoken
+    assert "Fix the add function" in spoken
+    assert "code on screen" in spoken and "a link on screen" in spoken
+
+
+def test_speech_skips_tables_and_long_paths():
+    spoken = clean_for_speech("| a | b |\n| --- | --- |\n| 1 | 2 |\nSaved to C:\\Users\\me\\project\\src\\app.py")
+    assert "---" not in spoken and "a file path on screen" in spoken
+
+
+def test_chunks_are_sentence_sized():
+    text = " ".join(f"Sentence number {index} is here." for index in range(60))
+    chunks = speech_chunks(text, max_chars=120)
+    assert len(chunks) > 5 and all(len(chunk) <= 120 for chunk in chunks)
+    assert " ".join(chunks) == clean_for_speech(text)
+    long_word_run = "word " * 200
+    assert all(len(chunk) <= 120 for chunk in speech_chunks(long_word_run, max_chars=120))
+    assert speech_chunks("```\ncode only\n```") == ["I've put the code on screen."]
+    assert speech_chunks("") == []
+
+
+# ---- recordings -----------------------------------------------------------------------
+
+
+def test_wav_checks():
+    assert inspect_wav(make_wav(2.0))["seconds"] == 2.0
+    with pytest.raises(VoiceError):
+        inspect_wav(b"")
+    with pytest.raises(VoiceError):
+        inspect_wav(b"RIFF0000WAVE" + b"\x00" * 40)
+    with pytest.raises(VoiceError):
+        inspect_wav(b"ID3" + b"\x00" * 100)  # an mp3, not a wav
+    with pytest.raises(VoiceError):
+        inspect_wav(make_wav(0.5, width=1))  # 8-bit
+    with pytest.raises(VoiceError):
+        inspect_wav(b"\x00" * (MAX_AUDIO_BYTES + 1))
+
+
+def test_float_samples_become_wav():
+    data = float_samples_to_wav([0.0, 0.5, -0.5, 2.0], 24000)
+    info = inspect_wav(data)
+    assert info["rate"] == 24000 and info["channels"] == 1
+    with wave.open(io.BytesIO(data)) as reader:
+        assert reader.getnframes() == 4
+
+
+# ---- settings -------------------------------------------------------------------------
+
+
+def test_voice_settings_are_checked():
+    good = validate_settings({**DEFAULT_SETTINGS, "voice_tts": "kokoro", "voice_kokoro_voice": "bf_emma", "voice_language": "JA", "voice_speed": "1.2"})
+    assert good["voice_language"] == "ja" and good["voice_speed"] == 1.2
+    for bad in ({"voice_tts": "cloud"}, {"voice_speed": 5}, {"voice_language": "english!"}, {"voice_kokoro_voice": "../x"}, {"voice_auto_send": "yes"}, {"voice_stt_path": "a\x00b"}):
+        with pytest.raises(SettingsError):
+            validate_settings({**DEFAULT_SETTINGS, **bad})
+
+
+# ---- speech in ------------------------------------------------------------------------
+
+
+def test_whisper_runs_on_loopback_and_off_the_graphics_card_by_default():
+    args = build_stt_args("whisper-server", "ggml.bin", 5000, {**DEFAULT_SETTINGS, "threads": 8})
+    assert args[args.index("--host") + 1] == "127.0.0.1" and "--no-gpu" in args and args[args.index("--threads") + 1] == "8"
+    assert "--no-gpu" not in build_stt_args("whisper-server", "ggml.bin", 5000, {**DEFAULT_SETTINGS, "voice_stt_gpu": True})
+
+
+def test_speech_in_needs_the_right_program(home, tmp_path):
+    stt = SpeechToText(home)
+    with pytest.raises(VoiceError, match="whisper-server"):
+        stt.transcribe(make_wav(), dict(DEFAULT_SETTINGS))
+    wrong = tmp_path / "other.exe"
+    wrong.write_bytes(b"x")
+    model = tmp_path / "ggml.bin"
+    model.write_bytes(b"x")
+    with pytest.raises(VoiceError, match="must point to whisper-server"):
+        stt.transcribe(make_wav(), {**DEFAULT_SETTINGS, "voice_stt_path": str(wrong), "voice_stt_model": str(model)})
+
+
+class FakeWhisper(BaseHTTPRequestHandler):
+    received: list[bytes] = []
+
+    def log_message(self, *args):
+        return
+
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        FakeWhisper.received.append(body)
+        payload = json.dumps({"text": " Hello there. [BLANK_AUDIO] (wind blowing) "}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+
+def test_transcribe_sends_the_recording_and_cleans_the_text(home, monkeypatch):
+    fake = ThreadingHTTPServer(("127.0.0.1", 0), FakeWhisper)
+    threading.Thread(target=fake.serve_forever, daemon=True).start()
+    try:
+        stt = SpeechToText(home)
+        monkeypatch.setattr(stt, "ensure_started", lambda settings: setattr(stt, "port", fake.server_address[1]))
+        audio = make_wav(1.5)
+        result = stt.transcribe(audio, dict(DEFAULT_SETTINGS))
+        assert result["text"] == "Hello there." and result["seconds"] == 1.5
+        body = FakeWhisper.received[-1]
+        assert b'name="file"' in body and audio in body and b'name="response_format"' in body
+        assert not list(home.glob("**/*.wav"))  # recordings are never written to disk
+    finally:
+        fake.shutdown()
+        fake.server_close()
+
+
+# ---- speech out -----------------------------------------------------------------------
+
+
+def test_speech_out_modes(home):
+    tts = TextToSpeech(home)
+    with pytest.raises(VoiceError, match="system voice"):
+        tts.synthesize("hi", {**DEFAULT_SETTINGS, "voice_tts": "system"})
+    with pytest.raises(VoiceError, match="Nothing to say"):
+        tts.synthesize("   ", {**DEFAULT_SETTINGS, "voice_tts": "piper"})
+    with pytest.raises(VoiceError, match="too much"):
+        tts.synthesize("a" * 5000, {**DEFAULT_SETTINGS, "voice_tts": "piper"})
+    with pytest.raises(VoiceError, match="piper.exe"):
+        tts.synthesize("hi", {**DEFAULT_SETTINGS, "voice_tts": "piper"})
+    with pytest.raises(VoiceError, match="kokoro-v1.0.onnx"):
+        tts.synthesize("hi", {**DEFAULT_SETTINGS, "voice_tts": "kokoro"})
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the fake piper is a POSIX script")
+def test_piper_is_run_with_the_text_on_stdin(home, tmp_path):
+    program = tmp_path / "piper"
+    log = tmp_path / "said.txt"
+    program.write_text(
+        f"#!{sys.executable}\n"
+        "import sys, wave\n"
+        "args = sys.argv[1:]\n"
+        "out = args[args.index('--output_file') + 1]\n"
+        f"open({str(log)!r}, 'w').write(sys.stdin.read() + '|' + args[args.index('--length_scale') + 1])\n"
+        "w = wave.open(out, 'wb'); w.setnchannels(1); w.setsampwidth(2); w.setframerate(22050); w.writeframes(b'\\0\\0' * 2205); w.close()\n",
+        encoding="utf-8",
+    )
+    program.chmod(program.stat().st_mode | stat.S_IEXEC)
+    voice = tmp_path / "en_US-lessac-medium.onnx"
+    voice.write_bytes(b"x")
+    data = TextToSpeech(home).synthesize("Hello world", {**DEFAULT_SETTINGS, "voice_tts": "piper", "voice_piper_path": str(program), "voice_piper_model": str(voice), "voice_speed": 1.25})
+    assert inspect_wav(data)["rate"] == 22050
+    assert log.read_text() == "Hello world|0.800"
+
+
+# ---- through the app's API ------------------------------------------------------------
+
+
+@pytest.fixture
+def app(home):
+    services = Services(home)
+    server = AppServer(services)
+    server.start()
+    yield server, services
+    server.stop()
+
+
+def call(server, method, path, payload=None, kind="application/json"):
+    connection = http.client.HTTPConnection("127.0.0.1", server.port, timeout=10)
+    headers = {"Host": f"127.0.0.1:{server.port}", "X-Axiom-Token": server.token}
+    if payload is not None:
+        headers["Content-Type"] = kind
+    connection.request(method, path, body=payload, headers=headers)
+    response = connection.getresponse()
+    data = response.read()
+    connection.close()
+    return response.status, data, dict(response.getheaders())
+
+
+def test_voice_api(app, monkeypatch):
+    server, services = app
+    status, data, _ = call(server, "GET", "/api/voice/status")
+    assert status == 200 and json.loads(data)["speech_out"] == "system"
+
+    status, data, _ = call(server, "POST", "/api/voice/script", json.dumps({"text": "**Hi.** ```x```"}))
+    assert status == 200 and json.loads(data)["chunks"][0].startswith("Hi.")
+
+    # A recording must come as audio/wav, not JSON.
+    assert call(server, "POST", "/api/voice/transcribe", json.dumps({"audio": "x"}))[0] == 415
+    status, data, _ = call(server, "POST", "/api/voice/transcribe", make_wav(), kind="audio/wav")
+    assert status == 400 and "whisper-server" in json.loads(data)["error"]
+
+    monkeypatch.setattr(services.stt, "transcribe", lambda audio, settings: {"text": "open the notes", "seconds": 1.0, "took": 0.1})
+    status, data, _ = call(server, "POST", "/api/voice/transcribe", make_wav(), kind="audio/wav")
+    assert status == 200 and json.loads(data)["text"] == "open the notes"
+    log = (services.home / "audit.jsonl").read_text(encoding="utf-8")
+    assert "voice_heard" in log and "open the notes" not in log  # sizes only, never the words
+
+    monkeypatch.setattr(services.tts, "synthesize", lambda text, settings: make_wav(0.2))
+    status, data, headers = call(server, "POST", "/api/voice/speak", json.dumps({"text": "hello"}))
+    assert status == 200 and headers["Content-Type"] == "audio/wav" and data[:4] == b"RIFF"
+    assert "media-src 'self' blob:" in headers["Content-Security-Policy"]
+
+
+def test_voice_api_needs_token(app):
+    server, _ = app
+    connection = http.client.HTTPConnection("127.0.0.1", server.port, timeout=10)
+    connection.request("POST", "/api/voice/transcribe", body=make_wav(), headers={"Host": f"127.0.0.1:{server.port}", "Content-Type": "audio/wav"})
+    assert connection.getresponse().status == 403
+    connection.close()

@@ -27,7 +27,7 @@ class WindowApi:
     def pick_file(self) -> str:
         import webview
 
-        result = self.window.create_file_dialog(webview.OPEN_DIALOG, file_types=("Models (*.gguf)", "Programs (*.exe)", "All files (*.*)")) if self.window else None
+        result = self.window.create_file_dialog(webview.OPEN_DIALOG, file_types=("All files (*.*)", "Models (*.gguf;*.bin;*.onnx)", "Programs (*.exe)")) if self.window else None
         return str(result[0]) if result else ""
 
 
@@ -59,6 +59,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     finally:
         services.engine.stop()
+        services.stt.stop()
         server.stop()
 
 
