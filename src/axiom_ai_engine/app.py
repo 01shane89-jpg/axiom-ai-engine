@@ -7,9 +7,65 @@ import sys
 import time
 import webbrowser
 
+from pathlib import Path
+
 from . import APP_NAME, __version__
 from .config import data_home
 from .server import AppServer, Services
+
+APP_USER_MODEL_ID = "AxiomIntelligenceSystems.AxiomAIEngine"
+
+
+def window_title(settings: dict) -> str:
+    name = str(settings.get("assistant_name") or "").strip()
+    return f"{name} - {APP_NAME}" if name else APP_NAME
+
+
+def use_own_taskbar_identity() -> None:
+    """Windows groups the window under python.exe (and shows Python's icon) unless the
+    process has its own app id. Must run before the window is created."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_USER_MODEL_ID)
+    except (AttributeError, OSError):
+        pass
+
+
+def set_window_icon(title: str, icon: str, timeout: float = 15.0) -> bool:
+    """Put a .ico on the app window and its taskbar button (Windows only).
+    pywebview's own icon option does nothing on Windows, so this sends WM_SETICON."""
+    if sys.platform != "win32" or not icon or not Path(icon).is_file():
+        return False
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.windll.user32
+    user32.FindWindowW.restype = wintypes.HWND
+    user32.FindWindowW.argtypes = (wintypes.LPCWSTR, wintypes.LPCWSTR)
+    user32.LoadImageW.restype = wintypes.HANDLE
+    user32.LoadImageW.argtypes = (wintypes.HINSTANCE, wintypes.LPCWSTR, wintypes.UINT, ctypes.c_int, ctypes.c_int, wintypes.UINT)
+    user32.SendMessageW.restype = ctypes.c_ssize_t
+    user32.SendMessageW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+    image_icon, load_from_file, wm_seticon = 1, 0x10, 0x80
+    deadline = time.monotonic() + timeout
+    hwnd = None
+    while time.monotonic() < deadline and not hwnd:
+        hwnd = user32.FindWindowW(None, title)
+        if not hwnd:
+            time.sleep(0.2)
+    if not hwnd:
+        return False
+    done = False
+    for which, metric in ((1, 11), (0, 49)):  # ICON_BIG / SM_CXICON, ICON_SMALL / SM_CXSMICON
+        size = user32.GetSystemMetrics(metric)
+        handle = user32.LoadImageW(None, str(icon), image_icon, size, size, load_from_file)
+        if handle:
+            user32.SendMessageW(hwnd, wm_seticon, which, handle)
+            done = True
+    return done
 
 
 def autostart_engine(services: Services) -> bool:
@@ -67,9 +123,12 @@ def main(argv: list[str] | None = None) -> int:
             except ImportError:
                 print("pywebview is not installed, opening in your browser instead.", file=sys.stderr)
             else:
+                settings = services.settings.load()
+                title = window_title(settings)
+                use_own_taskbar_identity()
                 api = WindowApi()
-                api._window = webview.create_window(APP_NAME, server.url, width=1320, height=860, min_size=(900, 600), js_api=api)
-                webview.start(private_mode=True)
+                api._window = webview.create_window(title, server.url, width=1320, height=860, min_size=(900, 600), js_api=api)
+                webview.start(lambda: set_window_icon(title, settings.get("app_icon") or ""), private_mode=True)
                 return 0
         print(f"{APP_NAME} is running at {server.url} (press Ctrl+C to quit)")
         webbrowser.open(server.url)

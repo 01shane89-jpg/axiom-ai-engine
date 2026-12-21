@@ -95,8 +95,9 @@ class Services:
         self.audit = AuditLog(home)
         self.conversations = ConversationStore(home)
         self.projects = ProjectStore(home)
-        self.memory = MemoryStore(home)
-        self.brain = FileIndex(home, self.folders)
+        vault = lambda: self.settings.load().get("memory_vault") or ""  # noqa: E731
+        self.memory = MemoryStore(home, vault)
+        self.brain = FileIndex(home, self.folders, vault)
         self.library = ModelLibrary(home)
         self.skills = SkillLibrary(home)
         self.plugins = PluginBroker(home)
@@ -234,6 +235,7 @@ class Services:
             # Only passages that share at least two words with the question (one for a
             # one-word question), so small talk doesn't drag files into the answer.
             passages = self.brain.search(text, limit=3, min_terms=2)
+            passages += self.brain.follow_links(passages)
         self.audit.record("turn_started", run_id=run.id, conversation_id=conversation_id, chars=len(text), voice=voice)
 
         def on_done(finished: Run, history: list[dict[str, Any]]) -> None:
@@ -310,6 +312,9 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
         if saved["voice_tts"] != "voicea":
             # Your own voice holds several GB of memory while it runs; free it when unused.
             services.tts.voicea.stop()
+        if "memory_vault" in body:
+            services.audit.record("memory_vault_set", on=bool(saved["memory_vault"]))
+            services.brain.poke()  # index the new vault (or forget the old one) now
         return saved
 
     @route("POST", "/api/engine/start")
@@ -475,7 +480,7 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
 
     @route("POST", "/api/memory")
     def set_memory(body: dict, query: dict) -> Any:
-        text = services.memory.save(body.get("text"))
+        text = services.memory.merge(body.get("text")) if body.get("merge") is True else services.memory.save(body.get("text"))
         services.audit.record("memory_edited", scope="always", chars=len(text))
         return {"memory": text}
 
@@ -588,7 +593,7 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
         kokoro_ready = bool(settings["voice_kokoro_model"] and settings["voice_kokoro_voices"]) and kokoro_available()
         names = services.tts.kokoro_voices(settings) if kokoro_ready else []
         return {
-            "current": {"voice_tts": settings["voice_tts"], "voice_kokoro_voice": settings["voice_kokoro_voice"]},
+            "current": {"voice_tts": settings["voice_tts"], "voice_kokoro_voice": settings["voice_kokoro_voice"], "voice_indonesian_model": settings["voice_indonesian_model"]},
             "kokoro": {"ready": bool(names), "voices": [describe_kokoro_voice(name) for name in names]},
             "voicea": {"configured": bool(settings["voice_voicea_python"] and settings["voice_voicea_folder"]), **services.tts.voicea.status()},
         }

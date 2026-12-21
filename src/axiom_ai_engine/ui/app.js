@@ -301,18 +301,25 @@ $("open-memory").addEventListener("click", async () => {
   chatBox.value = "";
   chatBox.placeholder = chat ? "- Kelsea is spelled K-E-L-S-E-A" : "Start or open a chat to keep facts for it.";
   $("memory-always").value = state.data?.memory || "";
+  $("memory-vault").value = state.data?.settings?.memory_vault || "";
   $("memory-error").textContent = "";
   if (chat) {
     try { chatBox.value = (await api("GET", `/api/conversations/${chat.id}`)).memory || ""; } catch (error) { $("memory-error").textContent = error.message; }
   }
   $("memory-dialog").showModal();
 });
+$("memory-vault-browse").addEventListener("click", async () => { const path = await pickWith("pick_folder"); if (path) $("memory-vault").value = path; });
 $("memory-save").addEventListener("click", async (event) => {
   event.preventDefault();
   const chat = currentChat();
   try {
     if (chat) await api("POST", `/api/conversations/${chat.id}/memory`, { text: $("memory-chat").value });
-    await api("POST", "/api/memory", { text: $("memory-always").value });
+    const vault = $("memory-vault").value.trim();
+    const vaultChanged = vault !== (state.data?.settings?.memory_vault || "");
+    // Set the vault first: the "All chats" facts then live in its note. When the vault
+    // changes, the facts shown here are added to that note rather than replacing it.
+    if (vaultChanged) await api("POST", "/api/settings", { memory_vault: vault });
+    await api("POST", "/api/memory", { text: $("memory-always").value, merge: vaultChanged });
     $("memory-dialog").close();
     await refresh();
   } catch (error) { $("memory-error").textContent = error.message; }
@@ -342,14 +349,22 @@ async function deleteConversation(id) {
   await refresh();
 }
 
+// The assistant's name (Settings > Assistant). The lead agent speaks under this name.
+function assistantName() { return (state.data?.settings?.assistant_name || "").trim(); }
+function aboutLine() {
+  const name = assistantName();
+  const full = (state.data?.settings?.assistant_full_name || "").trim();
+  return name && full ? `${name} stands for ${full}, the analyst that runs entirely on this computer. ` : "";
+}
+
 function renderConversation(conversation) {
   const box = $("messages");
   box.replaceChildren();
   $("chat-title").textContent = conversation ? conversation.title : "New chat";
   if (!conversation || !conversation.turns.length) {
     box.append(el("div", { class: "empty" },
-      el("h2", { text: "What should we work on?" }),
-      el("p", { text: "Add a folder on the left, then ask a question, ask for a document, or ask the team to write code. A lead agent plans the work and hands jobs to explorer, coder and reviewer helpers. Commands only run after you allow them." })));
+      el("h2", { text: assistantName() ? `Hi, I'm ${assistantName()}. What should we work on?` : "What should we work on?" }),
+      el("p", { text: `${aboutLine()}Add a folder on the left, then ask a question, ask for a document, or ask the team to write code. ${assistantName() || "A lead agent"} plans the work and hands jobs to explorer, coder and reviewer helpers. Commands only run after you allow them.` })));
     return;
   }
   for (const turn of conversation.turns) {
@@ -380,7 +395,7 @@ class TurnView {
   }
 
   agentTag(agent) {
-    return el("span", { class: `agent-tag ${agent === "lead" ? "lead" : ""}`, text: agent || "lead" });
+    return el("span", { class: `agent-tag ${agent === "lead" ? "lead" : ""}`, text: (!agent || agent === "lead") ? (assistantName() || "lead") : agent });
   }
 
   step(node) {
@@ -659,6 +674,9 @@ function fillSettings() {
   $("model_thinking").checked = Boolean(settings.model_thinking);
   $("auto_context").checked = settings.auto_context !== false;
   $("engine_autostart").checked = settings.engine_autostart !== false;
+  $("assistant_name").value = settings.assistant_name || "";
+  $("assistant_full_name").value = settings.assistant_full_name || "";
+  $("app_icon").value = settings.app_icon || "";
   toggleEngineRows();
   renderModels();
   fillVoiceSettings();
@@ -721,6 +739,7 @@ $("external-model-load").addEventListener("click", async () => {
 });
 $("engine-browse").addEventListener("click", async () => { const path = await pickWith("pick_file"); if (path) $("engine-path").value = path; });
 $("model-browse").addEventListener("click", async () => { const path = await pickWith("pick_file"); if (path) $("model-path").value = path; });
+$("app-icon-browse").addEventListener("click", async () => { const path = await pickWith("pick_file"); if (path) $("app_icon").value = path; });
 $("model-add").addEventListener("click", () => addModel($("model-path").value));
 $("model-scan").addEventListener("click", async () => {
   const results = $("scan-results");
@@ -746,6 +765,9 @@ async function saveSettings() {
   body.model_thinking = $("model_thinking").checked;
   body.auto_context = $("auto_context").checked;
   body.engine_autostart = $("engine_autostart").checked;
+  body.assistant_name = $("assistant_name").value;
+  body.assistant_full_name = $("assistant_full_name").value;
+  body.app_icon = $("app_icon").value;
   Object.assign(body, voiceSettingsBody());
   try {
     await api("POST", "/api/settings", body);
@@ -890,6 +912,15 @@ async function renderVoices() {
     kokoro.append(el("details", { open: language === "American English" || language === "British English" || items.some((item) => item.name === current.voice_kokoro_voice) }, el("summary", { text: `${language} · ${items.length}` }), list));
   }
   box.append(kokoro);
+  const indonesian = el("section", { class: "card" }, el("h3", { text: "Indonesian" }));
+  if (current.voice_indonesian_model) {
+    const play = el("button", { class: "ghost", type: "button", text: "▶ Try it", "aria-label": "Try the Indonesian voice" });
+    play.addEventListener("click", () => tryVoice(play, "Halo, apa kabar? Saya siap membantu Anda hari ini.", { voice_tts: "piper" }));
+    indonesian.append(el("p", { class: "hint", text: "Replies in Indonesian are read with this voice automatically, whatever voice you pick above." }), play);
+  } else {
+    indonesian.append(el("p", { class: "hint", text: "Not set up. Add a Piper Indonesian voice in Settings > Voice to have Indonesian replies read aloud in Indonesian." }));
+  }
+  box.append(indonesian);
   const windows = el("ul", { class: "voice-list" },
     voiceRow({ id: "voice-system", label: "Windows voice", detail: "Built into Windows. Pick which one in Settings > Voice.", checked: current.voice_tts === "system", onpick: () => useVoice({ voice_tts: "system" }) }),
     voiceRow({ id: "voice-off", label: "No spoken answers", checked: current.voice_tts === "off", onpick: () => useVoice({ voice_tts: "off" }) }));
@@ -1373,7 +1404,7 @@ $("speak-toggle").addEventListener("click", async () => {
   } catch (error) { alertInline(error.message); }
 });
 
-const VOICE_TEXT_FIELDS = ["voice_stt_path", "voice_stt_model", "voice_language", "voice_piper_path", "voice_piper_model", "voice_kokoro_model", "voice_kokoro_voices", "voice_kokoro_voice", "voice_voicea_python", "voice_voicea_folder", "voice_voicea_speaker"];
+const VOICE_TEXT_FIELDS = ["voice_stt_path", "voice_stt_model", "voice_language", "voice_piper_path", "voice_piper_model", "voice_indonesian_model", "voice_kokoro_model", "voice_kokoro_voices", "voice_kokoro_voice", "voice_voicea_python", "voice_voicea_folder", "voice_voicea_speaker"];
 const VOICE_CHECK_FIELDS = ["voice_stt_gpu", "voice_auto_send", "voice_speak_replies", "voice_barge_in", "voice_voicea_gpu", "voice_fast_stt"];
 
 function fillSystemVoices(selected) {
@@ -1388,7 +1419,11 @@ if ("speechSynthesis" in window) window.speechSynthesis.addEventListener("voices
 
 function toggleVoiceRows() {
   const mode = $("voice_tts").value;
-  for (const row of document.querySelectorAll("[data-tts]")) row.hidden = row.dataset.tts !== mode;
+  for (const row of document.querySelectorAll("[data-tts]")) {
+    // A row can belong to several voice types, and piper.exe is also needed by the Indonesian voice.
+    const modes = row.dataset.tts.split(" ");
+    row.hidden = !(modes.includes(mode) || (modes.includes("indonesian") && $("voice_indonesian_model").value.trim()));
+  }
 }
 
 async function fillVoiceSettings() {
@@ -1419,6 +1454,7 @@ function voiceSettingsBody() {
 }
 
 $("voice_tts").addEventListener("change", toggleVoiceRows);
+$("voice_indonesian_model").addEventListener("input", toggleVoiceRows);
 for (const button of document.querySelectorAll("[data-pick]")) {
   button.addEventListener("click", async () => { const path = await pickWith("pick_file"); if (path) $(button.dataset.pick).value = path; });
 }

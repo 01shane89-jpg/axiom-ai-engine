@@ -33,7 +33,7 @@ from typing import Any, Callable
 from uuid import uuid4
 
 from .audit import AuditLog
-from .brain import FileIndex
+from .brain import VAULT_ID, FileIndex
 from .commands import CommandRequest, CommandRunner
 from .folders import FileTools, FolderError, FolderGrant, FolderRegistry
 from .llm import ChatClient, LLMError
@@ -383,7 +383,12 @@ class AgentTeam:
 
     def prompt(self, role: str) -> str:
         extra = self.extras()
-        return system_prompt(role, self.folders.list(), files_on=extra["files_on"], skills=extra["skills"], plugin_names=extra["plugin_names"])
+        name = str(self.settings.get("assistant_name") or "").strip()
+        full = str(self.settings.get("assistant_full_name") or "").strip()
+        intro = ""
+        if role == "lead" and name:
+            intro = f"Your name is {name}" + (f", short for {full}" if full else "") + f". When the person says {name}, they mean you.\n"
+        return intro + system_prompt(role, self.folders.list(), files_on=extra["files_on"], skills=extra["skills"], plugin_names=extra["plugin_names"])
 
     # ---- the loop ------------------------------------------------------------------
     def run_loop(self, role: str, messages: list[dict[str, Any]], run: Run, agent: str, *, stream: bool = False) -> str:
@@ -469,9 +474,10 @@ class AgentTeam:
         path = str(args.get("path") or ".")
         if name == "find_passages" and self.brain is not None:
             folder_ids = [folder] if folder else None
-            if folder:
+            if folder and folder != VAULT_ID:
                 self.folders.get(folder)  # unknown ids are refused like every other tool
             hits = self.brain.search(str(args.get("query") or ""), folder_ids, limit=6)
+            hits += self.brain.follow_links(hits)
             body = json.dumps(hits, ensure_ascii=False)
             self._budget(run, len(body.encode("utf-8")))
             wrapped, signals = wrap_untrusted("the file brain", body)
@@ -650,7 +656,7 @@ VOICE_RULES = (
     "\n\nThe person is talking with you out loud in conversation mode, and your answer will be "
     "spoken. Answer in one to three short sentences in plain spoken words: no lists, tables, "
     "headings, code or links, unless they ask for detail or for something to be written down "
-    "(then write it to a draft and say where it is)."
+    "(then write it to a draft and say where it is). Answer in the language the person spoke."
 )
 
 
@@ -669,7 +675,7 @@ def memory_block(always: str, chat: str) -> str:
     return "\n".join(parts)
 
 
-CONTEXT_CHARS = 2400
+CONTEXT_CHARS = 3600
 
 
 def context_note(passages: list[dict[str, Any]]) -> str:
@@ -679,7 +685,8 @@ def context_note(passages: list[dict[str, Any]]) -> str:
     lines = []
     used = 0
     for hit in passages:
-        piece = f"[{hit['folder']}/{hit['path']} lines {hit['lines']}]\n{hit['text']}"
+        linked = f", linked from {hit['linked_from']}" if hit.get("linked_from") else ""
+        piece = f"[{hit['folder']}/{hit['path']} lines {hit['lines']}{linked}]\n{hit['text']}"
         if used + len(piece) > CONTEXT_CHARS:
             break
         lines.append(piece)

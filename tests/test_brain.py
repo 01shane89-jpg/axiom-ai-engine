@@ -143,7 +143,7 @@ def test_best_passages_ride_along_with_the_question_and_are_not_saved(app, works
 def test_context_note_stays_small():
     hits = [{"folder": "f", "path": f"p{n}.md", "lines": "1-9", "text": "x" * 900} for n in range(5)]
     note = context_note(hits)
-    assert note.count("lines 1-9") == 2  # 2,400 characters fit two passages of 900
+    assert note.count("lines 1-9") == 3  # 3,600 characters fit three passages of 900
     assert context_note([]) == ""
 
 

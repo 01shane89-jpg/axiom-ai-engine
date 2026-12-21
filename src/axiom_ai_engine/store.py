@@ -7,7 +7,7 @@ import re
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from uuid import uuid4
 
 from .fileio import atomic_write_json
@@ -42,30 +42,94 @@ def add_fact(memory: str, fact: Any) -> str:
     return clean_memory("\n".join(lines))
 
 
-class MemoryStore:
-    """Facts kept for every chat ("All chats" memory), in memory.txt."""
+VAULT_NOTE = "Axiom Memory.md"
+VAULT_HEADER = "---\ntags: [axiom-memory]\n---\n# Axiom Memory\n\nFacts the Axiom AI Engine keeps for every chat. Edit freely: one fact per line. Link people and topics with [[Note name]] so it can pull those notes in too.\n\n"
 
-    def __init__(self, home: Path) -> None:
-        self.path = home / "memory.txt"
+
+class MemoryStore:
+    """Facts kept for every chat ("All chats" memory).
+
+    Without a vault they live in memory.txt in the engine's data folder. With an
+    Obsidian vault set, they live in the note "Axiom Memory.md" in that vault, so the
+    person can read and edit them in Obsidian (and on their phone if the vault syncs).
+    """
+
+    def __init__(self, home: Path, vault: Callable[[], str] | None = None) -> None:
+        self.local = home / "memory.txt"
+        self._vault = vault or (lambda: "")
         self._lock = threading.Lock()
 
-    def load(self) -> str:
+    @property
+    def path(self) -> Path:
+        vault = self._vault()
+        if vault and Path(vault).is_dir():
+            return Path(vault) / VAULT_NOTE
+        return self.local
+
+    def _read(self, path: Path) -> str:
         try:
-            return clean_memory(self.path.read_text(encoding="utf-8"))
+            text = path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
             return ""
+        if path.name == VAULT_NOTE:
+            text = _strip_note(text)
+        return clean_memory(text)
+
+    def load(self) -> str:
+        path = self.path
+        if path != self.local and not path.exists():
+            # First time with a vault: the facts kept so far move into the note.
+            local = self._read(self.local)
+            if local:
+                with self._lock:
+                    self._write(path, local)
+            return local
+        return self._read(path)
+
+    def _write(self, path: Path, text: str) -> None:
+        if path.name == VAULT_NOTE:
+            body = VAULT_HEADER + (text + "\n" if text else "")
+        else:
+            body = text + ("\n" if text else "")
+        path.write_text(body, encoding="utf-8")
 
     def save(self, text: Any) -> str:
         text = clean_memory(text)
         with self._lock:
-            self.path.write_text(text + ("\n" if text else ""), encoding="utf-8")
+            self._write(self.path, text)
         return text
 
-    def add(self, fact: Any) -> str:
+    def merge(self, text: Any) -> str:
+        """Add each line not already kept (used when a vault is first chosen, so neither
+        the vault's note nor the facts kept so far are lost)."""
+        current = self.load()
         with self._lock:
-            text = add_fact(self.load(), fact)
-            self.path.write_text(text + "\n", encoding="utf-8")
+            for line in clean_memory(text).split("\n"):
+                if line:
+                    try:
+                        current = add_fact(current, line)
+                    except ValueError:
+                        continue
+            self._write(self.path, current)
+        return current
+
+    def add(self, fact: Any) -> str:
+        current = self.load()
+        with self._lock:
+            text = add_fact(current, fact)
+            self._write(self.path, text)
         return text
+
+
+def _strip_note(text: str) -> str:
+    """The facts in an Obsidian note: no frontmatter, headings or the intro line."""
+    lines = text.replace("\r", "").split("\n")
+    if lines and lines[0].strip() == "---":
+        end = next((index for index in range(1, len(lines)) if lines[index].strip() == "---"), None)
+        if end is not None:
+            lines = lines[end + 1:]
+    kept = [line for line in lines if line.strip() and not line.lstrip().startswith("#") and not line.startswith("Facts the Axiom AI Engine keeps")]
+    return "\n".join(kept)
 
 
 def clean_name(value: Any, what: str) -> str:
