@@ -152,6 +152,15 @@
       <label>Full name<input id="assistant_full_name" type="text" maxlength="80" placeholder="Axiom Synthetic Analyst Module"></label>
       <label>App icon (.ico, Windows; applies at next start)<span class="row"><input id="app_icon" type="text" placeholder="Full path to a .ico file"><button id="app-icon-browse" type="button" class="ghost">Browse…</button></span></label>
     </section>
+    <section class="card" id="training-card">
+      <h3>Rules and tests</h3>
+      <p class="hint">The rules note is a note in your memory vault with how you want work done. It goes into every answer. Tests check the answers against ideal ones, so you can see whether a change helped.</p>
+      <label>Rules note in the vault<input id="rules_note" type="text" maxlength="120" placeholder="Sam Rules.md"></label>
+      <label>Tests folder (empty = the app's own tests folder)<input id="tests_folder" type="text" placeholder="Full path to a folder of test notes"></label>
+      <div class="row"><button id="tests-run" type="button" class="ghost">Run the tests</button><button id="tests-stop" type="button" class="ghost" hidden>Stop</button></div>
+      <p id="tests-status" class="hint" role="status" aria-live="polite"></p>
+      <div id="tests-results"></div>
+    </section>
     <section class="card" id="voice-card">
       <h3>Voice</h3>
       <p class="hint">Everything runs on this computer. Recordings are turned into text and never saved.</p>

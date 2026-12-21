@@ -677,6 +677,9 @@ function fillSettings() {
   $("assistant_name").value = settings.assistant_name || "";
   $("assistant_full_name").value = settings.assistant_full_name || "";
   $("app_icon").value = settings.app_icon || "";
+  $("rules_note").value = settings.rules_note || "";
+  $("tests_folder").value = settings.tests_folder || "";
+  renderTests();
   toggleEngineRows();
   renderModels();
   fillVoiceSettings();
@@ -768,6 +771,8 @@ async function saveSettings() {
   body.assistant_name = $("assistant_name").value;
   body.assistant_full_name = $("assistant_full_name").value;
   body.app_icon = $("app_icon").value;
+  body.rules_note = $("rules_note").value;
+  body.tests_folder = $("tests_folder").value;
   Object.assign(body, voiceSettingsBody());
   try {
     await api("POST", "/api/settings", body);
@@ -781,6 +786,52 @@ $("settings-save").addEventListener("click", async (event) => {
   event.preventDefault();
   if (await saveSettings()) $("settings-dialog").close();
 });
+
+// ---- rules and tests ----------------------------------------------------------------
+let testsTimer = null;
+const pct = (value) => `${Math.round((value || 0) * 100)}%`;
+
+async function renderTests() {
+  let data;
+  try { data = await api("GET", "/api/tests"); } catch (error) { $("tests-status").textContent = error.message; return; }
+  const run = data.state || {};
+  const running = run.state === "running";
+  $("tests-run").disabled = running || !data.tests.length;
+  $("tests-stop").hidden = !running;
+  let status = `${data.tests.length} tests in ${data.folder}.`;
+  if (running) status = `Running test ${run.done + 1} of ${run.count} (${run.current})…`;
+  else if (run.state === "failed") status = `The test run failed: ${run.error}`;
+  if (data.problems.length) status += ` ${data.problems.join(" ")}`;
+  $("tests-status").textContent = status;
+  const box = $("tests-results");
+  box.replaceChildren();
+  const last = data.results[0];
+  if (last) {
+    const detail = await api("GET", `/api/tests/results/${last.id}`).catch(() => null);
+    box.append(el("p", { text: `Last run ${new Date(last.finished).toLocaleString()} on ${last.model || "the model"}: score ${pct(last.score)} (checks ${pct(last.checks)}, grade ${Number(last.grade || 0).toFixed(1)} of 5)${last.stopped ? ", stopped early" : ""}.` }));
+    if (data.results.length > 1) {
+      box.append(el("p", { class: "hint", text: "Earlier: " + data.results.slice(1, 6).map((item) => `${pct(item.score)} (${new Date(item.finished).toLocaleDateString()})`).join(", ") }));
+    }
+    if (detail) {
+      const list = el("ul", { class: "tests-list" });
+      for (const row of detail.tests) {
+        const problems = [...row.checks.missing.map((item) => `missing ${item}`), ...row.checks.found_banned.map((item) => `said ${item}`)];
+        const line = `${row.id} ${pct(row.score)}${row.mark ? ` · grade ${row.mark}` : ""}${problems.length ? ` · ${problems.join("; ")}` : ""}${row.reason ? ` · ${row.reason}` : ""}${row.error ? ` · ${row.error}` : ""}`;
+        const item = el("li", {}, el("details", {}, el("summary", { text: line }), el("pre", { class: "test-answer", text: row.answer || "(no answer)" })));
+        list.append(item);
+      }
+      box.append(list);
+    }
+  }
+  clearTimeout(testsTimer);
+  if (running && $("settings-dialog").open) testsTimer = setTimeout(renderTests, 3000);
+}
+$("tests-run").addEventListener("click", async () => {
+  if (!(await saveSettings())) return;
+  try { await api("POST", "/api/tests/run", {}); } catch (error) { $("tests-status").textContent = error.message; return; }
+  renderTests();
+});
+$("tests-stop").addEventListener("click", async () => { await api("POST", "/api/tests/stop", {}); renderTests(); });
 
 // ---- activity ------------------------------------------------------------------
 // ---- skills & plugins -------------------------------------------------------------

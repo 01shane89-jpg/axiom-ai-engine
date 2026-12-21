@@ -52,6 +52,7 @@ ROLE_TOOLS: dict[str, list[str]] = {
     "reviewer": READ_TOOLS + ["run_command"],
 }
 CODE_TOOLS = {"write_file", "edit_file", "run_command"}
+WRITE_TOOLS = CODE_TOOLS | {"write_draft"}
 FOLDER_TOOLS = set(READ_TOOLS) | {"write_draft"} | CODE_TOOLS
 MAX_JOBS_PER_DELEGATION = 4
 MAX_HELPER_REPORT_CHARS = 6000
@@ -317,7 +318,10 @@ class AgentTeam:
         plugins: PluginBroker | None = None,
         remember: Callable[[str, str], str] | None = None,
         brain: FileIndex | None = None,
+        read_only: bool = False,
     ) -> None:
+        # read_only: no tool that changes anything (used for test runs).
+        self.read_only = read_only
         self.remember = remember
         self.brain = brain
         self.skills = skills
@@ -375,8 +379,10 @@ class AgentTeam:
     def tools(self, role: str) -> list[dict[str, Any]]:
         extra = self.extras()
         tools = tools_for(role, self.folders.list(), files_on=extra["files_on"], skills_on=bool(extra["skills"]), extra=extra["specs"])
-        if self.remember is None:
+        if self.remember is None or self.read_only:
             tools = [tool for tool in tools if tool["function"]["name"] != "remember"]
+        if self.read_only:
+            tools = [tool for tool in tools if tool["function"]["name"] not in WRITE_TOOLS]
         if self.brain is None or not self.brain.available:
             tools = [tool for tool in tools if tool["function"]["name"] != "find_passages"]
         return tools
@@ -506,6 +512,8 @@ class AgentTeam:
         if name == "file_info":
             result = self.files.file_info(folder, path)
             return json.dumps(result), f"Checked {result['path']}", {}
+        if self.read_only and name in WRITE_TOOLS:
+            raise FolderError("This is a test run: nothing may be changed.")
         if name == "write_draft":
             result = self.files.write_draft(folder, str(args.get("name") or ""), str(args.get("content") or ""))
             return json.dumps(result), f"Saved draft {result['path']} ({_kb(result['bytes_written'])})", {"path": result["path"]}
@@ -663,6 +671,16 @@ VOICE_RULES = (
 VOICE_NOTE = "\n\n(Said out loud in conversation mode: reply in one to three short spoken sentences.)"
 
 
+def rules_block(rules: str) -> str:
+    """The person's standing rules (their rules note), put in the lead's instructions."""
+    if not rules:
+        return ""
+    return (
+        "\n\nThe person's standing rules for how to work. They wrote these themselves; follow them "
+        "in every answer, and load the skill a rule names when the task matches it:\n" + rules
+    )
+
+
 def memory_block(always: str, chat: str) -> str:
     """Remembered facts, put in the lead's instructions on every turn."""
     if not (always or chat):
@@ -707,16 +725,26 @@ def lead_system(team: AgentTeam, memory: str = "", voice: bool = False) -> str:
     return team.prompt("lead") + memory + (VOICE_RULES if voice else "")
 
 
-def run_turn(team: AgentTeam, run: Run, history: list[dict[str, Any]], text: str, on_done: Callable[[Run, list[dict[str, Any]]], None], *, voice: bool = False, memory: str = "", passages: list[dict[str, Any]] | None = None) -> None:
+def skill_note(skills: list[tuple[str, str]]) -> str:
+    """Skills that match this message, with their instructions, for this turn only."""
+    if not skills:
+        return ""
+    parts = [f"\n\n(This task matches the skill '{name}'. Follow its instructions:)\n{text}" for name, text in skills]
+    return "".join(parts)
+
+
+def run_turn(team: AgentTeam, run: Run, history: list[dict[str, Any]], text: str, on_done: Callable[[Run, list[dict[str, Any]]], None], *, voice: bool = False, memory: str = "", passages: list[dict[str, Any]] | None = None, skills: list[tuple[str, str]] | None = None) -> None:
     """Run the lead agent for one message. Called on a background thread."""
 
     system = lead_system(team, memory, voice)
     # Models follow a reminder next to the question far better than one in the system
     # prompt, so a spoken turn also carries a short note. It is taken off again before
     # the conversation is saved.
-    user_message = {"role": "user", "content": text + context_note(passages or []) + (VOICE_NOTE if voice else "")}
+    user_message = {"role": "user", "content": text + skill_note(skills or []) + context_note(passages or []) + (VOICE_NOTE if voice else "")}
     messages = [{"role": "system", "content": system}, *history, user_message]
     run.emit("started")
+    for name, _text in skills or []:
+        run.emit("step", agent="lead", tool="use_skill", ok=True, summary=f"Matched the {_short(name, 40)} skill")
     if passages:
         where = ", ".join(f"{hit['folder']}/{hit['path']}:{hit['lines']}" for hit in passages)
         run.emit("step", agent="lead", tool="find_passages", ok=True, summary=f"Looked in the file brain: {where}")
