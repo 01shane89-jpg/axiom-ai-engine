@@ -24,9 +24,12 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # Which model to use on the external server (its id, e.g. "qwen3.5-9b"). Empty = the
     # first one the server lists.
     "external_model": "",
+    "theme": "light",  # light | gray | dark, the same three as OSAP
     "active_model_id": "",
     "context_size": 16384,
-    "gpu_layers": 99,
+    # -1 = auto: llama.cpp fits as many layers on the graphics card as its free memory
+    # allows and keeps the rest in normal memory. A number forces that many layers.
+    "gpu_layers": -1,
     # For mixture-of-experts models (Qwen3 Coder 30B A3B, gpt-oss): how many layers keep
     # their experts in normal memory instead of the graphics card. Lets a big model run
     # on an 8 GB card. 0 = everything on the card.
@@ -67,7 +70,7 @@ TTS_MODES = ("system", "piper", "kokoro", "off")
 
 SETTING_LIMITS: dict[str, tuple[int, int]] = {
     "context_size": (2048, 262144),
-    "gpu_layers": (0, 999),
+    "gpu_layers": (-1, 999),
     "cpu_moe_layers": (0, 200),
     "threads": (0, 256),
     "max_output_tokens": (64, 32768),
@@ -136,6 +139,8 @@ def validate_settings(value: dict[str, Any]) -> dict[str, Any]:
     if not 0.0 <= temperature <= 2.0:
         raise SettingsError("temperature must be between 0 and 2.")
     result["temperature"] = temperature
+    if result.get("theme") not in {"light", "gray", "dark"}:
+        result["theme"] = "light"
     _validate_voice(result)
     return result
 

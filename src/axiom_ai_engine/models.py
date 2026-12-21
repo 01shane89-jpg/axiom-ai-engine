@@ -45,9 +45,78 @@ def is_gguf(path: Path) -> bool:
         return False
 
 
+_GGUF_SCALARS = {0: "<B", 1: "<b", 2: "<H", 3: "<h", 4: "<I", 5: "<i", 6: "<f", 7: "<?", 10: "<Q", 11: "<q", 12: "<d"}
+
+
+def gguf_block_count(path: Path) -> int:
+    """Read '<arch>.block_count' (number of layers) from a GGUF header. 0 if not found."""
+    import struct
+
+    def read(stream, fmt):
+        size = struct.calcsize(fmt)
+        data = stream.read(size)
+        if len(data) != size:
+            raise ValueError("short read")
+        return struct.unpack(fmt, data)[0]
+
+    def read_str(stream):
+        length = read(stream, "<Q")
+        if length > 1 << 20:
+            raise ValueError("bad string")
+        return stream.read(length).decode("utf-8", "replace")
+
+    def skip(stream, kind):
+        if kind == 8:
+            read_str(stream)
+        elif kind == 9:
+            inner, count = read(stream, "<I"), read(stream, "<Q")
+            if inner in _GGUF_SCALARS:
+                stream.seek(struct.calcsize(_GGUF_SCALARS[inner]) * count, 1)
+            else:
+                for _ in range(count):
+                    skip(stream, inner)
+        elif kind in _GGUF_SCALARS:
+            read(stream, _GGUF_SCALARS[kind])
+        else:
+            raise ValueError("unknown type")
+
+    try:
+        with path.open("rb") as stream:
+            if stream.read(4) != GGUF_MAGIC:
+                return 0
+            read(stream, "<I")
+            read(stream, "<Q")
+            pairs = read(stream, "<Q")
+            for _ in range(min(pairs, 10000)):
+                key = read_str(stream)
+                kind = read(stream, "<I")
+                if key.endswith(".block_count") and kind in (4, 5, 10, 11):
+                    return int(read(stream, _GGUF_SCALARS[kind]))
+                skip(stream, kind)
+    except (OSError, ValueError):
+        return 0
+    return 0
+
+
 def default_search_folders() -> list[Path]:
     home = Path.home()
     return [path for path in (home / ".lmstudio" / "models", home / ".cache" / "lm-studio" / "models", home / "models") if path.is_dir()]
+
+
+def find_llama_server(extra: list[Path] | None = None) -> str:
+    """Look for llama-server in the usual places the engine's own setup puts it."""
+    names = {"llama-server.exe", "llama-server"}
+    roots = list(extra or []) + [Path("C:/AxiomAIEngine/llama"), Path.home() / "AxiomAIEngine" / "llama", Path.home() / "llama.cpp"]
+    for root in roots:
+        if not root.is_dir():
+            continue
+        for directory, folders, files in os.walk(root, followlinks=False):
+            for name in files:
+                if name.lower() in names:
+                    return str(Path(directory) / name)
+            if directory.count(os.sep) - str(root).count(os.sep) >= 3:
+                folders[:] = []
+    return ""
 
 
 def find_gguf_files(folder: Path, limit: int = 500) -> list[dict]:

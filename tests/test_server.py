@@ -94,3 +94,18 @@ def test_bad_bodies_are_refused(app):
     assert request(server, "POST", "/api/settings", {"engine_mode": "external", "external_url": "http://10.0.0.5:1234"})[0] == 400
     assert request(server, "POST", "/api/folders", {"path": "relative", "mode": "read"})[0] == 400
     assert request(server, "GET", "/api/conversations/c../../etc")[0] == 404
+
+
+def test_theme_is_saved_and_served_without_a_flash(app):
+    server, services, _ = app
+    status, data, _ = request(server, "GET", "/", token=False)
+    assert b'data-theme="light"' in data
+    status, body, _ = request(server, "POST", "/api/settings", {"theme": "dark"})
+    assert status == 200 and json.loads(body)["theme"] == "dark"
+    _, data, _ = request(server, "GET", "/", token=False)
+    assert b'data-theme="dark"' in data
+    status, body, _ = request(server, "POST", "/api/settings", {"theme": "neon"})
+    assert json.loads(body)["theme"] == "light"
+    for path, kind in [("/logo.png", "image/png"), ("/plex-sans.woff2", "font/woff2"), ("/plex-mono.woff2", "font/woff2")]:
+        status, data, headers = request(server, "GET", path, token=False)
+        assert status == 200 and headers["Content-Type"] == kind and len(data) > 1000
