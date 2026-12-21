@@ -61,6 +61,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     finally:
         services.jobs.stop()
+        services.plugins.stop_all()
         services.engine.stop()
         services.stt.stop()
         server.stop()
