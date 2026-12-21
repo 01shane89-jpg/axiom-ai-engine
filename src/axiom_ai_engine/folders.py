@@ -23,7 +23,7 @@ import time
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import Any
+from typing import Any, Callable
 from uuid import uuid4
 
 from .fileio import atomic_write_bytes, atomic_write_json, is_link_or_junction
@@ -60,10 +60,33 @@ class FolderGrant:
     created_at: str
 
 
+VAULT_ID = "vault"
+
+
 class FolderRegistry:
-    def __init__(self, home: Path) -> None:
+    def __init__(self, home: Path, vault: Callable[[], str] | None = None) -> None:
         self.path = home / "folders.json"
         self._lock = threading.Lock()
+        # The memory vault (an Obsidian vault, Settings > Memory). The AI may read it
+        # like a read-only folder; it is not listed in the sidebar's folders.
+        self._vault = vault or (lambda: "")
+
+    def vault_grant(self, grants: list[FolderGrant] | None = None) -> FolderGrant | None:
+        vault = str(self._vault() or "").strip()
+        if not vault:
+            return None
+        root = Path(vault)
+        if not root.is_absolute() or is_link_or_junction(root) or not root.is_dir():
+            return None
+        if any(Path(grant.path) == root for grant in (grants if grants is not None else self.list())):
+            return None  # the person also added it as a folder: use that grant
+        return FolderGrant(id=VAULT_ID, path=str(root), mode="read", label="Memory vault", created_at="")
+
+    def for_agents(self) -> list[FolderGrant]:
+        """The folders the AI may use: the approved folders plus the memory vault."""
+        grants = self.list()
+        vault = self.vault_grant(grants)
+        return grants + ([vault] if vault else [])
 
     def _load(self) -> list[FolderGrant]:
         if not self.path.exists():
@@ -79,7 +102,7 @@ class FolderRegistry:
             return self._load()
 
     def get(self, folder_id: str) -> FolderGrant:
-        for grant in self.list():
+        for grant in self.for_agents():
             if grant.id == folder_id:
                 return grant
         raise FolderError(f"No approved folder with id '{folder_id}'. Use one of the folder ids you were given.")

@@ -33,9 +33,9 @@ from typing import Any, Callable
 from uuid import uuid4
 
 from .audit import AuditLog
-from .brain import VAULT_ID, FileIndex
+from .brain import FileIndex
 from .commands import CommandRequest, CommandRunner
-from .folders import FileTools, FolderError, FolderGrant, FolderRegistry
+from .folders import VAULT_ID, FileTools, FolderError, FolderGrant, FolderRegistry
 from .llm import ChatClient, LLMError
 from .plugins import TOOL_PREFIX, PluginBroker, PluginError
 from .mcp import McpError
@@ -165,12 +165,26 @@ HELPER_REPORTING = "You cannot talk to the person. When your job is done, reply 
 
 def folder_lines(grants: list[FolderGrant]) -> str:
     if not grants:
-        return "Approved folders: none yet. If the person wants you to work on files, ask them to add a folder in the sidebar."
-    lines = ["Approved folders (id - name - mode):"]
+        return "Approved folders: none yet. If the person wants you to work on files, ask them to add a folder in the sidebar. You have no memory vault set (Settings > Memory)."
+    folders = [grant for grant in grants if grant.id != VAULT_ID]
+    vault = next((grant for grant in grants if grant.id == VAULT_ID), None)
+    lines = ["Approved folders (id - name - mode):"] if folders else ["Approved folders: none yet. If the person wants you to work on files outside your memory vault, ask them to add a folder in the sidebar."]
     meaning = {"read": "read only", "draft": "read, and save new drafts", "code": "read, edit files, run commands with permission"}
-    for grant in grants:
+    for grant in folders:
         lines.append(f"- {grant.id} - {grant.label} - {grant.mode} ({meaning[grant.mode]})")
+    if vault:
+        lines.append(VAULT_NOTE_FOR_AI)
     return "\n".join(lines)
+
+
+VAULT_NOTE_FOR_AI = (
+    "Your memory vault (folder id: vault, read only) is the person's Obsidian vault and your long-term memory. "
+    "The note 'Axiom Memory.md' in it holds the facts you keep for every chat (the remember tool adds to it, and they are given to you below). "
+    "Other notes there (rules, methods, people, topics) are linked with [[Note name]]. "
+    "The file brain indexes the vault and follows those links, so relevant passages may be added next to a question. "
+    "To look through it yourself, use list_folder, read_file or find_passages with folder id 'vault'. "
+    "When the person asks about your memory, say that it is this Obsidian vault, and look in it before describing what is there. You cannot change vault notes except by remembering facts."
+)
 
 
 def tools_for(role: str, grants: list[FolderGrant], *, files_on: bool = True, skills_on: bool = False, extra: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
@@ -378,7 +392,7 @@ class AgentTeam:
 
     def tools(self, role: str) -> list[dict[str, Any]]:
         extra = self.extras()
-        tools = tools_for(role, self.folders.list(), files_on=extra["files_on"], skills_on=bool(extra["skills"]), extra=extra["specs"])
+        tools = tools_for(role, self.folders.for_agents(), files_on=extra["files_on"], skills_on=bool(extra["skills"]), extra=extra["specs"])
         if self.remember is None or self.read_only:
             tools = [tool for tool in tools if tool["function"]["name"] != "remember"]
         if self.read_only:
@@ -394,7 +408,7 @@ class AgentTeam:
         intro = ""
         if role == "lead" and name:
             intro = f"Your name is {name}" + (f", short for {full}" if full else "") + f". When the person says {name}, they mean you.\n"
-        return intro + system_prompt(role, self.folders.list(), files_on=extra["files_on"], skills=extra["skills"], plugin_names=extra["plugin_names"])
+        return intro + system_prompt(role, self.folders.for_agents(), files_on=extra["files_on"], skills=extra["skills"], plugin_names=extra["plugin_names"])
 
     # ---- the loop ------------------------------------------------------------------
     def run_loop(self, role: str, messages: list[dict[str, Any]], run: Run, agent: str, *, stream: bool = False) -> str:
@@ -480,7 +494,7 @@ class AgentTeam:
         path = str(args.get("path") or ".")
         if name == "find_passages" and self.brain is not None:
             folder_ids = [folder] if folder else None
-            if folder and folder != VAULT_ID:
+            if folder:
                 self.folders.get(folder)  # unknown ids are refused like every other tool
             hits = self.brain.search(str(args.get("query") or ""), folder_ids, limit=6)
             hits += self.brain.follow_links(hits)
@@ -590,7 +604,7 @@ class AgentTeam:
         if not jobs:
             raise FolderError("Give at least one job with a role (explorer, coder, reviewer) and a task.")
         jobs = jobs[:MAX_JOBS_PER_DELEGATION]
-        grants = self.folders.list()
+        grants = self.folders.for_agents()
         counter = {"n": 0}
         counter_lock = threading.Lock()
 
