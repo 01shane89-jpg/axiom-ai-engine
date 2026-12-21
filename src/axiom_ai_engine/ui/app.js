@@ -98,7 +98,10 @@ function renderSidebar() {
   folders.replaceChildren();
   if (!state.data.folders.length) folders.append(el("li", { class: "hint", text: "No folders yet. The AI can only work in folders you add." }));
   for (const folder of state.data.folders) {
-    folders.append(el("li", { class: "folder-row", title: folder.path },
+    const indexed = state.data.brain?.folders?.[folder.id];
+    const brainText = !state.data.brain?.available ? "" : !indexed || indexed.state === "indexing"
+      ? "File brain: reading…" : `File brain: ${(indexed.files || 0).toLocaleString()} files`;
+    folders.append(el("li", { class: "folder-row", title: brainText ? `${folder.path}\n${brainText}` : folder.path },
       el("span", { class: "name", text: folder.label }),
       el("span", { class: `badge ${folder.mode}`, text: folder.mode }),
       el("button", { class: "icon", type: "button", text: "✕", "aria-label": `Remove folder ${folder.label}`, onclick: () => removeFolder(folder) })));
@@ -168,7 +171,7 @@ function renderEngine() {
   pill.title = engine.error || "";
   const toggle = $("engine-toggle");
   toggle.textContent = engine.state === "ready" || engine.state === "starting" ? "Stop engine" : "Start engine";
-  $("composer-hint").textContent = engine.error || (engine.state === "ready" ? "" : "Start the engine to chat.");
+  $("composer-hint").textContent = engine.error || (engine.state === "ready" ? "" : engine.state === "starting" ? "Starting the model… you can already type or talk." : "Start the engine to chat.");
   if (engine.state === "starting") setTimeout(refresh, 1500);
 }
 
@@ -181,6 +184,25 @@ $("engine-toggle").addEventListener("click", async () => {
 function alertInline(message) {
   $("composer-hint").textContent = message;
   if (message && typeof AxiomAvatar !== "undefined") AxiomAvatar.react("concerned");
+}
+
+// Make sure the chat model is running. Starts it if it is stopped and waits (up to
+// about two minutes) until it is ready. Returns "" when ready, or what went wrong.
+async function ensureEngine({ timeoutMs = 120000 } = {}) {
+  if (state.data?.engine?.state === "ready") return "";
+  if (state.data?.engine?.state === "paused") return "The graphics card is busy with a job. Chat comes back when it finishes.";
+  if (state.data?.engine?.state !== "starting") {
+    try { await api("POST", "/api/engine/start"); } catch (error) { return error.message; }
+  }
+  const until = Date.now() + timeoutMs;
+  while (Date.now() < until) {
+    try { await refresh(); } catch (error) { /* try again */ }
+    const engine = state.data?.engine || {};
+    if (engine.state === "ready") return "";
+    if (engine.state === "failed" || engine.state === "stopped") return engine.error || "The model did not start.";
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+  return "The model is taking too long to start.";
 }
 
 // ---- naming: one small dialog for renaming chats and projects ----------------------
@@ -271,6 +293,38 @@ $("rename-chat").addEventListener("click", async () => {
   } catch (error) { alertInline(error.message); }
 });
 $("chat-title").addEventListener("dblclick", () => $("rename-chat").click());
+
+// ---- memory: names, spellings and facts kept for this chat and for every chat ----------
+$("open-memory").addEventListener("click", async () => {
+  const chat = currentChat();
+  const chatBox = $("memory-chat");
+  chatBox.disabled = !chat;
+  chatBox.value = "";
+  chatBox.placeholder = chat ? "- Kelsea is spelled K-E-L-S-E-A" : "Start or open a chat to keep facts for it.";
+  $("memory-always").value = state.data?.memory || "";
+  $("memory-vault").value = state.data?.settings?.memory_vault || "";
+  $("memory-error").textContent = "";
+  if (chat) {
+    try { chatBox.value = (await api("GET", `/api/conversations/${chat.id}`)).memory || ""; } catch (error) { $("memory-error").textContent = error.message; }
+  }
+  $("memory-dialog").showModal();
+});
+$("memory-vault-browse").addEventListener("click", async () => { const path = await pickWith("pick_folder"); if (path) $("memory-vault").value = path; });
+$("memory-save").addEventListener("click", async (event) => {
+  event.preventDefault();
+  const chat = currentChat();
+  try {
+    if (chat) await api("POST", `/api/conversations/${chat.id}/memory`, { text: $("memory-chat").value });
+    const vault = $("memory-vault").value.trim();
+    const vaultChanged = vault !== (state.data?.settings?.memory_vault || "");
+    // Set the vault first: the "All chats" facts then live in its note. When the vault
+    // changes, the facts shown here are added to that note rather than replacing it.
+    if (vaultChanged) await api("POST", "/api/settings", { memory_vault: vault });
+    await api("POST", "/api/memory", { text: $("memory-always").value, merge: vaultChanged });
+    $("memory-dialog").close();
+    await refresh();
+  } catch (error) { $("memory-error").textContent = error.message; }
+});
 $("add-project").addEventListener("click", createProject);
 
 // ---- conversations ---------------------------------------------------------------
@@ -296,14 +350,22 @@ async function deleteConversation(id) {
   await refresh();
 }
 
+// The assistant's name (Settings > Assistant). The lead agent speaks under this name.
+function assistantName() { return (state.data?.settings?.assistant_name || "").trim(); }
+function aboutLine() {
+  const name = assistantName();
+  const full = (state.data?.settings?.assistant_full_name || "").trim();
+  return name && full ? `${name} stands for ${full}, the analyst that runs entirely on this computer. ` : "";
+}
+
 function renderConversation(conversation) {
   const box = $("messages");
   box.replaceChildren();
   $("chat-title").textContent = conversation ? conversation.title : "New chat";
   if (!conversation || !conversation.turns.length) {
     box.append(el("div", { class: "empty" },
-      el("h2", { text: "What should we work on?" }),
-      el("p", { text: "Add a folder on the left, then ask a question, ask for a document, or ask the team to write code. A lead agent plans the work and hands jobs to explorer, coder and reviewer helpers. Commands only run after you allow them." })));
+      el("h2", { text: assistantName() ? `Hi, I'm ${assistantName()}. What should we work on?` : "What should we work on?" }),
+      el("p", { text: `${aboutLine()}Add a folder on the left, then ask a question, ask for a document, or ask the team to write code. ${assistantName() || "A lead agent"} plans the work and hands jobs to explorer, coder and reviewer helpers. Commands only run after you allow them.` })));
     return;
   }
   for (const turn of conversation.turns) {
@@ -334,7 +396,7 @@ class TurnView {
   }
 
   agentTag(agent) {
-    return el("span", { class: `agent-tag ${agent === "lead" ? "lead" : ""}`, text: agent || "lead" });
+    return el("span", { class: `agent-tag ${agent === "lead" ? "lead" : ""}`, text: (!agent || agent === "lead") ? (assistantName() || "lead") : agent });
   }
 
   step(node) {
@@ -613,6 +675,14 @@ function fillSettings() {
   $("external-model").value = settings.external_model || "";
   for (const name of NUMBER_FIELDS) $(name).value = settings[name];
   $("model_thinking").checked = Boolean(settings.model_thinking);
+  $("auto_context").checked = settings.auto_context !== false;
+  $("engine_autostart").checked = settings.engine_autostart !== false;
+  $("assistant_name").value = settings.assistant_name || "";
+  $("assistant_full_name").value = settings.assistant_full_name || "";
+  $("app_icon").value = settings.app_icon || "";
+  $("rules_note").value = settings.rules_note || "";
+  $("tests_folder").value = settings.tests_folder || "";
+  renderTests();
   toggleEngineRows();
   renderModels();
   fillVoiceSettings();
@@ -675,6 +745,7 @@ $("external-model-load").addEventListener("click", async () => {
 });
 $("engine-browse").addEventListener("click", async () => { const path = await pickWith("pick_file"); if (path) $("engine-path").value = path; });
 $("model-browse").addEventListener("click", async () => { const path = await pickWith("pick_file"); if (path) $("model-path").value = path; });
+$("app-icon-browse").addEventListener("click", async () => { const path = await pickWith("pick_file"); if (path) $("app_icon").value = path; });
 $("model-add").addEventListener("click", () => addModel($("model-path").value));
 $("model-scan").addEventListener("click", async () => {
   const results = $("scan-results");
@@ -698,6 +769,13 @@ async function saveSettings() {
   };
   for (const name of NUMBER_FIELDS) body[name] = Number($(name).value);
   body.model_thinking = $("model_thinking").checked;
+  body.auto_context = $("auto_context").checked;
+  body.engine_autostart = $("engine_autostart").checked;
+  body.assistant_name = $("assistant_name").value;
+  body.assistant_full_name = $("assistant_full_name").value;
+  body.app_icon = $("app_icon").value;
+  body.rules_note = $("rules_note").value;
+  body.tests_folder = $("tests_folder").value;
   Object.assign(body, voiceSettingsBody());
   try {
     await api("POST", "/api/settings", body);
@@ -711,6 +789,52 @@ $("settings-save").addEventListener("click", async (event) => {
   event.preventDefault();
   if (await saveSettings()) $("settings-dialog").close();
 });
+
+// ---- rules and tests ----------------------------------------------------------------
+let testsTimer = null;
+const pct = (value) => `${Math.round((value || 0) * 100)}%`;
+
+async function renderTests() {
+  let data;
+  try { data = await api("GET", "/api/tests"); } catch (error) { $("tests-status").textContent = error.message; return; }
+  const run = data.state || {};
+  const running = run.state === "running";
+  $("tests-run").disabled = running || !data.tests.length;
+  $("tests-stop").hidden = !running;
+  let status = `${data.tests.length} tests in ${data.folder}.`;
+  if (running) status = `Running test ${run.done + 1} of ${run.count} (${run.current})…`;
+  else if (run.state === "failed") status = `The test run failed: ${run.error}`;
+  if (data.problems.length) status += ` ${data.problems.join(" ")}`;
+  $("tests-status").textContent = status;
+  const box = $("tests-results");
+  box.replaceChildren();
+  const last = data.results[0];
+  if (last) {
+    const detail = await api("GET", `/api/tests/results/${last.id}`).catch(() => null);
+    box.append(el("p", { text: `Last run ${new Date(last.finished).toLocaleString()} on ${last.model || "the model"}: score ${pct(last.score)} (checks ${pct(last.checks)}, grade ${Number(last.grade || 0).toFixed(1)} of 5)${last.stopped ? ", stopped early" : ""}.` }));
+    if (data.results.length > 1) {
+      box.append(el("p", { class: "hint", text: "Earlier: " + data.results.slice(1, 6).map((item) => `${pct(item.score)} (${new Date(item.finished).toLocaleDateString()})`).join(", ") }));
+    }
+    if (detail) {
+      const list = el("ul", { class: "tests-list" });
+      for (const row of detail.tests) {
+        const problems = [...row.checks.missing.map((item) => `missing ${item}`), ...row.checks.found_banned.map((item) => `said ${item}`)];
+        const line = `${row.id} ${pct(row.score)}${row.mark ? ` · grade ${row.mark}` : ""}${problems.length ? ` · ${problems.join("; ")}` : ""}${row.reason ? ` · ${row.reason}` : ""}${row.error ? ` · ${row.error}` : ""}`;
+        const item = el("li", {}, el("details", {}, el("summary", { text: line }), el("pre", { class: "test-answer", text: row.answer || "(no answer)" })));
+        list.append(item);
+      }
+      box.append(list);
+    }
+  }
+  clearTimeout(testsTimer);
+  if (running && $("settings-dialog").open) testsTimer = setTimeout(renderTests, 3000);
+}
+$("tests-run").addEventListener("click", async () => {
+  if (!(await saveSettings())) return;
+  try { await api("POST", "/api/tests/run", {}); } catch (error) { $("tests-status").textContent = error.message; return; }
+  renderTests();
+});
+$("tests-stop").addEventListener("click", async () => { await api("POST", "/api/tests/stop", {}); renderTests(); });
 
 // ---- activity ------------------------------------------------------------------
 // ---- skills & plugins -------------------------------------------------------------
@@ -842,6 +966,15 @@ async function renderVoices() {
     kokoro.append(el("details", { open: language === "American English" || language === "British English" || items.some((item) => item.name === current.voice_kokoro_voice) }, el("summary", { text: `${language} · ${items.length}` }), list));
   }
   box.append(kokoro);
+  const indonesian = el("section", { class: "card" }, el("h3", { text: "Indonesian" }));
+  if (current.voice_indonesian_model) {
+    const play = el("button", { class: "ghost", type: "button", text: "▶ Try it", "aria-label": "Try the Indonesian voice" });
+    play.addEventListener("click", () => tryVoice(play, "Halo, apa kabar? Saya siap membantu Anda hari ini.", { voice_tts: "piper" }));
+    indonesian.append(el("p", { class: "hint", text: "Replies in Indonesian are read with this voice automatically, whatever voice you pick above." }), play);
+  } else {
+    indonesian.append(el("p", { class: "hint", text: "Not set up. Add a Piper Indonesian voice in Settings > Voice to have Indonesian replies read aloud in Indonesian." }));
+  }
+  box.append(indonesian);
   const windows = el("ul", { class: "voice-list" },
     voiceRow({ id: "voice-system", label: "Windows voice", detail: "Built into Windows. Pick which one in Settings > Voice.", checked: current.voice_tts === "system", onpick: () => useVoice({ voice_tts: "system" }) }),
     voiceRow({ id: "voice-off", label: "No spoken answers", checked: current.voice_tts === "off", onpick: () => useVoice({ voice_tts: "off" }) }));
@@ -887,6 +1020,11 @@ $("open-activity").addEventListener("click", async () => {
 const voice = { recording: false, busy: false, stream: null, ctx: null, source: null, node: null, buffers: [], rate: 48000, started: 0, timer: null, speakToken: 0, audio: null, url: null, speaking: false };
 const TARGET_RATE = 16000;
 const MAX_RECORD_MS = 120000;
+
+// Speech recognition is told which chat this is, so it can use that chat's remembered names.
+function transcribePath() {
+  return state.conversationId ? `/api/voice/transcribe?conversation=${encodeURIComponent(state.conversationId)}` : "/api/voice/transcribe";
+}
 
 async function apiAudio(path, blob) {
   const response = await fetch(path, { method: "POST", headers: { "X-Axiom-Token": TOKEN, "Content-Type": "audio/wav" }, body: blob });
@@ -996,7 +1134,7 @@ async function stopRecording(keep = true) {
   updateMic();
   hint("Turning your speech into text…");
   try {
-    const result = await apiAudio("/api/voice/transcribe", encodeWav(downsample(buffers, rate), TARGET_RATE));
+    const result = await apiAudio(transcribePath(), encodeWav(downsample(buffers, rate), TARGET_RATE));
     if (!result.text) { hint("I didn't catch anything. Try again a little closer to the microphone."); return; }
     const input = $("input");
     input.value = input.value.trim() ? `${input.value.trim()} ${result.text}` : result.text;
@@ -1062,7 +1200,7 @@ async function startConversation() {
   }
   const settings = state.data?.settings || {};
   convo.on = true;
-  convo.detector = new SpeechDetector({ pauseMs: Math.round((Number(settings.voice_conversation_pause) || 1) * 1000) });
+  convo.detector = new SpeechDetector({ pauseMs: Math.round((Number(settings.voice_conversation_pause) || 0.8) * 1000) });
   convo.ctx = new AudioContext();
   convo.source = convo.ctx.createMediaStreamSource(convo.stream);
   convo.node = convo.ctx.createScriptProcessor(2048, 1, 1);
@@ -1071,8 +1209,18 @@ async function startConversation() {
   convo.node.connect(convo.ctx.destination);
   convoPhase("listening");
   hint("Conversation mode: just talk. Say \"stop listening\" or press the button to end it.");
+  if (state.data?.engine?.state !== "ready") {
+    // Conversation needs the chat model: start it now instead of failing on the first answer.
+    hint("Starting the model… you can already talk; I'll answer as soon as it's ready.");
+    convo.engineStart = ensureEngine().then((problem) => {
+      if (problem && convo.on) convoProblem(problem);
+      else if (convo.on && convo.phase === "listening") hint("Conversation mode: just talk. Say \"stop listening\" or press the button to end it.");
+      return problem;
+    });
+  }
   // Load the speech model now, so the first thing you say isn't slowed down.
-  api("POST", "/api/voice/warm").catch((error) => alertInline(error.message));
+  // Warm up speech recognition and have the model read this chat ahead of time.
+  api("POST", "/api/voice/warm", state.conversationId ? { conversation_id: state.conversationId } : {}).catch((error) => alertInline(error.message));
 }
 
 function stopConversation() {
@@ -1083,6 +1231,7 @@ function stopConversation() {
   convo.stream?.getTracks().forEach((track) => track.stop());
   convo.ctx?.close().catch(() => {});
   convo.node = convo.source = convo.stream = convo.ctx = convo.detector = null;
+  convo.engineStart = null;
   convoPhase("off");
   hint("");
 }
@@ -1124,9 +1273,9 @@ async function heardInConversation(frames, speechMs, rate) {
   hint("Turning your speech into text…");
   let text = "";
   try {
-    ({ text } = await apiAudio("/api/voice/transcribe", encodeWav(downsample(frames, rate), TARGET_RATE)));
+    ({ text } = await apiAudio(transcribePath(), encodeWav(downsample(frames, rate), TARGET_RATE)));
   } catch (error) {
-    alertInline(error.message);
+    convoProblem(error.message);
     resumeListening();
     return;
   }
@@ -1135,13 +1284,33 @@ async function heardInConversation(frames, speechMs, rate) {
   if (likelyNoise(text, speechMs)) { resumeListening(); return; }
   if (isStopPhrase(text)) { stopConversation(); hint("Conversation mode ended."); return; }
   if (state.runId) { resumeListening(); return; }
+  if (state.data?.engine?.state !== "ready") {
+    hint("Waiting for the model to start…");
+    const problem = await (convo.engineStart || ensureEngine());
+    convo.engineStart = null;
+    if (!convo.on) return;
+    if (problem) { convoProblem(problem); resumeListening(); return; }
+    hint("");
+  }
   try {
     await send(text, { spoken: true });
   } catch (error) {
-    alertInline(error.message);
+    convoProblem(error.message);
     setBusy(false);
     resumeListening();
   }
+}
+
+// In conversation mode you are looking away from the screen: say what went wrong out
+// loud as well as showing it, instead of silently going back to listening.
+function convoProblem(message) {
+  alertInline(message);
+  const banner = $("convo-alert");
+  banner.textContent = message;
+  banner.hidden = false;
+  clearTimeout(convo.alertTimer);
+  convo.alertTimer = setTimeout(() => { banner.hidden = true; }, 12000);
+  if (convo.on) speak(`Sorry, I couldn't answer. ${message}`).catch(() => {});
 }
 
 $("convo").addEventListener("click", () => (convo.on ? stopConversation() : startConversation()));
@@ -1290,8 +1459,8 @@ $("speak-toggle").addEventListener("click", async () => {
   } catch (error) { alertInline(error.message); }
 });
 
-const VOICE_TEXT_FIELDS = ["voice_stt_path", "voice_stt_model", "voice_language", "voice_piper_path", "voice_piper_model", "voice_kokoro_model", "voice_kokoro_voices", "voice_kokoro_voice", "voice_voicea_python", "voice_voicea_folder", "voice_voicea_speaker"];
-const VOICE_CHECK_FIELDS = ["voice_stt_gpu", "voice_auto_send", "voice_speak_replies", "voice_barge_in", "voice_voicea_gpu"];
+const VOICE_TEXT_FIELDS = ["voice_stt_path", "voice_stt_model", "voice_language", "voice_piper_path", "voice_piper_model", "voice_indonesian_model", "voice_kokoro_model", "voice_kokoro_voices", "voice_kokoro_voice", "voice_voicea_python", "voice_voicea_folder", "voice_voicea_speaker"];
+const VOICE_CHECK_FIELDS = ["voice_stt_gpu", "voice_auto_send", "voice_speak_replies", "voice_barge_in", "voice_voicea_gpu", "voice_fast_stt"];
 
 function fillSystemVoices(selected) {
   const select = $("voice_system_voice");
@@ -1305,7 +1474,11 @@ if ("speechSynthesis" in window) window.speechSynthesis.addEventListener("voices
 
 function toggleVoiceRows() {
   const mode = $("voice_tts").value;
-  for (const row of document.querySelectorAll("[data-tts]")) row.hidden = row.dataset.tts !== mode;
+  for (const row of document.querySelectorAll("[data-tts]")) {
+    // A row can belong to several voice types, and piper.exe is also needed by the Indonesian voice.
+    const modes = row.dataset.tts.split(" ");
+    row.hidden = !(modes.includes(mode) || (modes.includes("indonesian") && $("voice_indonesian_model").value.trim()));
+  }
 }
 
 async function fillVoiceSettings() {
@@ -1331,11 +1504,12 @@ function voiceSettingsBody() {
   body.voice_tts = $("voice_tts").value;
   body.voice_system_voice = $("voice_system_voice").value;
   body.voice_speed = Number($("voice_speed").value) || 1;
-  body.voice_conversation_pause = Number($("voice_conversation_pause").value) || 1;
+  body.voice_conversation_pause = Number($("voice_conversation_pause").value) || 0.8;
   return body;
 }
 
 $("voice_tts").addEventListener("change", toggleVoiceRows);
+$("voice_indonesian_model").addEventListener("input", toggleVoiceRows);
 for (const button of document.querySelectorAll("[data-pick]")) {
   button.addEventListener("click", async () => { const path = await pickWith("pick_file"); if (path) $(button.dataset.pick).value = path; });
 }

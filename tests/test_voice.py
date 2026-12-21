@@ -231,7 +231,7 @@ def test_voice_api(app, monkeypatch):
     status, data, _ = call(server, "POST", "/api/voice/transcribe", make_wav(), kind="audio/wav")
     assert status == 400 and "whisper-server" in json.loads(data)["error"]
 
-    monkeypatch.setattr(services.stt, "transcribe", lambda audio, settings: {"text": "open the notes", "seconds": 1.0, "took": 0.1})
+    monkeypatch.setattr(services.stt, "transcribe", lambda audio, settings, **kw: {"text": "open the notes", "seconds": 1.0, "took": 0.1})
     status, data, _ = call(server, "POST", "/api/voice/transcribe", make_wav(), kind="audio/wav")
     assert status == 200 and json.loads(data)["text"] == "open the notes"
     log = (services.home / "audit.jsonl").read_text(encoding="utf-8")

@@ -21,7 +21,8 @@ from typing import Any, Callable
 from urllib.parse import parse_qs, urlsplit
 
 from . import APP_NAME, __version__
-from .agents import AgentTeam, Run, run_turn
+from .agents import AgentTeam, Run, lead_system, memory_block, rules_block, run_turn
+from .brain import FileIndex
 from .audit import AuditLog
 from .commands import CommandRunner
 from .config import SettingsError, SettingsStore
@@ -34,7 +35,8 @@ from .llm import ChatClient, LLMError
 from .plugins import PluginBroker, PluginError
 from .skills import SkillError, SkillLibrary
 from .models import ModelError, ModelLibrary, default_search_folders, find_gguf_files, find_llama_server
-from .store import ConversationStore, ProjectStore
+from .evals import EvalError, EvalRunner, EvalCase, load_tests
+from .store import ConversationStore, MemoryStore, ProjectStore, read_rules
 from .voice import KOKORO_NAME, MAX_AUDIO_BYTES, SpeechToText, TextToSpeech, VoiceError, describe_kokoro_voice, kokoro_available, silent_wav, speech_chunks
 
 MAX_BODY_BYTES = 2 * 1024 * 1024
@@ -98,6 +100,9 @@ class Services:
         self.avatar = AvatarStore(home)
         self.conversations = ConversationStore(home)
         self.projects = ProjectStore(home)
+        vault = lambda: self.settings.load().get("memory_vault") or ""  # noqa: E731
+        self.memory = MemoryStore(home, vault)
+        self.brain = FileIndex(home, self.folders, vault)
         self.library = ModelLibrary(home)
         self.skills = SkillLibrary(home)
         self.plugins = PluginBroker(home)
@@ -106,12 +111,116 @@ class Services:
         self.tts = TextToSpeech(home)
         self.arbiter = GpuArbiter(self.engine.yield_gpu, self.engine.resume_after_gpu)
         self.jobs = JobQueue(home, self.arbiter, job_handlers)
+        self.evals = EvalRunner(home)
         self.runs: dict[str, Run] = {}
         self.active_by_conversation: dict[str, str] = {}
         self._lock = threading.Lock()
         self._hardware: dict[str, Any] | None = None
         self.switching: dict[str, str] = {}
         self.client_factory = client_factory or (lambda url, model, settings: ChatClient(url, model, temperature=settings["temperature"], max_tokens=settings["max_output_tokens"], thinking=settings["model_thinking"]))
+
+    def rules(self) -> str:
+        """The person's standing rules note from the vault ('' when there is none)."""
+        settings = self.settings.load()
+        return read_rules(settings.get("memory_vault") or "", settings.get("rules_note") or "")
+
+    def instructions(self, conversation_id: str = "") -> str:
+        """Rules plus remembered facts, added to the lead's instructions on every turn."""
+        chat = self.conversations.memory(conversation_id) if conversation_id else ""
+        return rules_block(self.rules()) + memory_block(self.memory.load(), chat)
+
+    def make_team(self, client: ChatClient, settings: dict[str, Any], remember: Callable[[str, str], str] | None, *, read_only: bool = False) -> AgentTeam:
+        return AgentTeam(client=client, folders=self.folders, files=self.files, commands=self.commands, audit=self.audit, settings=settings, skills=self.skills, plugins=self.plugins, remember=remember, brain=self.brain, read_only=read_only)
+
+    def context_for(self, team: AgentTeam, settings: dict[str, Any], text: str) -> list[dict[str, Any]]:
+        """Passages from the file brain for this question (setting auto_context)."""
+        if not (settings["auto_context"] and team.extras()["files_on"]):
+            return []
+        # Only passages that share at least two words with the question (one for a
+        # one-word question), so small talk doesn't drag files into the answer.
+        passages = self.brain.search(text, limit=3, min_terms=2)
+        return passages + self.brain.follow_links(passages)
+
+    # ---- tests (evals.py) ----------------------------------------------------------
+    def tests_folder(self) -> Path:
+        folder = self.settings.load().get("tests_folder") or ""
+        return Path(folder).expanduser() if folder else self.home / "tests"
+
+    def tests_overview(self) -> dict[str, Any]:
+        tests, problems = load_tests(self.tests_folder())
+        return {
+            "folder": str(self.tests_folder()),
+            "tests": [{"id": case.id, "title": case.title, "skill": case.skill} for case in tests],
+            "problems": problems,
+            "state": dict(self.evals.state),
+            "results": self.evals.results(),
+        }
+
+    def answer_test(self, case: EvalCase, stop: threading.Event) -> str:
+        """One test, run as a fresh chat with the person's rules, memory, skills and vault.
+        Nothing is saved as a conversation, tools that change files or memory are left
+        out, and any approval a plugin asks for is refused: a test must not change anything."""
+        status = self.engine.status()["state"]
+        if status != "ready":
+            raise EvalError("The model is not running (" + status + ").")
+        settings = self.settings.load()
+        client = self.client_factory(self.engine.base_url, self.engine.model_name or "local", settings)
+        team = self.make_team(client, settings, None, read_only=True)
+        run = Run("test")
+        run.request_approval = lambda request, agent: "deny"  # type: ignore[method-assign]
+        passages = self.context_for(team, settings, case.task)
+        worker = threading.Thread(target=run_turn, args=(team, run, [], case.task, lambda finished, history: None), kwargs={"memory": self.instructions(), "passages": passages, "skills": self.skills_for(case.task)}, daemon=True)
+        worker.start()
+        while worker.is_alive():
+            if stop.is_set():
+                run.stop.set()
+            worker.join(0.2)
+        self.audit.record("test_answered", test=case.id, chars=len(run.final))
+        return run.final
+
+    def grading_guidance(self, case: EvalCase) -> str:
+        """What the grader judges a test by: the playbook the test names, read whether or
+        not that skill is switched on, so 'before' and 'after' runs are graded the same."""
+        if not case.skill:
+            return ""
+        for skill in self.skills.list():
+            if skill.name == case.skill:
+                try:
+                    from .skills import parse_skill
+
+                    return parse_skill(Path(skill.path).read_text(encoding="utf-8"))[1]
+                except (OSError, UnicodeDecodeError):
+                    return ""
+        return ""
+
+    def grade_test(self, messages: list[dict[str, str]]) -> str:
+        settings = dict(self.settings.load())
+        settings["temperature"] = 0.0
+        client = self.client_factory(self.engine.base_url, self.engine.model_name or "local", settings)
+        return client.chat(messages).get("content") or ""
+
+    def run_tests(self, ids: list[str] | None = None, label: str = "") -> dict[str, Any]:
+        if self.engine.status()["state"] != "ready":
+            raise ApiError(409, "Start the engine first (top right).")
+        tests, _problems = load_tests(self.tests_folder())
+        if ids:
+            wanted = {str(item) for item in ids}
+            tests = [case for case in tests if case.id in wanted]
+        try:
+            state = self.evals.start(tests, self.answer_test, self.grade_test, guidance=self.grading_guidance, model=self.engine.status().get("model") or "", label=label)
+        except EvalError as error:
+            raise ApiError(409, str(error)) from error
+        self.audit.record("tests_started", count=len(tests))
+        return state
+
+    def skills_for(self, text: str) -> list[tuple[str, str]]:
+        found = []
+        for skill in self.skills.matching(text):
+            try:
+                found.append((skill.name, self.skills.load(skill.name)))
+            except (SkillError, OSError):
+                continue
+        return found
 
     def hardware(self) -> dict[str, Any]:
         if self._hardware is None:
@@ -128,6 +237,8 @@ class Services:
             "folders": [asdict(grant) for grant in self.folders.list()],
             "conversations": self.conversations.list(),
             "projects": self.projects.list(),
+            "memory": self.memory.load(),
+            "brain": self.brain.status(),
             "jobs": self.jobs.list()[:20],
             "switching": dict(self.switching),
         }
@@ -220,7 +331,15 @@ class Services:
             self.runs[run.id] = run
             self.active_by_conversation[conversation_id] = run.id
         client = self.client_factory(self.engine.base_url, self.engine.model_name or "local", settings)
-        team = AgentTeam(client=client, folders=self.folders, files=self.files, commands=self.commands, audit=self.audit, settings=settings, skills=self.skills, plugins=self.plugins)
+        def remember(fact: str, scope: str) -> str:
+            # Facts are the person's own corrections; only their length goes in the log.
+            saved = self.memory.add(fact) if scope == "always" else self.conversations.add_memory(conversation_id, fact)
+            self.audit.record("memory_added", run_id=run.id, conversation_id=conversation_id, scope=scope, chars=len(fact))
+            return saved
+
+        team = self.make_team(client, settings, remember)
+        memory = self.instructions(conversation_id)
+        passages = self.context_for(team, settings, text)
         self.audit.record("turn_started", run_id=run.id, conversation_id=conversation_id, chars=len(text), voice=voice)
 
         def on_done(finished: Run, history: list[dict[str, Any]]) -> None:
@@ -229,9 +348,40 @@ class Services:
             self.conversations.save_turn(conversation_id, turn, _compact_history(history))
             self.audit.record("turn_finished", run_id=finished.id, conversation_id=conversation_id, stopped=finished.stop.is_set())
 
-        thread = threading.Thread(target=run_turn, args=(team, run, list(conversation.get("history") or []), text, on_done), kwargs={"voice": voice}, daemon=True)
+        thread = threading.Thread(target=run_turn, args=(team, run, list(conversation.get("history") or []), text, on_done), kwargs={"voice": voice, "memory": memory, "passages": passages, "skills": self.skills_for(text)}, daemon=True)
         thread.start()
         return run
+
+    def prime_chat(self, conversation_id: str, *, voice: bool = True) -> threading.Thread | None:
+        """Have the model read this chat's instructions and history now, in the background,
+        so the first spoken question only needs its own words read (measured on the
+        laptop: first word after 6.5 s cold, 0.08 s with the chat already read)."""
+        if self.engine.status()["state"] != "ready":
+            return None
+        try:
+            conversation = self.conversations.get(conversation_id)
+        except KeyError:
+            return None
+        if self.active_by_conversation.get(conversation_id) and not self.runs[self.active_by_conversation[conversation_id]].done:
+            return None
+        settings = self.settings.load()
+        client = self.client_factory(self.engine.base_url, self.engine.model_name or "local", settings)
+        team = self.make_team(client, settings, lambda fact, scope: "")
+
+        def work() -> None:
+            try:
+                system = lead_system(team, self.instructions(conversation_id), voice)
+                messages = [{"role": "system", "content": system}, *(conversation.get("history") or []), {"role": "user", "content": "…"}]
+                team._trim(messages)
+                prime = getattr(client, "prime", None)
+                if prime is not None:
+                    prime(messages, team.tools("lead"))
+            except Exception:  # a warm-up must never get in the way
+                pass
+
+        thread = threading.Thread(target=work, name="prime-chat", daemon=True)
+        thread.start()
+        return thread
 
     def run(self, run_id: str) -> Run:
         run = self.runs.get(run_id)
@@ -272,6 +422,28 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
         services.audit.record("avatar_picture_removed")
         return services.avatar.load()
 
+    @route("GET", "/api/tests")
+    def tests_overview(body: dict, query: dict) -> Any:
+        return services.tests_overview()
+
+    @route("POST", "/api/tests/run")
+    def tests_run(body: dict, query: dict) -> Any:
+        ids = body.get("ids") or None
+        if ids is not None and (not isinstance(ids, list) or len(ids) > 500):
+            raise ApiError(400, "ids must be a list of test ids.")
+        return services.run_tests(ids, str(body.get("label") or ""))
+
+    @route("POST", "/api/tests/stop")
+    def tests_stop(body: dict, query: dict) -> Any:
+        return services.evals.stop()
+
+    @route("GET", "/api/tests/results/(?P<result_id>\\d{8}T\\d{6}Z)")
+    def tests_result(body: dict, query: dict, result_id: str) -> Any:
+        try:
+            return services.evals.result(result_id)
+        except EvalError as error:
+            raise ApiError(404, str(error)) from error
+
     @route("GET", "/api/hardware")
     def get_hardware(body: dict, query: dict) -> Any:
         return services.hardware()
@@ -285,6 +457,9 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
         if saved["voice_tts"] != "voicea":
             # Your own voice holds several GB of memory while it runs; free it when unused.
             services.tts.voicea.stop()
+        if "memory_vault" in body:
+            services.audit.record("memory_vault_set", on=bool(saved["memory_vault"]))
+            services.brain.poke()  # index the new vault (or forget the old one) now
         return saved
 
     @route("POST", "/api/engine/start")
@@ -382,12 +557,14 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
         except FolderError as error:
             raise ApiError(400, str(error)) from error
         services.audit.record("folder_added", folder_id=grant.id, mode=grant.mode)
+        services.brain.poke()
         return asdict(grant)
 
     @route("DELETE", "/api/folders/(?P<folder_id>f[0-9a-f]{8})")
     def remove_folder(body: dict, query: dict, folder_id: str) -> Any:
         removed = services.folders.remove(folder_id)
         services.audit.record("folder_removed", folder_id=folder_id)
+        services.brain.poke()
         return {"removed": removed}
 
     def project_or_none(value: Any) -> str | None:
@@ -439,6 +616,18 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
         active = services.active_by_conversation.get(conversation_id)
         conversation["active_run"] = active if active and not services.runs[active].done else None
         return conversation
+
+    @route("POST", "/api/conversations/(?P<conversation_id>c[0-9a-f]{12})/memory")
+    def set_chat_memory(body: dict, query: dict, conversation_id: str) -> Any:
+        text = services.conversations.set_memory(conversation_id, body.get("text"))
+        services.audit.record("memory_edited", conversation_id=conversation_id, scope="chat", chars=len(text))
+        return {"memory": text}
+
+    @route("POST", "/api/memory")
+    def set_memory(body: dict, query: dict) -> Any:
+        text = services.memory.merge(body.get("text")) if body.get("merge") is True else services.memory.save(body.get("text"))
+        services.audit.record("memory_edited", scope="always", chars=len(text))
+        return {"memory": text}
 
     @route("DELETE", "/api/conversations/(?P<conversation_id>c[0-9a-f]{12})")
     def delete_conversation(body: dict, query: dict, conversation_id: str) -> Any:
@@ -500,7 +689,15 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
     @route("POST", "/api/voice/transcribe")
     def voice_transcribe(body: dict, query: dict) -> Any:
         try:
-            result = services.stt.transcribe(body.get("audio") or b"", services.settings.load())
+            # Remembered names help speech recognition spell them the way the person does.
+            hints = services.memory.load()
+            chat = str((query.get("conversation") or [""])[0])
+            if chat:
+                try:
+                    hints = "\n".join(part for part in (hints, services.conversations.memory(chat)) if part)
+                except KeyError:
+                    pass
+            result = services.stt.transcribe(body.get("audio") or b"", services.settings.load(), prompt=hints)
         except VoiceError as error:
             raise ApiError(400, str(error)) from error
         # Only sizes go in the log: never the recording, never the words.
@@ -514,11 +711,16 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
         settings = services.settings.load()
         try:
             services.stt.ensure_started(settings)
-            # One tiny transcription as well: the first one on a graphics card can take
-            # half a minute while it prepares, and that should not happen mid-sentence.
-            services.stt.transcribe(silent_wav(0.6), settings)
+            # Tiny transcriptions as well: the first one on a graphics card can take half
+            # a minute while it prepares, and each audio size it uses costs about a second
+            # the first time. That should not happen mid-sentence.
+            for size in ([512, 768, 0] if settings["voice_fast_stt"] else [0]):
+                services.stt.transcribe(silent_wav(0.6), settings, audio_ctx=size)
         except VoiceError as error:
             raise ApiError(400, str(error)) from error
+        conversation_id = str(body.get("conversation_id") or "")
+        if conversation_id:
+            services.prime_chat(conversation_id)
         return services.stt.status()
 
     @route("POST", "/api/voice/stop")
@@ -536,7 +738,7 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
         kokoro_ready = bool(settings["voice_kokoro_model"] and settings["voice_kokoro_voices"]) and kokoro_available()
         names = services.tts.kokoro_voices(settings) if kokoro_ready else []
         return {
-            "current": {"voice_tts": settings["voice_tts"], "voice_kokoro_voice": settings["voice_kokoro_voice"]},
+            "current": {"voice_tts": settings["voice_tts"], "voice_kokoro_voice": settings["voice_kokoro_voice"], "voice_indonesian_model": settings["voice_indonesian_model"]},
             "kokoro": {"ready": bool(names), "voices": [describe_kokoro_voice(name) for name in names]},
             "voicea": {"configured": bool(settings["voice_voicea_python"] and settings["voice_voicea_folder"]), **services.tts.voicea.status()},
         }

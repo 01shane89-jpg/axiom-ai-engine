@@ -27,6 +27,7 @@ from .fileio import atomic_write_json
 
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 MAX_SKILL_BYTES = 20_000
+_NON_WORD = re.compile(r"[^\w#]+")
 
 
 class SkillError(ValueError):
@@ -40,6 +41,7 @@ class Skill:
     source: str  # "built-in" | "yours"
     path: str
     enabled: bool
+    triggers: tuple[str, ...] = ()
 
 
 def parse_skill(text: str) -> tuple[dict[str, str], str]:
@@ -112,7 +114,8 @@ class SkillLibrary:
                 continue
             # Built-ins start switched on; the person's own skills start off until they turn them on.
             enabled = state.get(name, source == "built-in")
-            skills[name] = Skill(name=name, description=header.get("description", "")[:300], source=source, path=str(file), enabled=enabled)
+            triggers = tuple(word.strip().lower() for word in header.get("triggers", "").split(",") if 2 <= len(word.strip()) <= 60)[:20]
+            skills[name] = Skill(name=name, description=header.get("description", "")[:300], source=source, path=str(file), enabled=enabled, triggers=triggers)
         return sorted(skills.values(), key=lambda skill: skill.name)
 
     def _find(self, name: str) -> Skill:
@@ -130,6 +133,20 @@ class SkillLibrary:
             raise SkillError(f"The skill '{skill.name}' is switched off.")
         _header, body = parse_skill(Path(skill.path).read_text(encoding="utf-8"))
         return body
+
+    def matching(self, text: str, limit: int = 1) -> list[Skill]:
+        """Switched-on skills whose trigger words appear in the message (header line
+        'triggers: sitrep, situation report'). A small local model often forgets to load a
+        skill on its own, so a clear match is handed to it with the message instead."""
+        words = " " + _NON_WORD.sub(" ", str(text or "").lower()) + " "
+        found: list[tuple[int, Skill]] = []
+        for skill in self.enabled():
+            hits = [trigger for trigger in skill.triggers if " " + _NON_WORD.sub(" ", trigger).strip() + " " in words]
+            if hits:
+                # Longer, more specific trigger words outweigh short general ones.
+                found.append((sum(len(hit) for hit in hits), skill))
+        found.sort(key=lambda item: -item[0])
+        return [skill for _count, skill in found[:limit]]
 
     def as_dicts(self) -> list[dict]:
         return [asdict(skill) for skill in self.list()]

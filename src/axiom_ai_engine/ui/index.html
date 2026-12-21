@@ -37,6 +37,7 @@
           <button id="rename-chat" class="link" type="button" title="Rename this chat" hidden>Rename</button>
           <label for="chat-project" class="sr-only">Project</label>
           <select id="chat-project" class="chat-project" title="Move this chat into a project" hidden></select>
+          <button id="open-memory" class="link" type="button" title="Names, spellings and facts the AI keeps">Memory</button>
         </div>
       </div>
       <div class="engine">
@@ -49,6 +50,7 @@
       </div>
     </header>
     <section id="messages" class="messages" aria-live="polite"></section>
+    <div id="convo-alert" class="convo-alert" role="alert" hidden></div>
     <form id="composer" class="composer">
       <label for="input" class="sr-only">Message</label>
       <textarea id="input" rows="3" placeholder="Ask anything, or tell the team what to build. Enter sends, Shift+Enter for a new line."></textarea>
@@ -71,6 +73,21 @@
     <label id="name-label">Name<input id="name-input" type="text" maxlength="120" autocomplete="off"></label>
     <p id="name-error" class="error" role="alert"></p>
     <div class="dialog-actions"><button value="cancel" class="ghost" formnovalidate>Cancel</button><button id="name-save" class="primary" value="default">Save</button></div>
+  </form>
+</dialog>
+
+<dialog id="memory-dialog" aria-labelledby="memory-title">
+  <form method="dialog" id="memory-form">
+    <h2 id="memory-title">Memory</h2>
+    <p class="hint">The AI reads these on every message, and speech recognition uses them to spell names your way. When you correct a name or spelling, the AI adds it here itself. One fact per line.</p>
+    <label>This chat<textarea id="memory-chat" rows="5" maxlength="2000" placeholder="- Kelsea is spelled K-E-L-S-E-A"></textarea></label>
+    <label>All chats<textarea id="memory-always" rows="5" maxlength="2000" placeholder="- My name is …"></textarea></label>
+    <label>Obsidian vault (optional)
+      <span class="row"><input id="memory-vault" type="text" placeholder="C:\Users\you\Documents\My vault"><button id="memory-vault-browse" type="button" class="ghost">Browse…</button></span>
+    </label>
+    <p class="hint">With a vault, the "All chats" facts live in its note "Axiom Memory", so you can edit them in Obsidian. The AI also searches your notes and follows their [[links]] to related notes.</p>
+    <p id="memory-error" class="error" role="alert"></p>
+    <div class="dialog-actions"><button value="cancel" class="ghost" formnovalidate>Cancel</button><button id="memory-save" class="primary" value="default">Save</button></div>
   </form>
 </dialog>
 
@@ -127,6 +144,23 @@
       <label>Temperature<input id="temperature" type="number" min="0" max="2" step="0.1"></label>
       <label>Longest answer (tokens)<input id="max_output_tokens" type="number" min="64" max="32768"></label>
       <label class="check"><input id="model_thinking" type="checkbox"> Let the model think first (slower; uses up the answer length)</label>
+      <label class="check"><input id="engine_autostart" type="checkbox"> Load the chat model when the app opens</label>
+      <label class="check"><input id="auto_context" type="checkbox"> File brain: add the best passages from your folders to each question</label>
+    </section>
+    <section class="card grid">
+      <h3>Assistant</h3>
+      <label>Name<input id="assistant_name" type="text" maxlength="40" placeholder="Sam"></label>
+      <label>Full name<input id="assistant_full_name" type="text" maxlength="80" placeholder="Axiom Synthetic Analyst Module"></label>
+      <label>App icon (.ico, Windows; applies at next start)<span class="row"><input id="app_icon" type="text" placeholder="Full path to a .ico file"><button id="app-icon-browse" type="button" class="ghost">Browse…</button></span></label>
+    </section>
+    <section class="card" id="training-card">
+      <h3>Rules and tests</h3>
+      <p class="hint">The rules note is a note in your memory vault with how you want work done. It goes into every answer. Tests check the answers against ideal ones, so you can see whether a change helped.</p>
+      <label>Rules note in the vault<input id="rules_note" type="text" maxlength="120" placeholder="Sam Rules.md"></label>
+      <label>Tests folder (empty = the app's own tests folder)<input id="tests_folder" type="text" placeholder="Full path to a folder of test notes"></label>
+      <div class="row"><button id="tests-run" type="button" class="ghost">Run the tests</button><button id="tests-stop" type="button" class="ghost" hidden>Stop</button></div>
+      <p id="tests-status" class="hint" role="status" aria-live="polite"></p>
+      <div id="tests-results"></div>
     </section>
     <section class="card" id="voice-card">
       <h3>Voice</h3>
@@ -143,6 +177,7 @@
         <label class="check"><input id="voice_auto_send" type="checkbox"> Send what I said straight away</label>
         <label class="check"><input id="voice_speak_replies" type="checkbox"> Read answers out loud</label>
         <label class="check"><input id="voice_barge_in" type="checkbox"> In conversation mode, talking over an answer stops it</label>
+        <label class="check"><input id="voice_fast_stt" type="checkbox"> Faster speech recognition for short sentences (turn off if words come out wrong)</label>
         <label>In conversation mode, a pause this long means I've finished (seconds)<input id="voice_conversation_pause" type="number" min="0.4" max="4" step="0.1"></label>
       </div>
       <label>Voice for answers
@@ -167,6 +202,9 @@
       </label>
       <label data-tts="piper">Piper voice (.onnx)
         <span class="row"><input id="voice_piper_model" type="text"><button type="button" class="ghost" data-pick="voice_piper_model">Browse…</button></span>
+      </label>
+      <label>Indonesian voice (Piper .onnx with its .onnx.json beside it, optional). Replies in Indonesian are read with it, whatever the main voice is. No piper.exe needed.
+        <span class="row"><input id="voice_indonesian_model" type="text" placeholder="id_ID-news_tts-medium.onnx"><button type="button" class="ghost" data-pick="voice_indonesian_model">Browse…</button></span>
       </label>
       <label data-tts="voicea">Python of your voice (python.exe in its .venv)
         <span class="row"><input id="voice_voicea_python" type="text" placeholder="C:\VoiceA\.venv-qwen\Scripts\python.exe"><button type="button" class="ghost" data-pick="voice_voicea_python">Browse…</button></span>

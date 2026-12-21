@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import threading
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,11 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # first one the server lists.
     "external_model": "",
     "theme": "light",  # light | gray | dark, the same three as OSAP
+    # The assistant's own name (empty = no name). Used in chat and told to the model.
+    "assistant_name": "Sam",
+    "assistant_full_name": "Axiom Synthetic Analyst Module",
+    # A .ico file for the app window and taskbar (Windows). Empty = the default icon.
+    "app_icon": "",
     "active_model_id": "",
     "context_size": 16384,
     # -1 = auto: llama.cpp fits as many layers on the graphics card as its free memory
@@ -40,6 +46,15 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # Let reasoning models think before answering. Slower, and the thinking uses up the
     # answer length.
     "model_thinking": False,
+    "auto_context": True,
+    # Load the chat model when the app opens, so chat and conversation mode answer at once.
+    "engine_autostart": True,
+    "memory_vault": "",
+    # A note in the memory vault with standing rules: how the person wants work done.
+    # Its text goes into the lead's instructions on every turn. Empty = no rules note.
+    "rules_note": "Sam Rules.md",
+    # A folder of test notes (see evals.py). Empty = <data home>/tests.
+    "tests_folder": "",
     "max_steps_per_turn": 16,
     # How many helper agents may think at the same time. 1 = take turns (best on one
     # laptop graphics card). More needs more graphics memory.
@@ -57,6 +72,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "voice_system_voice": "",
     "voice_piper_path": "",
     "voice_piper_model": "",
+    "voice_indonesian_model": "",
     "voice_kokoro_model": "",
     "voice_kokoro_voices": "",
     "voice_kokoro_voice": "af_heart",
@@ -73,13 +89,14 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # Send what you said as soon as it is turned into text.
     "voice_auto_send": True,
     # Conversation mode: how long a pause (seconds) means you have finished talking.
-    "voice_conversation_pause": 1.0,
+    "voice_conversation_pause": 0.8,
+    "voice_fast_stt": True,
     # Conversation mode: talking over a spoken answer stops it and listens to you.
     "voice_barge_in": True,
 }
 
-VOICE_PATH_KEYS = ("voice_stt_path", "voice_stt_model", "voice_piper_path", "voice_piper_model", "voice_kokoro_model", "voice_kokoro_voices", "voice_voicea_python", "voice_voicea_folder")
-VOICE_BOOL_KEYS = ("voice_stt_gpu", "voice_speak_replies", "voice_auto_send", "voice_barge_in", "voice_voicea_gpu")
+VOICE_PATH_KEYS = ("voice_stt_path", "voice_stt_model", "voice_piper_path", "voice_piper_model", "voice_indonesian_model", "voice_kokoro_model", "voice_kokoro_voices", "voice_voicea_python", "voice_voicea_folder")
+VOICE_BOOL_KEYS = ("voice_stt_gpu", "voice_speak_replies", "voice_auto_send", "voice_barge_in", "voice_voicea_gpu", "voice_fast_stt")
 TTS_MODES = ("system", "piper", "kokoro", "voicea", "off")
 
 SETTING_LIMITS: dict[str, tuple[int, int]] = {
@@ -155,8 +172,43 @@ def validate_settings(value: dict[str, Any]) -> dict[str, Any]:
     result["temperature"] = temperature
     if not isinstance(result["model_thinking"], bool):
         raise SettingsError("model_thinking must be true or false.")
+    if not isinstance(result["auto_context"], bool):
+        raise SettingsError("auto_context must be true or false.")
+    if not isinstance(result["engine_autostart"], bool):
+        raise SettingsError("engine_autostart must be true or false.")
+    vault = str(result.get("memory_vault") or "").strip().strip('"')
+    if len(vault) > 1024 or "\x00" in vault:
+        raise SettingsError("memory_vault is not a valid path.")
+    if vault:
+        folder = Path(vault).expanduser()
+        if not folder.is_absolute() or not folder.is_dir():
+            raise SettingsError("The memory vault must be the full path of a folder that exists (your Obsidian vault).")
+        if folder.resolve() == Path(folder.resolve().anchor):
+            raise SettingsError("A whole drive cannot be the memory vault. Pick a folder.")
+        vault = str(folder.resolve())
+    result["memory_vault"] = vault
+    rules = str(result.get("rules_note") or "").strip()
+    if rules and (len(rules) > 120 or not rules.lower().endswith(".md") or re.search(r'[\\/:*?"<>|\x00]', rules) or rules.startswith(".")):
+        raise SettingsError("The rules note is the name of a note in your vault, like 'Sam Rules.md'.")
+    result["rules_note"] = rules
+    tests = str(result.get("tests_folder") or "").strip().strip('"')
+    if tests and (len(tests) > 1024 or "\x00" in tests or not Path(tests).expanduser().is_absolute()):
+        raise SettingsError("The tests folder must be a full folder path.")
+    result["tests_folder"] = tests
     if result.get("theme") not in {"light", "gray", "dark"}:
         result["theme"] = "light"
+    name = " ".join(str(result["assistant_name"] or "").split())
+    if len(name) > 40 or not re.fullmatch(r"[^\W\d_][\w .'-]*|", name):
+        raise SettingsError("The assistant's name can be up to 40 letters (spaces, - and ' allowed).")
+    result["assistant_name"] = name
+    full = " ".join(str(result["assistant_full_name"] or "").split())
+    if len(full) > 80 or "\x00" in full:
+        raise SettingsError("The assistant's full name can be up to 80 characters.")
+    result["assistant_full_name"] = full
+    icon = str(result["app_icon"] or "").strip()
+    if icon and (len(icon) > 1024 or "\x00" in icon or not icon.lower().endswith(".ico") or not Path(icon).is_absolute()):
+        raise SettingsError("The app icon must be the full path to a .ico file.")
+    result["app_icon"] = icon
     _validate_voice(result)
     return result
 

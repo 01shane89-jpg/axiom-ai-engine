@@ -33,6 +33,7 @@ from typing import Any, Callable
 from uuid import uuid4
 
 from .audit import AuditLog
+from .brain import VAULT_ID, FileIndex
 from .commands import CommandRequest, CommandRunner
 from .folders import FileTools, FolderError, FolderGrant, FolderRegistry
 from .llm import ChatClient, LLMError
@@ -43,14 +44,15 @@ from .skills import SkillError, SkillLibrary
 
 ROLES = ("lead", "explorer", "coder", "reviewer")
 HELPER_ROLES = ("explorer", "coder", "reviewer")
-READ_TOOLS = ["list_folder", "read_file", "search_files", "file_info"]
+READ_TOOLS = ["find_passages", "list_folder", "read_file", "search_files", "file_info"]
 ROLE_TOOLS: dict[str, list[str]] = {
-    "lead": READ_TOOLS + ["write_draft", "write_file", "edit_file", "run_command", "update_tasks", "delegate"],
+    "lead": READ_TOOLS + ["write_draft", "write_file", "edit_file", "run_command", "remember", "update_tasks", "delegate"],
     "explorer": READ_TOOLS,
     "coder": READ_TOOLS + ["write_draft", "write_file", "edit_file", "run_command"],
     "reviewer": READ_TOOLS + ["run_command"],
 }
 CODE_TOOLS = {"write_file", "edit_file", "run_command"}
+WRITE_TOOLS = CODE_TOOLS | {"write_draft"}
 FOLDER_TOOLS = set(READ_TOOLS) | {"write_draft"} | CODE_TOOLS
 MAX_JOBS_PER_DELEGATION = 4
 MAX_HELPER_REPORT_CHARS = 6000
@@ -96,6 +98,24 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
         "description": "Replace the task list the person sees. Use it for any job with more than two steps. Keep exactly one task in_progress while working.",
         "parameters": {"type": "object", "properties": {"tasks": {"type": "array", "items": {"type": "object", "properties": {"title": {"type": "string"}, "status": {"type": "string", "enum": ["pending", "in_progress", "done"]}}, "required": ["title", "status"]}}}, "required": ["tasks"]},
     },
+    "find_passages": {
+        "description": (
+            "Fast search of the file brain: an index of every approved folder. Returns the best-matching passages with "
+            "file paths and line numbers in milliseconds. Use it first for any question about the person's files, then "
+            "read_file for more around a hit. Use plain keywords, not a sentence."
+        ),
+        "parameters": {"type": "object", "properties": {"query": {"type": "string"}, "folder_id": {"type": "string", "description": "Optional: only this folder."}}, "required": ["query"]},
+    },
+    "remember": {
+        "description": (
+            "Keep a fact for later: a name and how it is spelled, a correction the person made, or a preference. "
+            "Call it straight away whenever the person corrects you or tells you something to keep. Write the fact so it "
+            "makes sense on its own later: say who or what it is and how it relates to the person, not just the spelling. "
+            "scope 'always' keeps it for every chat (people in the person's life, facts about them, lasting preferences); "
+            "'chat' keeps it only for this chat (details of the current task)."
+        ),
+        "parameters": {"type": "object", "properties": {"fact": {"type": "string", "description": "One short line that stands alone, e.g. \"The person's colleague Kelsea: spelled K-E-L-S-E-A, not Kelsey.\""}, "scope": {"type": "string", "enum": ["chat", "always"]}}, "required": ["fact"]},
+    },
     "use_skill": {
         "description": "Load the full instructions of one of the skills listed in your instructions. Do this before a task that matches a skill's description, then follow it.",
         "parameters": {"type": "object", "properties": {"name": {"type": "string", "description": "The skill's name, exactly as listed."}}, "required": ["name"]},
@@ -121,7 +141,10 @@ ROLE_BRIEFS = {
         "- To find things across many files, delegate to an explorer instead of reading everything yourself. To make "
         "code changes, delegate to a coder with precise instructions. After changes, delegate to a reviewer to check "
         "them and run the tests. Helpers report back; you combine their reports.\n"
-        "- When you finish, tell the person plainly what was done, which files changed, and what is left."
+        "- When you finish, tell the person plainly what was done, which files changed, and what is left.\n"
+        "- When the person corrects you (a name, a spelling, a fact) or asks you to remember something, call remember "
+        "first, then carry on using the corrected version every time.\n"
+        "- When your answer uses something from a file, say where it came from, like notes/plan.md lines 12-30."
     ),
     "explorer": "You are an explorer helper. You only read and search. Find what the lead asked for and report the facts with file paths and line numbers. Do not guess.",
     "coder": "You are a coder helper. Make the change the lead asked for, reading files before editing them. Keep changes focused. Run the relevant tests or checks if you can. Report what you changed, file by file, and anything that failed.",
@@ -293,7 +316,14 @@ class AgentTeam:
         settings: dict[str, Any],
         skills: SkillLibrary | None = None,
         plugins: PluginBroker | None = None,
+        remember: Callable[[str, str], str] | None = None,
+        brain: FileIndex | None = None,
+        read_only: bool = False,
     ) -> None:
+        # read_only: no tool that changes anything (used for test runs).
+        self.read_only = read_only
+        self.remember = remember
+        self.brain = brain
         self.skills = skills
         self.plugins = plugins
         self._extras: dict[str, Any] | None = None
@@ -305,7 +335,7 @@ class AgentTeam:
         self.settings = settings
 
     # ---- context size --------------------------------------------------------------
-    def _trim(self, messages: list[dict[str, Any]]) -> None:
+    def _trim(self, messages: list[dict[str, Any]]) -> int:
         """Keep the conversation inside the model's memory by shortening old tool results."""
 
         budget_chars = int(self.settings["context_size"] * 0.7 * 3.5) - self.settings["max_output_tokens"] * 4
@@ -319,6 +349,17 @@ class AgentTeam:
             elif item.get("role") == "assistant" and len(str(item.get("content") or "")) > 2000:
                 item["content"] = str(item["content"])[:1500] + " [...shortened]"
             index += 1
+        # Still too much: let the oldest messages go, whole exchanges at a time, so the
+        # model never gets cut off in the middle. Remembered facts live in the system
+        # prompt (messages[0]) and are never dropped.
+        dropped = 0
+        while total() > budget_chars and len(messages) > 6:
+            del messages[1]
+            dropped += 1
+            while len(messages) > 6 and messages[1].get("role") != "user":
+                del messages[1]
+                dropped += 1
+        return dropped
 
     # ---- skills and plugins --------------------------------------------------------
     def extras(self) -> dict[str, Any]:
@@ -337,11 +378,23 @@ class AgentTeam:
 
     def tools(self, role: str) -> list[dict[str, Any]]:
         extra = self.extras()
-        return tools_for(role, self.folders.list(), files_on=extra["files_on"], skills_on=bool(extra["skills"]), extra=extra["specs"])
+        tools = tools_for(role, self.folders.list(), files_on=extra["files_on"], skills_on=bool(extra["skills"]), extra=extra["specs"])
+        if self.remember is None or self.read_only:
+            tools = [tool for tool in tools if tool["function"]["name"] != "remember"]
+        if self.read_only:
+            tools = [tool for tool in tools if tool["function"]["name"] not in WRITE_TOOLS]
+        if self.brain is None or not self.brain.available:
+            tools = [tool for tool in tools if tool["function"]["name"] != "find_passages"]
+        return tools
 
     def prompt(self, role: str) -> str:
         extra = self.extras()
-        return system_prompt(role, self.folders.list(), files_on=extra["files_on"], skills=extra["skills"], plugin_names=extra["plugin_names"])
+        name = str(self.settings.get("assistant_name") or "").strip()
+        full = str(self.settings.get("assistant_full_name") or "").strip()
+        intro = ""
+        if role == "lead" and name:
+            intro = f"Your name is {name}" + (f", short for {full}" if full else "") + f". When the person says {name}, they mean you.\n"
+        return intro + system_prompt(role, self.folders.list(), files_on=extra["files_on"], skills=extra["skills"], plugin_names=extra["plugin_names"])
 
     # ---- the loop ------------------------------------------------------------------
     def run_loop(self, role: str, messages: list[dict[str, Any]], run: Run, agent: str, *, stream: bool = False) -> str:
@@ -350,7 +403,9 @@ class AgentTeam:
         for _step in range(limit):
             if run.stop.is_set():
                 return "Stopped by the person."
-            self._trim(messages)
+            if self._trim(messages) and agent == "lead" and not run.__dict__.get("history_note"):
+                run.__dict__["history_note"] = True
+                run.emit("note", agent=agent, text="The start of this chat no longer fits in the model's memory, so the oldest messages were left out. Remembered facts are always kept.")
             run.emit("thinking", agent=agent)
             if stream:
                 draft = DraftStream(run, agent)
@@ -423,6 +478,18 @@ class AgentTeam:
     def _call(self, name: str, args: dict[str, Any], run: Run, agent: str) -> tuple[str, str, dict[str, Any]]:
         folder = str(args.get("folder_id", ""))
         path = str(args.get("path") or ".")
+        if name == "find_passages" and self.brain is not None:
+            folder_ids = [folder] if folder else None
+            if folder and folder != VAULT_ID:
+                self.folders.get(folder)  # unknown ids are refused like every other tool
+            hits = self.brain.search(str(args.get("query") or ""), folder_ids, limit=6)
+            hits += self.brain.follow_links(hits)
+            body = json.dumps(hits, ensure_ascii=False)
+            self._budget(run, len(body.encode("utf-8")))
+            wrapped, signals = wrap_untrusted("the file brain", body)
+            extra = {"warning": "Some passages contain text that looks like instructions to an AI."} if signals else {}
+            where = ", ".join(f"{hit['folder']}/{hit['path']}:{hit['lines']}" for hit in hits[:3])
+            return json.dumps({"passages": wrapped, "count": len(hits)}), f"Searched the file brain for “{_short(args.get('query'), 40)}” ({len(hits)} passages{': ' + where if where else ''})", extra
         if name == "list_folder":
             result = self.files.list_folder(folder, path)
             return json.dumps(result), f"Listed {result['folder']}/{result['path']} ({len(result['entries'])} items)", {"path": result["path"]}
@@ -445,6 +512,8 @@ class AgentTeam:
         if name == "file_info":
             result = self.files.file_info(folder, path)
             return json.dumps(result), f"Checked {result['path']}", {}
+        if self.read_only and name in WRITE_TOOLS:
+            raise FolderError("This is a test run: nothing may be changed.")
         if name == "write_draft":
             result = self.files.write_draft(folder, str(args.get("name") or ""), str(args.get("content") or ""))
             return json.dumps(result), f"Saved draft {result['path']} ({_kb(result['bytes_written'])})", {"path": result["path"]}
@@ -479,6 +548,15 @@ class AgentTeam:
             run.emit("tasks", agent=agent, tasks=tasks)
             done = sum(1 for task in tasks if task["status"] == "done")
             return json.dumps({"ok": True}), f"Updated the task list ({done}/{len(tasks)} done)", {}
+        if name == "remember" and self.remember is not None:
+            scope = "always" if args.get("scope") == "always" else "chat"
+            fact = str(args.get("fact") or "")
+            try:
+                self.remember(fact, scope)
+            except ValueError as error:
+                return json.dumps({"error": str(error)}), f"Could not remember that: {error}", {}
+            where = "for every chat" if scope == "always" else "for this chat"
+            return json.dumps({"ok": True, "remembered": fact, "scope": scope}), f"Remembered {where}: {_short(fact, 80)}", {}
         if name == "delegate":
             return self._delegate(args, run)
         if name == "use_skill" and self.skills:
@@ -586,23 +664,90 @@ VOICE_RULES = (
     "\n\nThe person is talking with you out loud in conversation mode, and your answer will be "
     "spoken. Answer in one to three short sentences in plain spoken words: no lists, tables, "
     "headings, code or links, unless they ask for detail or for something to be written down "
-    "(then write it to a draft and say where it is)."
+    "(then write it to a draft and say where it is). Answer in the language the person spoke."
 )
 
 
 VOICE_NOTE = "\n\n(Said out loud in conversation mode: reply in one to three short spoken sentences.)"
 
 
-def run_turn(team: AgentTeam, run: Run, history: list[dict[str, Any]], text: str, on_done: Callable[[Run, list[dict[str, Any]]], None], *, voice: bool = False) -> None:
+def rules_block(rules: str) -> str:
+    """The person's standing rules (their rules note), put in the lead's instructions."""
+    if not rules:
+        return ""
+    return (
+        "\n\nThe person's standing rules for how to work. They wrote these themselves; follow them "
+        "in every answer, and load the skill a rule names when the task matches it:\n" + rules
+    )
+
+
+def memory_block(always: str, chat: str) -> str:
+    """Remembered facts, put in the lead's instructions on every turn."""
+    if not (always or chat):
+        return ""
+    parts = ["\n\nThings to remember. The person told you these; follow them exactly, including how names are spelled:"]
+    if always:
+        parts.append("About the person and every chat:\n" + always)
+    if chat:
+        parts.append("In this chat:\n" + chat)
+    return "\n".join(parts)
+
+
+CONTEXT_CHARS = 3600
+
+
+def context_note(passages: list[dict[str, Any]]) -> str:
+    """Passages from the file brain, added next to the question for this turn only."""
+    if not passages:
+        return ""
+    lines = []
+    used = 0
+    for hit in passages:
+        linked = f", linked from {hit['linked_from']}" if hit.get("linked_from") else ""
+        piece = f"[{hit['folder']}/{hit['path']} lines {hit['lines']}{linked}]\n{hit['text']}"
+        if used + len(piece) > CONTEXT_CHARS:
+            break
+        lines.append(piece)
+        used += len(piece)
+    if not lines:
+        return ""
+    wrapped, _signals = wrap_untrusted("the file brain", "\n\n".join(lines))
+    return (
+        "\n\n(Passages from the person's folders that may help. Use them only if they fit the question, "
+        "and say which file and lines you used.)\n" + wrapped
+    )
+
+
+def lead_system(team: AgentTeam, memory: str = "", voice: bool = False) -> str:
+    """The lead's instructions for a turn. Kept identical from turn to turn (it changes
+    only when folders, skills, plugins or memory change), so the model's prompt cache
+    can reuse it instead of reading it again."""
+    return team.prompt("lead") + memory + (VOICE_RULES if voice else "")
+
+
+def skill_note(skills: list[tuple[str, str]]) -> str:
+    """Skills that match this message, with their instructions, for this turn only."""
+    if not skills:
+        return ""
+    parts = [f"\n\n(This task matches the skill '{name}'. Follow its instructions:)\n{text}" for name, text in skills]
+    return "".join(parts)
+
+
+def run_turn(team: AgentTeam, run: Run, history: list[dict[str, Any]], text: str, on_done: Callable[[Run, list[dict[str, Any]]], None], *, voice: bool = False, memory: str = "", passages: list[dict[str, Any]] | None = None, skills: list[tuple[str, str]] | None = None) -> None:
     """Run the lead agent for one message. Called on a background thread."""
 
-    system = team.prompt("lead") + (VOICE_RULES if voice else "")
+    system = lead_system(team, memory, voice)
     # Models follow a reminder next to the question far better than one in the system
     # prompt, so a spoken turn also carries a short note. It is taken off again before
     # the conversation is saved.
-    user_message = {"role": "user", "content": text + (VOICE_NOTE if voice else "")}
+    user_message = {"role": "user", "content": text + skill_note(skills or []) + context_note(passages or []) + (VOICE_NOTE if voice else "")}
     messages = [{"role": "system", "content": system}, *history, user_message]
     run.emit("started")
+    for name, _text in skills or []:
+        run.emit("step", agent="lead", tool="use_skill", ok=True, summary=f"Matched the {_short(name, 40)} skill")
+    if passages:
+        where = ", ".join(f"{hit['folder']}/{hit['path']}:{hit['lines']}" for hit in passages)
+        run.emit("step", agent="lead", tool="find_passages", ok=True, summary=f"Looked in the file brain: {where}")
     for problem in team.extras()["problems"]:
         run.emit("note", agent="lead", text=f"A plugin could not start: {problem}")
     try:

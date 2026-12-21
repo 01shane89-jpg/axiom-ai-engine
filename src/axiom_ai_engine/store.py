@@ -7,7 +7,7 @@ import re
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from uuid import uuid4
 
 from .fileio import atomic_write_json
@@ -15,6 +15,146 @@ from .fileio import atomic_write_json
 _ID = re.compile(r"^c[0-9a-f]{12}$")
 _PROJECT_ID = re.compile(r"^p[0-9a-f]{10}$")
 MAX_TITLE = 120
+MAX_MEMORY = 2000
+MAX_FACT = 300
+
+
+def clean_memory(value: Any) -> str:
+    """A memory note: plain lines, at most MAX_MEMORY characters (oldest lines go first)."""
+    lines = [" ".join(line.split()) for line in str(value or "").replace("\r", "").split("\n")]
+    lines = [line for line in lines if line]
+    while lines and len("\n".join(lines)) > MAX_MEMORY:
+        lines.pop(0)
+    return "\n".join(lines)
+
+
+def add_fact(memory: str, fact: Any) -> str:
+    """Add one remembered fact as a line, unless it is already there."""
+    line = " ".join(str(fact or "").split())
+    if not line:
+        raise ValueError("Say what to remember.")
+    if len(line) > MAX_FACT:
+        raise ValueError(f"Keep one fact under {MAX_FACT} characters.")
+    line = line if line.startswith("- ") else f"- {line}"
+    lines = memory.split("\n") if memory else []
+    if line.casefold() not in (item.casefold() for item in lines):
+        lines.append(line)
+    return clean_memory("\n".join(lines))
+
+
+VAULT_NOTE = "Axiom Memory.md"
+VAULT_HEADER = "---\ntags: [axiom-memory]\n---\n# Axiom Memory\n\nFacts the Axiom AI Engine keeps for every chat. Edit freely: one fact per line. Link people and topics with [[Note name]] so it can pull those notes in too.\n\n"
+
+
+class MemoryStore:
+    """Facts kept for every chat ("All chats" memory).
+
+    Without a vault they live in memory.txt in the engine's data folder. With an
+    Obsidian vault set, they live in the note "Axiom Memory.md" in that vault, so the
+    person can read and edit them in Obsidian (and on their phone if the vault syncs).
+    """
+
+    def __init__(self, home: Path, vault: Callable[[], str] | None = None) -> None:
+        self.local = home / "memory.txt"
+        self._vault = vault or (lambda: "")
+        self._lock = threading.Lock()
+
+    @property
+    def path(self) -> Path:
+        vault = self._vault()
+        if vault and Path(vault).is_dir():
+            return Path(vault) / VAULT_NOTE
+        return self.local
+
+    def _read(self, path: Path) -> str:
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            return ""
+        if path.name == VAULT_NOTE:
+            text = _strip_note(text)
+        return clean_memory(text)
+
+    def load(self) -> str:
+        path = self.path
+        if path != self.local and not path.exists():
+            # First time with a vault: the facts kept so far move into the note.
+            local = self._read(self.local)
+            if local:
+                with self._lock:
+                    self._write(path, local)
+            return local
+        return self._read(path)
+
+    def _write(self, path: Path, text: str) -> None:
+        if path.name == VAULT_NOTE:
+            body = VAULT_HEADER + (text + "\n" if text else "")
+        else:
+            body = text + ("\n" if text else "")
+        path.write_text(body, encoding="utf-8")
+
+    def save(self, text: Any) -> str:
+        text = clean_memory(text)
+        with self._lock:
+            self._write(self.path, text)
+        return text
+
+    def merge(self, text: Any) -> str:
+        """Add each line not already kept (used when a vault is first chosen, so neither
+        the vault's note nor the facts kept so far are lost)."""
+        current = self.load()
+        with self._lock:
+            for line in clean_memory(text).split("\n"):
+                if line:
+                    try:
+                        current = add_fact(current, line)
+                    except ValueError:
+                        continue
+            self._write(self.path, current)
+        return current
+
+    def add(self, fact: Any) -> str:
+        current = self.load()
+        with self._lock:
+            text = add_fact(current, fact)
+            self._write(self.path, text)
+        return text
+
+
+MAX_RULES = 6000
+
+
+def read_rules(vault: str, note: str) -> str:
+    """The text of the rules note in the vault, without its frontmatter. Empty when there
+    is no vault, no such note, or it can't be read. Longer notes are cut at MAX_RULES."""
+    if not vault or not note:
+        return ""
+    folder = Path(vault)
+    path = folder / note
+    try:
+        if path.is_symlink() or not path.is_file() or path.resolve().parent != folder.resolve():
+            return ""
+        text = path.read_text(encoding="utf-8").replace("\r", "")
+    except (OSError, UnicodeDecodeError):
+        return ""
+    lines = text.split("\n")
+    if lines and lines[0].strip() == "---":
+        end = next((index for index in range(1, len(lines)) if lines[index].strip() == "---"), None)
+        if end is not None:
+            lines = lines[end + 1:]
+    text = "\n".join(lines).strip()
+    return text[:MAX_RULES]
+
+
+def _strip_note(text: str) -> str:
+    """The facts in an Obsidian note: no frontmatter, headings or the intro line."""
+    lines = text.replace("\r", "").split("\n")
+    if lines and lines[0].strip() == "---":
+        end = next((index for index in range(1, len(lines)) if lines[index].strip() == "---"), None)
+        if end is not None:
+            lines = lines[end + 1:]
+    kept = [line for line in lines if line.strip() and not line.lstrip().startswith("#") and not line.startswith("Facts the Axiom AI Engine keeps")]
+    return "\n".join(kept)
 
 
 def clean_name(value: Any, what: str) -> str:
@@ -70,6 +210,23 @@ class ConversationStore:
                 conversation["title"] = turn["user"].strip().splitlines()[0][:60] or "Chat"
             conversation["updated_at"] = datetime.now(timezone.utc).isoformat()
             atomic_write_json(self._path(conversation_id), conversation)
+
+    def memory(self, conversation_id: str) -> str:
+        return clean_memory(self.get(conversation_id).get("memory"))
+
+    def set_memory(self, conversation_id: str, text: Any) -> str:
+        with self._lock:
+            conversation = self.get(conversation_id)
+            conversation["memory"] = clean_memory(text)
+            atomic_write_json(self._path(conversation_id), conversation)
+        return conversation["memory"]
+
+    def add_memory(self, conversation_id: str, fact: Any) -> str:
+        with self._lock:
+            conversation = self.get(conversation_id)
+            conversation["memory"] = add_fact(clean_memory(conversation.get("memory")), fact)
+            atomic_write_json(self._path(conversation_id), conversation)
+        return conversation["memory"]
 
     def update(self, conversation_id: str, *, title: Any = None, project_id: Any = ...) -> dict[str, Any]:
         """Rename a chat and/or move it into a project (project_id None = no project).
