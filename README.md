@@ -49,7 +49,7 @@ and write and fix code. Nothing is sent to the internet.
    folder, for example `C:\llama.cpp`. If it won't start on your card, use the Vulkan build
    instead.
 4. **A model**: download a `.gguf` file. For an 8 GB graphics card with 32 GB+ of memory
-   (for example an RTX 5060 laptop with 64 GB), use **Qwen3 Coder 30B A3B Instruct,
+   (for example many gaming laptops), use **Qwen3 Coder 30B A3B Instruct,
    Q4_K_M** (about 18.6 GB). If you already use LM Studio, the app can find the models
    it downloaded.
 
@@ -88,7 +88,5 @@ with the Edge WebView2 that ships with Windows. Without it, the app opens in you
 
 ## Coming next
 
-- Version 2: a browser the agents can use (through the VPN lane), running OSAP as an
-  analyst, and pairing with the Axiom workstation inside one case. When you're signed in,
-  the AI analyst gets your permissions; everything it makes is marked `*` and stays a
-  draft until you approve it.
+- A browser the agents can use, with the same step-by-step view and approvals.
+- Connectors to other apps on the same computer.
