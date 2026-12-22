@@ -60,6 +60,7 @@ class Asker:
 def make(decision="allow", then=None, locked=lambda: False, **settings):
     backend, ask = FakeBackend(), Asker(decision, then)
     desktop = Desktop(backend, locked=locked, settings=lambda: {**DEFAULT_SETTINGS, **settings})
+    desktop._welcome = {101, 102, 103, 104}  # tests that aren't about which windows are hers
     return backend, ask, desktop, lambda tool, **args: desktop.call(tool, args, ask)
 
 
@@ -97,6 +98,39 @@ def test_keys_never_fall_through_to_the_persons_window():
         with pytest.raises(DesktopError, match="gone"):
             do(**step)
     assert backend.done == []
+
+
+def test_a_window_nobody_mentioned_waits_for_a_yes(monkeypatch):
+    monkeypatch.setattr("axiom_ai_engine.desktop.OPEN_SECONDS", 0.1)
+    backend, ask, desktop, _ = make("deny")
+    do = lambda tool, **args: desktop.call(tool, args, ask)  # noqa: E731
+
+    def request(text):
+        ask.asked.clear()
+        desktop.begin("c1", text)
+        desktop.front(text)
+
+    desktop._welcome.clear()
+    request("make it bold")
+    do("read_window")  # the one in front when they asked
+    assert ask.asked == []
+    request("find the reviews in chrome")
+    do("list_windows")
+    do("read_window", window="w2")
+    assert ask.asked == []
+    desktop.begin("c2", "")  # another chat starts over
+    request("open word")
+    do("open_app", name="word")  # and it never shows up
+    for args in ({}, {"window": "w2"}):
+        with pytest.raises(DesktopError, match="said no"):
+            do("read_window", **args)
+    with pytest.raises(DesktopError, match="said no"):
+        do("press_keys", keys="tab", window="w1")
+    assert len(ask.asked) == 3 and "Notes" in ask.asked[0] and "didn't mention" in ask.asked[0]
+    assert [step[0] for step in backend.done] == ["launch"]
+    # Something unrelated that opens at the same moment isn't taken for the app.
+    backend.launch = lambda app_id: backend.wins.insert(0, Window("", "Chat with Anna", "chat.exe", 30, 300))
+    assert "window" not in do("open_app", name="word")[0]
 
 
 def test_every_mode_asks_for_each_click_but_not_for_looking():
@@ -355,6 +389,7 @@ def test_real_windows_form(tmp_path):
         with pytest.raises(DesktopError, match="off limits"):
             desktop.call("read_window", {"window": desktop._id_for(target.handle)}, ask)
         desktop._off_limits = lambda window: ""  # type: ignore[method-assign]
+        desktop.begin("c1", "fill in the assist test form")
         do = lambda name, **args: desktop.call(name, args, ask)[0]  # noqa: E731
         where = desktop._id_for(target.handle)
         seen = do("read_window", window=where)

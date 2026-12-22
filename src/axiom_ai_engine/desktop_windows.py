@@ -23,6 +23,8 @@ TEXT_TYPE = 50020
 # UI Automation property ids
 P_TYPE, P_NAME, P_ENABLED, P_PASSWORD, P_OFFSCREEN, P_VALUE, P_READONLY = 30003, 30005, 30010, 30019, 30022, 30045, 30046
 P_CAN_SCROLL, P_SCROLLS_DOWN = 30034, 30058
+P_AUTOMATION_ID = 30011
+CALCULATOR = {**{str(n): f"num{n}Button" for n in range(10)}, "+": "plusButton", "-": "minusButton", "*": "multiplyButton", "/": "divideButton", "=": "equalButton", ".": "decimalSeparatorButton"}
 INVOKE, VALUE, EXPAND, SELECT, TEXT, TOGGLE, LEGACY, SCROLL = 10000, 10002, 10005, 10010, 10014, 10015, 10018, 10004
 DESCENDANTS = 4
 MAX_ELEMENTS = 4000
@@ -59,6 +61,7 @@ class WindowsBackend:
         self.user32.GetClassNameW.argtypes = (wintypes.HWND, wintypes.LPWSTR, ctypes.c_int)
         self.user32.GetWindowLongW.argtypes = (wintypes.HWND, ctypes.c_int)
         self.user32.IsWindowVisible.argtypes = self.user32.IsIconic.argtypes = (wintypes.HWND,)
+        self.user32.IsWindow.argtypes = (wintypes.HWND,)
         self.dwmapi.DwmGetWindowAttribute.argtypes = (wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD)
         self.kernel32.OpenProcess.restype = wintypes.HANDLE
         self.kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
@@ -226,10 +229,17 @@ class WindowsBackend:
         """Where the cursor is, only when that window is the one in front."""
         if int(self.user32.GetForegroundWindow() or 0) != window.handle:
             return None
-        try:
-            return self._live(self.uia.GetFocusedElement())
-        except Exception:  # noqa: BLE001  - nothing has the focus
-            return None
+        # Asking can fail for a moment while windows change. Not knowing isn't the same as
+        # safe (it could be a password box), so no answer means no keys.
+        for _ in range(8):
+            try:
+                live = self._live(self.uia.GetFocusedElement())
+            except Exception:  # noqa: BLE001
+                live = None
+            if live is not None:
+                return live
+            time.sleep(0.1)
+        raise DesktopError("I can't tell where the cursor is in that window, so I'm not pressing keys there.")
 
     # ---- acting without the mouse or keyboard ------------------------------------------
     def press(self, window: Window, control: Control) -> None:
@@ -319,10 +329,12 @@ class WindowsBackend:
     def _take_over(self, window: Window) -> None:
         """Bring the window to the front, but never while the person is typing or moving the mouse."""
         if not wait_until(lambda: self._idle() >= IDLE_SECONDS, 10):
-            raise DesktopError("This app needs the real mouse or keyboard and the person is using them. Ask them to let go for a moment.")
+            raise DesktopError("This app needs the real mouse or keyboard and the person is using them. Use press on its buttons if it has them: that works meanwhile. Otherwise ask them to let go for a moment.")
         self.bring_to_front(window)
 
     def bring_to_front(self, window: Window) -> None:
+        if not self.user32.IsWindow(window.handle):
+            raise DesktopError("That window is gone. Call list_windows again.")
         if self.user32.IsIconic(window.handle):
             self.auto.ShowWindow(window.handle, 9)
         in_front = lambda: int(self.user32.GetForegroundWindow() or 0) == window.handle  # noqa: E731
@@ -355,7 +367,26 @@ class WindowsBackend:
         if focused is not None and (focused.password or TERMINAL_NAME.search(focused.name)):
             raise DesktopError("The cursor is in a password box or a terminal, so I'm not pressing keys there.")
 
+    def _calculator(self, window: Window, combo: str) -> bool:
+        """A sum on the Windows Calculator goes in through its own buttons, so it works in the
+        background while the person keeps typing somewhere else."""
+        if window.app != "calculatorapp.exe" or not DIGITS.fullmatch(combo) or any(char not in CALCULATOR for char in combo):
+            return False
+        root = self._element(window)
+        buttons = {}
+        for char in set(combo):
+            element = root.FindFirst(DESCENDANTS, self.uia.CreatePropertyCondition(P_AUTOMATION_ID, CALCULATOR[char]))
+            pattern = self._pattern(element, INVOKE) if element else None
+            if pattern is None:
+                return False
+            buttons[char] = pattern
+        for char in combo:
+            buttons[char].Invoke(0.05)
+        return True
+
     def keys(self, window: Window, combo: str) -> None:
+        if self._calculator(window, combo):
+            return
         self._take_over(window)
         self._safe_focus(window)
         if DIGITS.fullmatch(combo):

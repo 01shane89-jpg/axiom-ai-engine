@@ -104,6 +104,8 @@ apps and websites, read the window you are in, click, type and scroll in your ow
 - She asks first before steps that send, post, delete, buy, install, sign in or confirm
   something. You can make her ask before every click. Allowing is always a click, never a spoken
   word. Say "stop", press Stop or Esc to stop her.
+- She looks only into the window you were in when you asked, ones you name, and ones she opened.
+  For any other window she asks first.
 - Never touched: this app's own window, password boxes, password managers, terminals and system
   tools, and anything on your keep-out list. While the app is locked, assist mode does nothing.
 - Risky steps are recognized by the names of buttons and keys. A button with a misleading name

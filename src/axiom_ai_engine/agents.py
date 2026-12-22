@@ -871,6 +871,7 @@ def run_turn(team: AgentTeam, run: Run, history: list[dict[str, Any]], text: str
     run.asked = text
     run.emit("started")
     if team.desktop is not None:
+        team.desktop.begin(run.conversation_id, text)
         front, looked = team.desktop.front(text, run.stop)
         user_message["content"] += front_note(front)
         if looked:
