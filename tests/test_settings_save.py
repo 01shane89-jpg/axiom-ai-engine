@@ -26,3 +26,20 @@ def test_address_button_saves_settings_first():
 def test_save_bar_is_sticky():
     css = (UI / "style.css").read_text(encoding="utf-8")
     assert "#settings-dialog .dialog-actions { position: sticky" in css
+
+
+def test_address_added_without_settings_window_is_picked_up(tmp_path, monkeypatch):
+    """The watcher runs from the start, so an address written straight into settings.json works."""
+    import json
+    from axiom_ai_engine import remote as remote_module
+    from axiom_ai_engine.server import Services
+    services = Services(tmp_path)
+    try:
+        assert services.remote._thread is not None and services.remote._thread.is_alive()
+        assert services.remote.state == "off" or services.remote.check() == "off"
+        settings = json.loads((tmp_path / "settings.json").read_text(encoding="utf-8")) if (tmp_path / "settings.json").exists() else {}
+        services.settings.update({**settings, "remote_model_url": "http://192.168.1.50:8080"})
+        monkeypatch.setattr(remote_module, "reachable", lambda url: False)
+        assert services.remote.check() == "down"  # it now looks for the other computer
+    finally:
+        services.remote.stop()

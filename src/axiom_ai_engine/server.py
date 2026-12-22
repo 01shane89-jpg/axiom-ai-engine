@@ -169,8 +169,10 @@ class Services:
         self.client_factory = client_factory or (lambda url, model, settings: ChatClient(
             url, model, temperature=settings["temperature"], max_tokens=settings["max_output_tokens"], thinking=settings["model_thinking"],
             api_key=self.model_key.get(), remote=bool(url) and url == settings.get("remote_model_url")))
-        if self.settings.load().get("remote_model_url"):
-            self.remote.start()
+        # Always watching: an address added later (by Settings, or straight into
+        # settings.json) is picked up within 30 s, without reopening Sam. With no address it
+        # only reads settings; it never touches the network.
+        self.remote.start()
         self.last_activity = 0.0  # time.monotonic() of the person's last chat or voice
         self.selfcheck = SelfCheck(home, Hooks(
             settings=self.settings.load, health=self.health_checks, load_tests=lambda: load_tests(self.tests_folder())[0],
