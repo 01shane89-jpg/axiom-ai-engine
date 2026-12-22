@@ -453,11 +453,12 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 (async () => {
   const log = []; let live = true;
   const make = async (piece) => { log.push("make " + piece[0]); await wait(20); return piece; };
-  const play = async (sound) => { log.push("play " + sound[0]); await wait(60); };
+  const play = async (sound) => { log.push("play " + sound[0]); await wait(150); };
   const start = () => new core.Talk({ chunk: async (text) => { await wait(text[0] === "A" ? 15 : 1); return [text]; }, make, play, live: () => live });
   let talk = start();
   talk.add("A".repeat(50)); talk.add("B".repeat(50));  // the first is slower to prepare, and still first
-  await wait(50); assert.equal(log.join(), "make A,play A,make B");  // playing before the answer is complete; the next is made meanwhile
+  while (log.length < 3) await wait(5);  // not a fixed time: timers are coarse on Windows
+  assert.equal(log.join(), "make A,play A,make B");  // playing before the answer is complete; the next is made meanwhile
   talk.add("C".repeat(50)); await talk.end();
   assert.deepEqual(log.filter((item) => item.startsWith("play")), ["play A", "play B", "play C"]);
   log.length = 0; talk = start(); talk.add("D".repeat(50)); talk.add("E".repeat(50)); await wait(40); live = false; await talk.end();
