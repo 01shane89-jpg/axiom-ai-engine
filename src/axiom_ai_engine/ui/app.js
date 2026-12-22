@@ -1586,8 +1586,19 @@ async function startConversation() {
   }
   const settings = state.data?.settings || {};
   convo.on = true;
-  convo.detector = new SpeechDetector({ pauseMs: Math.round((Number(settings.voice_conversation_pause) || 0.8) * 1000) });
+  convo.detector = new SpeechDetector({ pauseMs: Math.round((Number(settings.voice_conversation_pause) || 0.8) * 1000), checkMs: settings.voice_smart_turn ? TURN_CHECK_MS : 0 });
+  convo.watch = null;
   convo.ctx = new AudioContext();
+  if (settings.voice_smart_turn) {
+    const rate = convo.ctx.sampleRate, detector = convo.detector;
+    convo.watch = new TurnWatch({
+      detector,
+      judge: (frames) => apiAudio("/api/voice/turn", encodeWav(downsample(frames, rate).slice(-8 * TARGET_RATE), TARGET_RATE)),
+      hear: (frames) => hearWords(frames, rate),
+      finished: (text, speechMs) => heardInConversation(Promise.resolve(text), speechMs),
+      live: () => convo.on && convo.detector === detector && convo.phase === "hearing" && !convo.muted,
+    });
+  }
   convo.source = convo.ctx.createMediaStreamSource(convo.stream);
   convo.node = convo.ctx.createScriptProcessor(2048, 1, 1);
   convo.node.onaudioprocess = (event) => onConvoAudio(new Float32Array(event.inputBuffer.getChannelData(0)), convo.ctx.sampleRate);
@@ -1607,7 +1618,11 @@ async function startConversation() {
   }
   // Load the speech model now, so the first thing you say isn't slowed down.
   // Warm up speech recognition and have the model read this chat ahead of time.
-  api("POST", "/api/voice/warm", state.conversationId ? { conversation_id: state.conversationId } : {}).catch((error) => alertInline(error.message));
+  api("POST", "/api/voice/warm", state.conversationId ? { conversation_id: state.conversationId } : {}).then((status) => {
+    if (!status.turn_error || !convo.on) return;
+    convoBanner(`Smart Turn isn't working, so I'll wait the usual pause. ${status.turn_error}`);
+    convo.detector.checkMs = 0;
+  }).catch((error) => alertInline(error.message));
 }
 
 function stopConversation() {
@@ -1617,7 +1632,7 @@ function stopConversation() {
   convo.source?.disconnect();
   convo.stream?.getTracks().forEach((track) => track.stop());
   convo.ctx?.close().catch(() => {});
-  convo.node = convo.source = convo.stream = convo.ctx = convo.detector = null;
+  convo.node = convo.source = convo.stream = convo.ctx = convo.detector = convo.watch = null;
   convo.engineStart = null;
   convo.muted = false;
   showStage(false);
@@ -1657,15 +1672,20 @@ function onConvoAudio(frame, rate) {
   const result = convo.detector.push(frame, rate);
   if (!result) return;
   if (result.event === "start") convoPhase("hearing");
-  else if (result.event === "end") heardInConversation(result.frames, result.speechMs, rate);
+  else if (result.event === "pause") convo.watch?.paused(result);
+  else if (result.event === "end") heardInConversation(convo.watch?.words(result.pauseId) || hearWords(result.frames, rate), result.speechMs);
 }
 
-async function heardInConversation(frames, speechMs, rate) {
+async function hearWords(frames, rate) {
+  return (await apiAudio(transcribePath(), encodeWav(downsample(frames, rate), TARGET_RATE))).text;
+}
+
+async function heardInConversation(words, speechMs) {
   convoPhase("thinking");
   hint("Turning your speech into text…");
   let text = "";
   try {
-    ({ text } = await apiAudio(transcribePath(), encodeWav(downsample(frames, rate), TARGET_RATE)));
+    text = await words;
   } catch (error) {
     convoProblem(error.message);
     resumeListening();
@@ -1696,13 +1716,17 @@ async function heardInConversation(frames, speechMs, rate) {
 // In conversation mode you are looking away from the screen: say what went wrong out
 // loud as well as showing it, instead of silently going back to listening.
 function convoProblem(message) {
+  convoBanner(message);
+  if (convo.on) speak(`Sorry, I couldn't answer. ${message}`).catch(() => {});
+}
+
+function convoBanner(message) {
   alertInline(message);
   const banner = $("convo-alert");
   banner.textContent = message;
   banner.hidden = false;
   clearTimeout(convo.alertTimer);
   convo.alertTimer = setTimeout(() => { banner.hidden = true; }, 12000);
-  if (convo.on) speak(`Sorry, I couldn't answer. ${message}`).catch(() => {});
 }
 
 $("convo").addEventListener("click", () => (convo.on ? stopConversation() : startConversation()));
@@ -1934,8 +1958,8 @@ $("speak-toggle").addEventListener("click", async () => {
   } catch (error) { alertInline(error.message); }
 });
 
-const VOICE_TEXT_FIELDS = ["voice_stt_path", "voice_stt_model", "voice_language", "voice_piper_path", "voice_piper_model", "voice_indonesian_model", "voice_kokoro_model", "voice_kokoro_voices", "voice_kokoro_voice", "voice_voicea_python", "voice_voicea_folder", "voice_voicea_speaker"];
-const VOICE_CHECK_FIELDS = ["voice_stt_gpu", "voice_auto_send", "voice_speak_replies", "voice_barge_in", "voice_voicea_gpu", "voice_fast_stt"];
+const VOICE_TEXT_FIELDS = ["voice_stt_path", "voice_stt_model", "voice_language", "voice_piper_path", "voice_piper_model", "voice_indonesian_model", "voice_kokoro_model", "voice_kokoro_voices", "voice_kokoro_voice", "voice_voicea_python", "voice_voicea_folder", "voice_voicea_speaker", "voice_turn_model"];
+const VOICE_CHECK_FIELDS = ["voice_stt_gpu", "voice_auto_send", "voice_speak_replies", "voice_barge_in", "voice_voicea_gpu", "voice_fast_stt", "voice_smart_turn"];
 
 function fillSystemVoices(selected) {
   const select = $("voice_system_voice");
@@ -2057,11 +2081,12 @@ function fillFaceSettings() {
   const settings = state.data?.settings || {};
   $("avatar_face").checked = Boolean(settings.avatar_face);
   $("avatar_face_runtime").value = settings.avatar_face_runtime || "";
+  $("avatar_face_moods").value = String(settings.avatar_face_moods ?? 0.5);
 }
 $("face-save").addEventListener("click", async () => {
   $("face-error").textContent = "";
   try {
-    await api("POST", "/api/settings", { avatar_face: $("avatar_face").checked, avatar_face_runtime: $("avatar_face_runtime").value.trim() });
+    await api("POST", "/api/settings", { avatar_face: $("avatar_face").checked, avatar_face_runtime: $("avatar_face_runtime").value.trim(), avatar_face_moods: Number($("avatar_face_moods").value) });
     if (!$("avatar_face").checked) await api("POST", "/api/face/stop");
     await refresh();
     $("face-status").textContent = $("avatar_face").checked ? "Saved. Sam is waking up (about half a minute)." : "Saved. Live face off.";

@@ -73,6 +73,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # repository. Off by default: it needs about 1.3 GB of graphics memory.
     "avatar_face": False,
     "avatar_face_runtime": "",
+    # How much her face shows the mood of what she says (0 = today's calm face, 1 = full).
+    "avatar_face_moods": 0.5,
     # A note in the memory vault with standing rules: how the person wants work done.
     # Its text goes into the lead's instructions on every turn. Empty = no rules note.
     "rules_note": "Sam Rules.md",
@@ -114,6 +116,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # Conversation mode: how long a pause (seconds) means you have finished talking.
     "voice_conversation_pause": 0.8,
     "voice_fast_stt": True,
+    # Conversation mode: answer sooner when a sentence clearly sounds finished (turn.py).
+    "voice_smart_turn": False,
+    "voice_turn_model": "",
     # Conversation mode: talking over a spoken answer stops it and listens to you.
     "voice_barge_in": True,
     # ---- assist mode: the small window beside your work (see desktop.py) ----
@@ -136,8 +141,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "assist_show": True,
 }
 
-VOICE_PATH_KEYS = ("voice_stt_path", "voice_stt_model", "voice_piper_path", "voice_piper_model", "voice_indonesian_model", "voice_kokoro_model", "voice_kokoro_voices", "voice_voicea_python", "voice_voicea_folder")
-VOICE_BOOL_KEYS = ("voice_stt_gpu", "voice_speak_replies", "voice_auto_send", "voice_barge_in", "voice_voicea_gpu", "voice_fast_stt")
+VOICE_PATH_KEYS = ("voice_stt_path", "voice_stt_model", "voice_piper_path", "voice_piper_model", "voice_indonesian_model", "voice_kokoro_model", "voice_kokoro_voices", "voice_voicea_python", "voice_voicea_folder", "voice_turn_model")
+VOICE_BOOL_KEYS = ("voice_stt_gpu", "voice_speak_replies", "voice_auto_send", "voice_barge_in", "voice_voicea_gpu", "voice_fast_stt", "voice_smart_turn")
 TTS_MODES = ("system", "piper", "kokoro", "voicea", "off")
 
 SETTING_LIMITS: dict[str, tuple[int, int]] = {
@@ -240,6 +245,13 @@ def validate_settings(value: dict[str, Any]) -> dict[str, Any]:
             raise SettingsError("The face runtime must be the full path of a folder that exists (for example C:\\AXIOM\\avatar-ditto).")
         runtime = str(folder)
     result["avatar_face_runtime"] = runtime
+    try:
+        moods = float(result.get("avatar_face_moods", 0.5))
+    except (TypeError, ValueError):
+        raise SettingsError("avatar_face_moods must be a number from 0 to 1.") from None
+    if not 0 <= moods <= 1:
+        raise SettingsError("avatar_face_moods must be a number from 0 to 1.")
+    result["avatar_face_moods"] = moods
     vault = str(result.get("memory_vault") or "").strip().strip('"')
     if len(vault) > 1024 or "\x00" in vault:
         raise SettingsError("memory_vault is not a valid path.")

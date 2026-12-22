@@ -92,6 +92,15 @@ Set it up once in **Settings > Voice**:
     a voice such as `af_heart` or `bf_emma`.
   - **Piper** is very fast: point it at `piper.exe` and a `.onnx` voice.
 
+- **Answer sooner (Smart Turn), off by default:** conversation mode normally waits for a pause
+  (0.8 seconds) before it answers. [Smart Turn](https://github.com/pipecat-ai/smart-turn)
+  (BSD-2-Clause) hears whether a sentence sounds finished, so a clear ending is answered after
+  about 0.3 seconds of quiet plus the time to turn it into text. Download `smart-turn-v3.2-cpu.onnx`
+  (8 MB) from its Hugging Face page, pick it in Settings > Voice and tick the box. It runs on the
+  processor and needs `onnxruntime`, which comes with Kokoro. It waits the full pause as before
+  when the words end near a number, on a joining word ("and", "karena") or are a single word, when
+  you start talking again, and whenever anything goes wrong.
+
 ## Assist mode: a small window beside your work
 
 Press the side-window button in the tool rail. The full app is put away and a small window

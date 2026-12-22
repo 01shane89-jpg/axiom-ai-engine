@@ -251,10 +251,22 @@
     node.onaudioprocess = (event) => onSound(new Float32Array(event.inputBuffer.getChannelData(0)), ctx.sampleRate);
     source.connect(node); node.connect(ctx.destination);
     app.mic = { stream, ctx, source, node };
-    app.detector = new SpeechDetector({ pauseMs: Math.round((Number(app.settings.voice_conversation_pause) || 0.8) * 1000) });
+    const smart = app.settings.voice_smart_turn === true;
+    const detector = app.detector = new SpeechDetector({ pauseMs: Math.round((Number(app.settings.voice_conversation_pause) || 0.8) * 1000), checkMs: smart ? TURN_CHECK_MS : 0 });
+    app.watch = smart ? new TurnWatch({
+      detector,
+      judge: (frames) => call("POST", "/api/voice/turn", wavOf(AssistCore.downsample(frames, ctx.sampleRate).slice(-8 * 16000)), WAV),
+      hear: (frames) => hearWords(frames, ctx.sampleRate),
+      finished: (text, speechMs) => { app.hearing = false; heard(Promise.resolve(text), speechMs); },
+      live: () => app.listening && app.detector === detector && !app.busyHearing,
+    }) : null;
     app.listening = true;
     show();
-    ensureChat().then((chat) => call("POST", "/api/voice/warm", { conversation_id: chat, assist: true })).catch((error) => { if (error.status !== 423) line("a-error", error.message); });
+    ensureChat().then((chat) => call("POST", "/api/voice/warm", { conversation_id: chat, assist: true })).then((status) => {
+      if (!status?.turn_error || app.detector !== detector) return;
+      line("a-hint", `Smart Turn isn't working, so I'll wait the usual pause. ${status.turn_error}`);
+      detector.checkMs = 0;
+    }).catch((error) => { if (error.status !== 423) line("a-error", error.message); });
   }
 
   function stopListening() {
@@ -263,7 +275,7 @@
     app.mic.node.disconnect(); app.mic.source.disconnect();
     app.mic.stream.getTracks().forEach((track) => track.stop());
     app.mic.ctx.close().catch(() => {});
-    app.mic = app.detector = null;
+    app.mic = app.detector = app.watch = null;
     show();
   }
 
@@ -281,12 +293,18 @@
     }
     const result = app.detector.push(frame, rate);
     if (!result) return;
+    if (result.event === "pause") { app.watch?.paused(result); return; }
     app.hearing = result.event === "start";
     show();
-    if (result.event === "end") heard(result.frames, result.speechMs, rate);
+    if (result.event === "end") heard(app.watch?.words(result.pauseId) || (app.busyHearing ? null : hearWords(result.frames, rate)), result.speechMs);
   }
 
-  async function heard(frames, speechMs, rate) {
+  const WAV = { raw: true, headers: { "Content-Type": "audio/wav", "X-Axiom-Background": "1" } };
+  const wavOf = (samples) => new Blob([AssistCore.encodeWav(samples)], { type: "audio/wav" });
+  const hearWords = async (frames, rate) =>
+    (await call("POST", `/api/voice/transcribe${app.chat ? `?conversation=${app.chat}` : ""}`, wavOf(AssistCore.downsample(frames, rate)), WAV)).text;
+
+  async function heard(words, speechMs) {
     if (app.busyHearing) return;  // one at a time
     // Decided when you started talking, not when the words arrive.
     const startedAt = Date.now() - speechMs - 1500;
@@ -294,8 +312,7 @@
     show();
     let text = "";
     try {
-      const wav = new Blob([AssistCore.encodeWav(AssistCore.downsample(frames, rate))], { type: "audio/wav" });
-      ({ text } = await call("POST", `/api/voice/transcribe${app.chat ? `?conversation=${app.chat}` : ""}`, wav, { raw: true, headers: { "Content-Type": "audio/wav", "X-Axiom-Background": "1" } }));
+      text = await words;
     } catch (error) { if (error.status !== 423) { line("a-error", error.message); stopListening(); } }
     app.busyHearing = false;
     show();

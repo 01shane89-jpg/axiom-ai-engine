@@ -285,7 +285,11 @@
         <label class="check"><input id="voice_barge_in" type="checkbox"> In conversation mode, talking over an answer stops it</label>
         <label class="check"><input id="voice_fast_stt" type="checkbox"> Faster speech recognition for short sentences (turn off if words come out wrong)</label>
         <label>In conversation mode, a pause this long means I've finished (seconds)<input id="voice_conversation_pause" type="number" min="0.4" max="4" step="0.1"></label>
+        <label class="check"><input id="voice_smart_turn" type="checkbox"> Answer sooner when I clearly sound finished (Smart Turn; needs its file below)</label>
       </div>
+      <label>Smart Turn model (smart-turn-v3.2-cpu.onnx)
+        <span class="row"><input id="voice_turn_model" type="text"><button type="button" class="ghost" data-pick="voice_turn_model">Browse…</button></span>
+      </label>
       <label>Voice for answers
         <select id="voice_tts">
           <option value="system">Windows voices (no setup)</option>
@@ -334,6 +338,11 @@
       <label>Face runtime folder
         <span class="row"><input id="avatar_face_runtime" type="text" placeholder="C:\AXIOM\avatar-ditto"><button type="button" class="ghost" data-pick="avatar_face_runtime" data-pick-folder="1">Browse…</button></span>
       </label>
+      <label>Her expressions<select id="avatar_face_moods">
+        <option value="0">Calm: the same gentle face throughout</option>
+        <option value="0.5">Light: a smile for good news, a worried brow for bad, brows up on questions</option>
+        <option value="1">Strong: the same, more visible</option>
+      </select></label>
       <span class="row end"><span id="face-status" class="hint"></span><button id="face-save" type="button" class="ghost">Save live face</button></span>
       <p id="face-error" class="error" role="alert"></p>
     </section>
