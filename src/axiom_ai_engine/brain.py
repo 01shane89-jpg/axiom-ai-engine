@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator
 
 from .fileio import is_link_or_junction
-from .folders import SKIP_DIRS, FolderGrant, FolderRegistry
+from .folders import SKIP_DIRS, VAULT_ID, FolderGrant, FolderRegistry
 
 TEXT_EXTENSIONS = {
     ".txt", ".md", ".markdown", ".rst", ".csv", ".tsv", ".json", ".jsonl", ".yaml", ".yml", ".toml", ".ini", ".cfg",
@@ -40,7 +40,6 @@ TEXT_EXTENSIONS = {
 MAX_FILE_BYTES = 1024 * 1024
 MAX_FILES_PER_FOLDER = 20_000
 PASSAGE_CHARS = 1000
-VAULT_ID = "vault"
 WIKILINK = re.compile(r"\[\[([^\]|#\n]{1,120})(?:[#|][^\]\n]*)?\]\]")
 RESCAN_SECONDS = 120
 STOPWORDS = set(

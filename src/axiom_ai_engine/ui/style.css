@@ -38,15 +38,15 @@ html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
 button, input, select, textarea { font: inherit; color: inherit; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
-.shell { display: grid; grid-template-columns: 270px 1fr; height: 100vh; }
+.shell { display: grid; grid-template-columns: 56px 264px 1fr; height: 100vh; }
+body.list-closed .shell { grid-template-columns: 56px 0 1fr; }
+body.list-closed .sidebar { visibility: hidden; padding: 0; border: 0; overflow: hidden; }
 .sidebar { background: var(--panel); border-right: 1px solid var(--line); display: flex; flex-direction: column; padding: 14px; gap: 8px; min-height: 0; }
 .brand { display: flex; align-items: center; gap: 10px; font-size: var(--fs-4); font-weight: 600; padding: 4px 2px 10px; letter-spacing: .01em; }
 .brand .logo { width: 34px; height: 34px; border-radius: 50%; }
 .mark { color: var(--accent); }
 .side-heading { font-size: var(--fs-1); text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 12px 2px 2px; display: flex; justify-content: space-between; align-items: center; }
 .side-list { list-style: none; margin: 0; padding: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
-#chat-list { flex: 1 1 40%; min-height: 60px; }
-#folder-list { flex: 0 1 auto; max-height: 34%; }
 .side-list li { display: flex; align-items: center; gap: 6px; border-radius: 8px; }
 .side-list li > button.item { flex: 1; text-align: left; background: none; border: 0; padding: 7px 8px; border-radius: 8px; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-height: 32px; }
 .side-list li > button.item:hover, .side-list li.active > button.item { background: var(--panel-2); }
@@ -229,7 +229,8 @@ dialog { box-shadow: var(--shadow); }
 /* ---- Sam: live face panel (right column) and conversation stage ---------------------
    Only active with body.sam-on, so the layout is unchanged when the live face is off. */
 .sam-panel { display: none; }
-body.sam-on .shell { grid-template-columns: 270px 1fr 340px; }
+body.sam-on .shell { grid-template-columns: 56px 264px 1fr 340px; }
+body.sam-on.list-closed .shell { grid-template-columns: 56px 0 1fr 340px; }
 body.sam-on .sam-panel { display: flex; flex-direction: column; min-height: 0; background: #050B14; color: #E6F1FA; border-left: 1px solid var(--line); }
 body.sam-on .topbar { flex-wrap: wrap; }
 .sam-face { position: relative; aspect-ratio: 9 / 10; overflow: hidden; background: #050B14; }
@@ -284,7 +285,44 @@ body.stage-on .sam-face { visibility: hidden; }
 .menu-key { color: var(--muted); font-size: var(--fs-2); }
 .toast { position: fixed; left: 16px; bottom: 16px; z-index: 60; display: flex; align-items: center; gap: 12px; background: var(--ink); color: var(--paper); padding: 10px 14px; border-radius: 10px; box-shadow: var(--shadow); }
 .toast button.link { color: var(--paper); text-decoration: underline; font-weight: 600; }
-#pinned-list { flex: 0 0 auto; max-height: 24vh; }
 .archived-box { flex: 0 0 auto; }
 /* The answer's text waits for Sam's voice (see follow() in app.js). */
 .turn.await-voice .answer, .turn.await-voice .final { visibility: hidden; }
+
+/* ---- tool rail + list column (Claude-app layout, Axiom look) ------------------------ */
+.rail { background: var(--panel-2); border-right: 1px solid var(--line); display: flex; flex-direction: column; align-items: center; padding: 10px 0; gap: 4px; min-height: 0; }
+.rail .grow { flex: 1; }
+.rail-sam { width: 40px; height: 40px; padding: 0; border: 0; border-radius: 50%; background: none; margin-bottom: 10px; min-height: 0; position: relative; }
+.rail-sam .me { width: 36px; height: 36px; border-radius: 50%; object-fit: cover; box-shadow: 0 0 0 2px var(--accent); display: block; margin: 2px; }
+body.sam-on .rail-sam .me { box-shadow: 0 0 0 2px var(--accent), 0 0 10px var(--accent); }
+.tool { width: 40px; height: 40px; min-height: 0; padding: 0; border-radius: 10px; border: 0; background: none; display: grid; place-items: center; color: var(--muted); position: relative; }
+.tool svg { width: 20px; height: 20px; }
+.tool:hover { background: var(--panel); color: var(--text); }
+.tool[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); }
+body.list-closed .tool[aria-pressed="true"] { background: none; color: var(--muted); }
+.tool .dot { position: absolute; top: 7px; right: 7px; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+.tool .dot.busy { background: var(--warn); }
+.tool[data-tip]:hover::after, .rail-sam[data-tip]:hover::after { content: attr(data-tip); position: absolute; left: 48px; top: 50%; transform: translateY(-50%); background: var(--ink); color: var(--paper); padding: 3px 8px; border-radius: 6px; white-space: nowrap; font-size: var(--fs-1); z-index: 40; pointer-events: none; }
+.sidebar { padding: 12px 10px; gap: 0; }
+.side-pane { display: flex; flex-direction: column; gap: 8px; min-height: 0; flex: 1; }
+.side-top { display: flex; flex-direction: column; gap: 8px; }
+#new-chat { display: flex; justify-content: space-between; align-items: center; }
+#new-chat kbd, .pane-title kbd { font: var(--fs-1) var(--mono); opacity: .75; }
+.chat-search { width: 100%; border: 1px solid var(--line); background: var(--bg); border-radius: 8px; padding: 6px 10px; min-height: 34px; }
+.side-scroll { flex: 1; min-height: 0; overflow-y: auto; margin: 0 -4px; padding: 0 4px; }
+.side-scroll .side-list { overflow: visible; }
+.pane-title { font-size: var(--fs-4); margin: 4px 2px 0; display: flex; justify-content: space-between; align-items: center; }
+.side-pane > .hint { margin: 0 2px; }
+.side-list li.section-label.date { text-transform: none; letter-spacing: 0; font-weight: 600; }
+.working-spin { width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--accent-soft); border-top-color: var(--accent); flex: none; animation: spin 0.9s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .working-spin { animation: none; border-color: var(--accent); } }
+@media (max-width: 900px) { .shell { grid-template-columns: 56px 220px 1fr; } body.sam-on .shell { grid-template-columns: 56px 0 1fr 300px; } body.sam-on .sidebar { visibility: hidden; padding: 0; border: 0; overflow: hidden; } }
+
+/* Top bar never runs past the chat column: controls wrap onto more lines, the model
+   name and status shorten with "…", and the column clips anything that still won't fit. */
+.main { overflow: hidden; }
+.topbar { flex-wrap: wrap; row-gap: 8px; }
+.engine { flex-shrink: 1; flex-wrap: wrap; justify-content: flex-end; min-width: 0; max-width: 100%; }
+.engine .model-picker { min-width: 0; max-width: min(230px, 100%); text-overflow: ellipsis; }
+.engine .pill { max-width: 15em; overflow: hidden; text-overflow: ellipsis; }

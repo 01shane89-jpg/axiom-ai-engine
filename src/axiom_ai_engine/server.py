@@ -97,7 +97,8 @@ class Services:
     def __init__(self, home: Path, *, client_factory: Callable[[str, str, dict[str, Any]], ChatClient] | None = None, job_handlers: dict[str, Handler] | None = None) -> None:
         self.home = home
         self.settings = SettingsStore(home)
-        self.folders = FolderRegistry(home)
+        vault = lambda: self.settings.load().get("memory_vault") or ""  # noqa: E731
+        self.folders = FolderRegistry(home, vault)
         self.files = FileTools(self.folders, home / "backups")
         self.commands = CommandRunner(self.files)
         self.audit = AuditLog(home)
@@ -105,7 +106,6 @@ class Services:
         self.face = LiveFace(home)
         self.conversations = ConversationStore(home)
         self.projects = ProjectStore(home)
-        vault = lambda: self.settings.load().get("memory_vault") or ""  # noqa: E731
         self.memory = MemoryStore(home, vault)
         self.brain = FileIndex(home, self.folders, vault)
         self.library = ModelLibrary(home)
@@ -246,13 +246,20 @@ class Services:
             "engine": self.engine.status(),
             "models": [asdict(entry) for entry in self.library.list()],
             "folders": [asdict(grant) for grant in self.folders.list()],
-            "conversations": self.conversations.list(),
+            "conversations": self._with_working(self.conversations.list()),
             "projects": self.projects.list(),
             "memory": self.memory.load(),
             "brain": self.brain.status(),
             "jobs": self.jobs.list()[:20],
             "switching": dict(self.switching),
         }
+
+    def _with_working(self, chats: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Mark chats that have an answer being written right now (the chat list shows a spinner)."""
+        for chat in chats:
+            run_id = self.active_by_conversation.get(chat["id"])
+            chat["working"] = bool(run_id and run_id in self.runs and not self.runs[run_id].done)
+        return chats
 
     def model_choices(self) -> dict[str, Any]:
         """Models the person can pick: the library, plus GGUF files found on this computer."""
