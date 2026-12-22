@@ -286,6 +286,10 @@ def test_mood_for_reads_the_words():
     assert mood_for("Do you want me to keep watching that area?") == "question"
     assert mood_for("Sorry, is that the right file?") == "concerned"  # bad news beats a question
     assert mood_for("The ship left port at nine.") == "neutral"
+    assert mood_for("That's wonderful news, you passed the whole thing on your very first try!") == "warm"
+    assert mood_for("That never works on this laptop.") == "neutral"
+    assert mood_for("It isn't ready yet.") == "neutral"
+    assert mood_for("Not bad at all, and the fix works.") == "warm"
 
 
 def test_moods_reach_a_runtime_that_has_them_and_old_ones_ignore_them(home, runtime):

@@ -56,7 +56,13 @@ def check_runtime(folder_text: str) -> tuple[Path, Path]:
 # only (never sent anywhere); the runtime turns the label into small smile and brow offsets.
 MOODS = ("neutral", "warm", "concerned", "question")
 _CONCERNED = re.compile(r"\b(sorry|unfortunately|sadly|worr\w*|concern\w*|danger\w*|risk\w*|warn\w*|threat\w*|kill\w*|dead|death|died|injur\w*|attack\w*|fail\w*|error\w*|broke\w*|problem\w*|can't|cannot|unable|lost|loss|missing|crash\w*|urgent|alarm\w*|bad news)\b", re.I)
-_WARM = re.compile(r"\b(hi|hello|hey|welcome|thanks|thank you|glad|great|good news|nice|awesome|perfect|excellent|congrat\w*|well done|happy|love|good (?:morning|evening|night)|done|ready|fixed|works?|selamat)\b", re.I)
+_WARM = re.compile(r"\b(hi|hello|hey|welcome|thanks|thank you|glad|great|good|nice|awesome|perfect|excellent|wonderful|fantastic|amazing|brilliant|lovely|congrat\w*|well done|happy|love|excited|passed|success\w*|won|safe|done|ready|fixed|works?|working|selamat)\b", re.I)
+# "never works", "not good", "isn't ready": a no-word just before stops the smile.
+_NOT_BEFORE = re.compile(r"\b(not|never|no|nothing|hardly|n't|isn't|wasn't|aren't|won't|doesn't|didn't|don't|can't|couldn't)\W+(?:\w+\W+){0,2}$", re.I)
+
+
+def _warm(text: str) -> bool:
+    return any(not _NOT_BEFORE.search(text[:match.start()]) for match in _WARM.finditer(text))
 
 
 def mood_for(text: str) -> str:
@@ -67,7 +73,7 @@ def mood_for(text: str) -> str:
         return "concerned"
     if text.rstrip().endswith("?"):
         return "question"
-    if _WARM.search(text):
+    if _warm(text):
         return "warm"
     return "neutral"
 
