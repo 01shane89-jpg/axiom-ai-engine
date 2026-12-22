@@ -222,6 +222,14 @@ function renderEngine() {
   const engine = state.data.engine;
   const pill = $("engine-status");
   pill.className = `pill ${engine.state}`;
+  const remote = state.data.remote_model || {};
+  if (remote.state === "up") {
+    pill.className = "pill ready";
+    pill.textContent = `Ready · ${remote.model} (other computer)`;
+    pill.title = `Chat runs on ${remote.url}. This computer's engine: ${engine.state}.`;
+    $("composer-hint").textContent = "";
+    return;
+  }
   const labels = { ready: `Ready · ${engine.model}`, starting: "Loading model…", failed: "Engine problem", stopped: "Engine stopped", paused: "Paused for a job" };
   pill.textContent = labels[engine.state] || engine.state;
   pill.title = engine.error || "";
@@ -245,7 +253,7 @@ function alertInline(message) {
 // Make sure the chat model is running. Starts it if it is stopped and waits (up to
 // about two minutes) until it is ready. Returns "" when ready, or what went wrong.
 async function ensureEngine({ timeoutMs = 120000 } = {}) {
-  if (state.data?.engine?.state === "ready") return "";
+  if (state.data?.engine?.state === "ready" || state.data?.remote_model?.state === "up") return "";
   if (state.data?.engine?.state === "paused") return "The graphics card is busy with a job. Chat comes back when it finishes.";
   if (state.data?.engine?.state !== "starting") {
     try { await api("POST", "/api/engine/start"); } catch (error) { return error.message; }
@@ -902,6 +910,10 @@ function fillSettings() {
   $("engine-path").value = settings.engine_path;
   $("external-url").value = settings.external_url;
   $("external-model").value = settings.external_model || "";
+  $("remote_model_url").value = settings.remote_model_url || "";
+  $("remote_model_name").value = settings.remote_model_name || "";
+  $("model-key").value = "";
+  renderRemoteStatus();
   for (const name of NUMBER_FIELDS) $(name).value = settings[name];
   $("model_thinking").checked = Boolean(settings.model_thinking);
   $("auto_context").checked = settings.auto_context !== false;
@@ -964,6 +976,24 @@ $("open-settings").addEventListener("click", async () => {
   } catch (error) { $("hardware-text").textContent = "Could not read the hardware."; }
 });
 $("engine-mode").addEventListener("change", toggleEngineRows);
+function renderRemoteStatus() {
+  const remote = state.data.remote_model || {};
+  const key = state.data.model_key_set ? "A model key is set." : "No model key set.";
+  const words = { off: "Off.", checking: "Checking…", up: `Connected: ${remote.model}.`, down: remote.error || "Not reachable." };
+  $("remote-status").textContent = `${words[remote.state] || ""} ${key}`;
+  $("model-key").placeholder = state.data.model_key_set ? "Set (hidden). Type a new one to replace it." : "Not set";
+}
+async function saveModelKey(key) {
+  try {
+    await api("POST", "/api/model-key", { key });
+    $("model-key").value = "";
+    await refresh();
+    renderRemoteStatus();
+    $("settings-error").textContent = "";
+  } catch (error) { $("settings-error").textContent = error.message; }
+}
+$("model-key-save").addEventListener("click", () => saveModelKey($("model-key").value));
+$("model-key-clear").addEventListener("click", () => saveModelKey(""));
 $("external-model-load").addEventListener("click", async () => {
   try {
     await api("POST", "/api/settings", { ...state.data.settings, engine_mode: "external", external_url: $("external-url").value });
@@ -994,6 +1024,8 @@ async function saveSettings() {
     engine_path: $("engine-path").value,
     external_url: $("external-url").value,
     external_model: $("external-model").value,
+    remote_model_url: $("remote_model_url").value,
+    remote_model_name: $("remote_model_name").value,
     active_model_id: chosen ? chosen.value : state.data.settings.active_model_id,
   };
   for (const name of NUMBER_FIELDS) body[name] = Number($(name).value);

@@ -25,6 +25,12 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # Which model to use on the external server (its id, e.g. "qwen3.5-9b"). Empty = the
     # first one the server lists.
     "external_model": "",
+    # Chat with a model on another computer of yours (for example a second laptop at
+    # home): its numeric private address and port, e.g. http://192.168.1.50:8080. Empty =
+    # off. When that computer is away, chat uses this computer's own model. The model key
+    # is kept in its own file (Settings > Chat model on another computer), never here.
+    "remote_model_url": "",
+    "remote_model_name": "",
     "theme": "light",  # light | gray | dark, the same three as OSAP
     # The assistant's own name (empty = no name). Used in chat and told to the model.
     "assistant_name": "Sam",
@@ -155,6 +161,14 @@ def validate_settings(value: dict[str, Any]) -> dict[str, Any]:
         # The app is offline by design: an engine on another computer would send your files
         # over the network.
         raise SettingsError("The external engine must run on this computer (127.0.0.1).")
+    from .remote import is_remote_model_url
+
+    result["remote_model_url"] = str(result["remote_model_url"] or "").strip().rstrip("/")
+    if result["remote_model_url"] and not is_remote_model_url(result["remote_model_url"]):
+        raise SettingsError("The other computer's address must be http://, a home-network or Tailscale number (like 192.168.1.50 or 100.x.x.x), and a port, e.g. http://192.168.1.50:8080.")
+    result["remote_model_name"] = str(result["remote_model_name"] or "").strip()
+    if len(result["remote_model_name"]) > 300:
+        raise SettingsError("That model name is too long.")
     result["engine_path"] = str(result["engine_path"] or "").strip()
     result["external_model"] = str(result["external_model"] or "").strip()
     if len(result["external_model"]) > 300:
