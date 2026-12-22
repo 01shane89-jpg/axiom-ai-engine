@@ -932,6 +932,10 @@ function fillSettings() {
   $("auto_context").checked = settings.auto_context !== false;
   $("engine_autostart").checked = settings.engine_autostart !== false;
   $("network_scan").checked = Boolean(settings.network_scan);
+  $("self_check").checked = Boolean(settings.self_check);
+  $("self_improve").checked = settings.self_improve !== false;
+  $("self_check_hour").value = settings.self_check_hour ?? 3;
+  renderSelfCheck();
   $("assistant_name").value = settings.assistant_name || "";
   $("assistant_full_name").value = settings.assistant_full_name || "";
   $("app_icon").value = settings.app_icon || "";
@@ -1047,6 +1051,9 @@ async function saveSettings() {
   body.auto_context = $("auto_context").checked;
   body.engine_autostart = $("engine_autostart").checked;
   body.network_scan = $("network_scan").checked;
+  body.self_check = $("self_check").checked;
+  body.self_improve = $("self_improve").checked;
+  body.self_check_hour = Number($("self_check_hour").value);
   body.assistant_name = $("assistant_name").value;
   body.assistant_full_name = $("assistant_full_name").value;
   body.app_icon = $("app_icon").value;
@@ -1065,6 +1072,50 @@ $("settings-save").addEventListener("click", async (event) => {
   event.preventDefault();
   if (await saveSettings()) $("settings-dialog").close();
 });
+
+// ---- self-check (see selfcheck.py) ----------------------------------------------------
+let selfCheckTimer = null;
+async function renderSelfCheck() {
+  let data;
+  try { data = await api("GET", "/api/selfcheck"); } catch (error) { $("selfcheck-status").textContent = error.message; return; }
+  const running = data.state === "running";
+  $("selfcheck-run").hidden = running;
+  $("selfcheck-stop").hidden = !running;
+  const last = (data.reports || [])[0];
+  let line = running ? `Checking: ${data.stage}…` : last ? `Last check ${new Date(last.started).toLocaleString()}` : "No check yet.";
+  if (!running && last) {
+    const broken = (last.health || []).filter((item) => !item.ok).map((item) => `${item.name}${item.detail ? ` (${item.detail})` : ""}`);
+    line += broken.length ? `. Needs a look: ${broken.join("; ")}` : ". Everything healthy";
+    if (last.tests) line += `. Score ${pct(last.tests.score)}${last.change !== null && last.change !== undefined ? ` (${last.change >= 0 ? "+" : ""}${Math.round(last.change * 100)} points since the last check)` : ""}`;
+    if (last.stopped) line += ". Stopped early because you needed her";
+    if (last.error) line += `. ${last.error}`;
+    line += ".";
+  }
+  if (!running && data.due && !["off", "done today", "too early"].includes(data.due)) line += ` Waiting: ${data.due}.`;
+  $("selfcheck-status").textContent = line;
+  const list = $("selfcheck-list");
+  list.replaceChildren();
+  for (const report of data.reports || []) {
+    const change = report.improvement;
+    if (!change || !change.skill) continue;
+    const text = `${new Date(report.started).toLocaleDateString()} · ${change.skill}: ${change.why}`;
+    const item = el("li", {}, el("span", { text }));
+    if (change.kept && change.change_id) {
+      item.append(el("button", { class: "link", type: "button", text: "Undo", onclick: async () => {
+        try { await api("POST", "/api/selfcheck/undo", { change_id: change.change_id }); $("selfcheck-status").textContent = `Put ${change.skill} back as it was.`; }
+        catch (error) { $("selfcheck-status").textContent = error.message; }
+      } }));
+    }
+    list.append(item);
+  }
+  clearTimeout(selfCheckTimer);
+  if (running && $("settings-dialog").open) selfCheckTimer = setTimeout(renderSelfCheck, 3000);
+}
+$("selfcheck-run").addEventListener("click", async () => {
+  try { await api("POST", "/api/selfcheck/run", {}); } catch (error) { $("selfcheck-status").textContent = error.message; return; }
+  renderSelfCheck();
+});
+$("selfcheck-stop").addEventListener("click", async () => { await api("POST", "/api/selfcheck/stop", {}); renderSelfCheck(); });
 
 // ---- rules and tests ----------------------------------------------------------------
 let testsTimer = null;

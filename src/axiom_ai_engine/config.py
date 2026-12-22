@@ -55,6 +55,12 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "auto_context": True,
     # Load the chat model when the app opens, so chat and conversation mode answer at once.
     "engine_autostart": True,
+    # Sam checks herself once a day while the computer is idle: her health, then her tests.
+    "self_check": False,
+    "self_check_hour": 3,  # local hour (0-23) after which the day's check may start
+    # After a check, she may try one better version of one of YOUR playbooks and keeps it
+    # only if it clearly scores better (undo in Settings). App code never changes itself.
+    "self_improve": True,
     "memory_vault": "",
     # Sam's live face: a folder on this computer with the face runtime (Ditto, its model
     # files and her picture), for example C:\\AXIOM\\avatar-ditto. Nothing of it is in this
@@ -123,6 +129,7 @@ SETTING_LIMITS: dict[str, tuple[int, int]] = {
     "max_steps_per_turn": (1, 60),
     "parallel_agents": (1, 4),
     "max_bytes_read_per_turn": (64 * 1024, 64 * 1024 * 1024),
+    "self_check_hour": (0, 23),
 }
 
 
@@ -199,6 +206,9 @@ def validate_settings(value: dict[str, Any]) -> dict[str, Any]:
         raise SettingsError("auto_context must be true or false.")
     if not isinstance(result["engine_autostart"], bool):
         raise SettingsError("engine_autostart must be true or false.")
+    for key in ("self_check", "self_improve"):
+        if not isinstance(result[key], bool):
+            raise SettingsError(f"{key} must be true or false.")
     if not isinstance(result["avatar_face"], bool):
         raise SettingsError("avatar_face must be true or false.")
     if not isinstance(result["network_scan"], bool):
