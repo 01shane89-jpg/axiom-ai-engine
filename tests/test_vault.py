@@ -113,3 +113,28 @@ def test_a_question_gets_the_vault_note_and_its_linked_note(app, tmp_path):  # n
     question = sent[-1]["content"]
     assert "Vault/People/Kelsea.md" in question and "Vault/Reels.md" in question and "linked from People/Kelsea.md" in question
     time.sleep(0.1)
+
+
+def test_the_ai_is_told_about_the_vault_and_can_read_it_but_not_change_it(home, tmp_path):
+    from axiom_ai_engine.agents import system_prompt
+    from axiom_ai_engine.folders import FileTools, FolderError
+
+    vault = make_vault(tmp_path)
+    setting = {"vault": ""}
+    registry = FolderRegistry(home, lambda: setting["vault"])
+    assert "no memory vault set" in system_prompt("lead", registry.for_agents())
+    setting["vault"] = str(vault)
+    # The sidebar's folder list does not show the vault; the AI's list does.
+    assert registry.list() == [] and [grant.id for grant in registry.for_agents()] == [VAULT_ID]
+    prompt = system_prompt("lead", registry.for_agents())
+    assert "memory vault (folder id: vault, read only)" in prompt and "Obsidian" in prompt
+    files = FileTools(registry, home / "backups")
+    listing = files.list_folder(VAULT_ID)
+    assert {entry["name"] for entry in listing["entries"]} >= {"People", "Reels.md"}
+    with pytest.raises(FolderError):
+        files.write_draft(VAULT_ID, "new.md", "x")
+    # A vault path that is gone, relative or a link is not offered.
+    setting["vault"] = str(tmp_path / "missing")
+    assert registry.for_agents() == []
+    setting["vault"] = "relative/vault"
+    assert registry.for_agents() == []

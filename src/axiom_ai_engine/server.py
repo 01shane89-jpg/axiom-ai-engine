@@ -97,7 +97,8 @@ class Services:
     def __init__(self, home: Path, *, client_factory: Callable[[str, str, dict[str, Any]], ChatClient] | None = None, job_handlers: dict[str, Handler] | None = None) -> None:
         self.home = home
         self.settings = SettingsStore(home)
-        self.folders = FolderRegistry(home)
+        vault = lambda: self.settings.load().get("memory_vault") or ""  # noqa: E731
+        self.folders = FolderRegistry(home, vault)
         self.files = FileTools(self.folders, home / "backups")
         self.commands = CommandRunner(self.files)
         self.audit = AuditLog(home)
@@ -105,7 +106,6 @@ class Services:
         self.face = LiveFace(home)
         self.conversations = ConversationStore(home)
         self.projects = ProjectStore(home)
-        vault = lambda: self.settings.load().get("memory_vault") or ""  # noqa: E731
         self.memory = MemoryStore(home, vault)
         self.brain = FileIndex(home, self.folders, vault)
         self.library = ModelLibrary(home)
