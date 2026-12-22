@@ -1,12 +1,13 @@
 // The engine's face. With a portrait chosen in Settings it brings that picture to life
 // (breathing, blinks, a mouth that opens with the voice, light that rises and pulses);
-// without one it draws the "Signal ring": a bright core inside a dial whose edge moves like a
-// sound wave. It shows one of five states, which the app reads every frame:
+// without one it draws the "Holo sentinel": a faceless holographic head and shoulders of
+// scan lines, with eye lights and a mouth light that follows the voice. It shows one of
+// five states, which the app reads every frame:
 //   off       engine stopped (dim, still)
 //   idle      ready (slow breathing)
 //   listening microphone open (ticks draw in, core brightens)
 //   thinking  working on an answer (arcs sweep round)
-//   speaking  reading an answer out (the ring follows the real voice)
+//   speaking  reading an answer out (the mouth light follows the real voice)
 // Drawn on a 2D canvas, no 3D and no graphics-card work worth measuring. It draws at a
 // lower frame rate when nothing is happening, stops while the window is hidden, and
 // shows still pictures when Windows asks for reduced motion.
@@ -64,74 +65,91 @@ const AxiomAvatar = (() => {
     ctx.fill();
   }
 
-  // Draws one frame on a 600 x 600 grid; the canvas is scaled to fit.
+  // Draws one frame on a 600 x 600 grid; the canvas is scaled to fit. The "Holo
+  // sentinel": a calm, faceless holographic head and shoulders made of scan lines, with
+  // two eye lights and a mouth light that opens with the voice.
+  const BUST = (() => {
+    const shape = new Path2D();
+    shape.moveTo(110, 620); shape.bezierCurveTo(120, 490, 200, 460, 255, 445); shape.lineTo(262, 400);
+    shape.bezierCurveTo(200, 370, 195, 290, 205, 235); shape.bezierCurveTo(215, 160, 260, 130, 300, 130);
+    shape.bezierCurveTo(340, 130, 385, 160, 395, 235); shape.bezierCurveTo(405, 290, 400, 370, 338, 400);
+    shape.lineTo(345, 445); shape.bezierCurveTo(400, 460, 480, 490, 490, 620); shape.closePath();
+    return shape;
+  })();
   function paint(ctx, t, L, a) {
     const c = 300;
     const live = 1 - L.off * 0.65;
-    ctx.fillStyle = "#0B1620";
+    ctx.save();
     ctx.beginPath();
     ctx.arc(c, c, 300, 0, Math.PI * 2);
-    ctx.fill();
-    glow(ctx, c, c, 280, (0.08 + 0.1 * L.listening + 0.15 * a * L.speaking) * live);
-
-    ctx.lineWidth = 3;
-    ctx.strokeStyle = `rgba(${SKY},${0.25 * live})`;
-    ctx.beginPath();
-    ctx.arc(c, c, 250, 0, Math.PI * 2);
-    ctx.stroke();
-    for (let i = 0; i < 48; i += 1) {
-      const angle = (i / 48) * Math.PI * 2 - view.spin * 0.15 * L.listening;
-      const long = i % 4 === 0;
-      const inner = 250 - (long ? 26 : 13) - 16 * L.listening * (0.5 + 0.5 * Math.sin(t * 4 - i * 0.6));
-      ctx.strokeStyle = `rgba(${SKY},${(long ? 0.75 : 0.4) * live})`;
-      ctx.lineWidth = long ? 5 : 3;
-      ctx.beginPath();
-      ctx.moveTo(c + Math.cos(angle) * 250, c + Math.sin(angle) * 250);
-      ctx.lineTo(c + Math.cos(angle) * inner, c + Math.sin(angle) * inner);
-      ctx.stroke();
-    }
-
-    if (L.thinking > 0.02) {
-      ctx.lineCap = "round";
-      ctx.lineWidth = 12;
-      for (let k = 0; k < 3; k += 1) {
-        const start = view.spin * (1.6 + k * 0.5) + k * 2;
-        ctx.strokeStyle = `rgba(${PALE},${L.thinking * (0.9 - k * 0.28)})`;
-        ctx.beginPath();
-        ctx.arc(c, c, 205 - k * 26, start, start + 1.1);
-        ctx.stroke();
-      }
-      ctx.lineCap = "butt";
-    }
-
-    ctx.beginPath();
-    for (let i = 0; i <= 120; i += 1) {
-      const angle = (i / 120) * Math.PI * 2;
-      const wave = Math.sin(angle * 6 + t * 5) * 0.5 + Math.sin(angle * 11 - t * 7) * 0.35 + Math.sin(angle * 3 + t * 2) * 0.3;
-      const r = 150 + 5 * Math.sin(t * 1.4) * L.idle + wave * 40 * a * L.speaking + 8 * L.listening * Math.sin(angle * 4 + t * 3);
-      const x = c + Math.cos(angle) * r;
-      const y = c + Math.sin(angle) * r;
-      if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y);
-    }
-    ctx.closePath();
-    ctx.fillStyle = `rgba(29,90,134,${0.3 * live})`;
-    ctx.fill();
-    ctx.strokeStyle = `rgba(${SKY},${live})`;
-    ctx.lineWidth = 6;
-    ctx.stroke();
-
-    glow(ctx, c, c, 80 + 40 * a * L.speaking, (0.5 + 0.3 * L.listening) * live);
+    ctx.clip();
     ctx.fillStyle = "#0B1620";
-    ctx.beginPath();
-    ctx.arc(c, c, 38, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = `rgba(${PALE},${live})`;
+    ctx.fillRect(0, 0, 600, 600);
+    glow(ctx, c, 280, 270, (0.1 + 0.12 * L.listening + 0.12 * a * L.speaking) * live);
+
+    // Breathing sway; she tilts toward you to listen and holds still while thinking.
+    const tilt = 0.04 * Math.sin(t * 0.8) * (1 - L.thinking) * (1 - L.off) + 0.06 * L.listening;
+    ctx.save();
+    // Drawn a little larger than the sketch so her head fills the round icon.
+    ctx.translate(c, 300); ctx.scale(1.25, 1.25); ctx.translate(-c, -290);
+    ctx.translate(c, 350); ctx.rotate(tilt * 0.3); ctx.translate(-c, -350);
+    ctx.save();
+    ctx.clip(BUST);
+    ctx.fillStyle = `rgba(29,90,134,${0.32 * live})`;
+    ctx.fillRect(0, 0, 600, 600);
+    for (let y = 120; y < 600; y += 8) {
+      const shift = Math.sin(y * 0.05 + t * 3) * 6 * L.thinking;
+      ctx.fillStyle = `rgba(${SKY},${(0.2 + 0.12 * Math.sin(y * 0.3 - t * 6)) * live})`;
+      ctx.fillRect(shift, y, 600, 3);
+    }
+    // A scan band sweeps down her; brighter while she thinks.
+    const band = ((t * 120) % 560) + 80;
+    const sweep = ctx.createLinearGradient(0, band - 40, 0, band + 4);
+    sweep.addColorStop(0, `rgba(${PALE},0)`);
+    sweep.addColorStop(1, `rgba(${PALE},${(0.22 + 0.4 * L.thinking) * live})`);
+    ctx.fillStyle = sweep;
+    ctx.fillRect(0, band - 40, 600, 44);
+    ctx.restore();
+    ctx.strokeStyle = `rgba(${PALE},${0.9 * live})`;
     ctx.lineWidth = 6;
-    ctx.stroke();
-    ctx.fillStyle = `rgba(232,245,253,${live})`;
-    ctx.beginPath();
-    ctx.arc(c, c, 13 + 8 * a * L.speaking + 5 * L.listening, 0, Math.PI * 2);
-    ctx.fill();
+    ctx.stroke(BUST);
+
+    // Eye lights: they blink, and glance aside while she thinks.
+    const look = L.thinking * Math.sin(t * 2) * 8;
+    const blink = (t % 4.3) < 0.12 ? 0.15 : 1;
+    ctx.strokeStyle = `rgba(${SKY},${0.5 * live})`;
+    ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(220, 258); ctx.lineTo(380, 258); ctx.stroke();
+    for (const ex of [262, 338]) {
+      glow(ctx, ex + look, 258, 30, 0.7 * live);
+      ctx.fillStyle = `rgba(232,245,253,${live})`;
+      ctx.beginPath(); ctx.ellipse(ex + look, 258, 11, 6 * blink, 0, 0, Math.PI * 2); ctx.fill();
+    }
+    // Mouth light: opens with the voice.
+    const open = 2 + 16 * a * L.speaking;
+    ctx.fillStyle = `rgba(232,245,253,${(0.5 + 0.5 * L.speaking) * live})`;
+    ctx.beginPath(); ctx.ellipse(c, 338, 24 + 5 * a * L.speaking, open / 2 + 1.5, 0, 0, Math.PI * 2); ctx.fill();
+    if (a * L.speaking > 0.05) glow(ctx, c, 338, 40 + 30 * a, 0.4 * a * L.speaking * live);
+    ctx.restore();
+
+    // Sound rings at her ears while she listens.
+    if (L.listening > 0.02) {
+      ctx.lineWidth = 4;
+      for (const side of [-1, 1]) {
+        for (let k = 0; k < 3; k += 1) {
+          const ph = (t * 1.2 + k / 3) % 1;
+          ctx.strokeStyle = `rgba(${SKY},${L.listening * (1 - ph) * 0.8})`;
+          ctx.beginPath();
+          ctx.arc(c + side * 112, 270, 20 + ph * 50, side > 0 ? -0.7 : Math.PI - 0.7, side > 0 ? 0.7 : Math.PI + 0.7);
+          ctx.stroke();
+        }
+      }
+    }
+    // A thin dial edge keeps the round icon shape.
+    ctx.strokeStyle = `rgba(${SKY},${0.35 * live})`;
+    ctx.lineWidth = 6;
+    ctx.beginPath(); ctx.arc(c, c, 296, 0, Math.PI * 2); ctx.stroke();
+    ctx.restore();
   }
 
 
@@ -341,7 +359,7 @@ const AxiomAvatar = (() => {
       restart();
     },
     // Follow the loudness of an answer being played. The audio keeps playing normally if
-    // this can't be done (then the ring moves to a made-up rhythm instead).
+    // this can't be done (then the mouth light moves to a made-up rhythm instead).
     async follow(audio) {
       if (!audio || !window.AudioContext) return;
       view.liveAudio = audio;
@@ -364,7 +382,7 @@ const AxiomAvatar = (() => {
         // Measuring is optional; playback is not affected.
       }
     },
-    // Use a portrait (a data: URL) instead of the signal ring; null goes back to the ring.
+    // Use a portrait (a data: URL) instead of the sentinel; null goes back to the sentinel.
     async setPicture(url) {
       view.pic = await loadPicture(url);
       if (view.canvas) restart();
