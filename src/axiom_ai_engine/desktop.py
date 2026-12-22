@@ -146,6 +146,7 @@ FREE_KEYS = {
     "ctrl+b", "ctrl+i", "ctrl+u", "ctrl+tab", "ctrl+home", "ctrl+end", "f5",
 }
 ASK_KEYS = {"enter", "ctrl+enter", "space", "delete", "ctrl+w", "ctrl+p"}
+ADDRESS_BAR = re.compile(r"address (?:and search )?bar", re.I)  # an app window has one too, hidden
 OWN_ASK_KEYS = {"ctrl+s", "ctrl+c", "ctrl+x", "ctrl+v"}  # these too, on her own website
 # What text can go into. On a button, a typed space would be a click nobody was asked about.
 TAKES_TEXT = {"box", "document", "drop-down", "row"}
@@ -348,6 +349,8 @@ class Desktop:
             if not found:
                 return {"ok": True, "note": "My window hasn't shown up yet. Call list_windows in a moment."}, f"Asked for my window on {site}, but it hasn't shown up yet"
             window = found[0]
+            # A browser that has just started doesn't say which page it shows for some seconds.
+            wait_until(lambda: "://" in (backend.address(window) or "") or (stop is not None and stop.is_set()), 12, 0.25)
         self._current = self._id_for(window.handle)
         self._welcome.add(window.handle)
         try:
@@ -564,6 +567,8 @@ class Desktop:
             raise DesktopError(f"“{control.name[:60]}” is a {control.kind}, not a box to type in. To click it use press; for a sum use press_keys, like 48*7=.")
         if self.private() and not self.is_own(window):
             raise DesktopError(f"This chat holds things from {self.own_site or 'my own website'}, so I don't type in other windows. Give the text in the chat instead.")
+        if self.is_own(window) and ADDRESS_BAR.search(control.name):
+            raise DesktopError("I don't type in the address bar of my own window. Use open_website, or the buttons on the page.")
         replace = args.get("replace") is True
         if window.app in BROWSERS:
             self._safe_typed(text if replace else control.value + text)

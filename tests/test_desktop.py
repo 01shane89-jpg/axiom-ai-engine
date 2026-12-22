@@ -519,6 +519,10 @@ def test_her_own_website_is_worked_only_in_her_own_window():
     for name in ("Sign out", "Delete my account"):
         with pytest.raises(DesktopError, match="for the person only"):
             do("press", control=ids[name])
+    backend.controls[109].append(Control("box", "Address and search bar"))
+    ids = numbers(do("read_window", window=opened["window"])[0])
+    with pytest.raises(DesktopError, match="address bar"):
+        do("type_text", control=ids["Address and search bar"], text="elsewhere.example")
     backend.focus = Control("button", "Sign out")
     with pytest.raises(DesktopError, match="for the person only"):
         do("press_keys", keys="enter", window=opened["window"])
@@ -529,6 +533,14 @@ def test_her_own_website_is_worked_only_in_her_own_window():
         backend.sites[109] = address
         with pytest.raises(DesktopError, match="only for app.example.com"):
             do("read_window", window=opened["window"])
+
+
+def test_a_browser_that_just_started_gets_time_to_say_where_it_is():
+    backend, _, _, do = make_own()
+    ready, known = time.monotonic() + 0.6, backend.sites[109]
+    backend.address = lambda window: known if window.handle == 109 and time.monotonic() > ready else None
+    opened = do("open_website", url="app.example.com")[0]
+    assert do("read_window", window=opened["window"])[0]["window"] == opened["window"]
 
 
 def test_what_she_read_there_goes_nowhere_else():
