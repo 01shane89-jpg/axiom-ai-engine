@@ -16,7 +16,7 @@ import pytest
 from axiom_ai_engine.agents import AgentTeam, Run, run_turn
 from axiom_ai_engine.app import assist_place
 from axiom_ai_engine.config import DEFAULT_SETTINGS, SettingsError, validate_settings
-from axiom_ai_engine.desktop import DESKTOP_TOOLS, Control, Desktop, DesktopError, OneThread, Window, clean_url, match_app, names_window, risk_url
+from axiom_ai_engine.desktop import DESKTOP_TOOLS, Control, Desktop, DesktopError, OneThread, Window, clean_url, match_app, names_window, risk_url, risky_site
 from conftest import ScriptedClient, answer, auto_answer, make_team, tool_call
 from test_server import app, request  # noqa: F401  (fixture)
 
@@ -146,6 +146,41 @@ def test_naming_a_window_takes_more_than_one_shared_word():
     assert not names_window("work out 48 times 7", paper) and not names_window("check the budget", paper)
     assert names_window("what is in the daily times budget story", paper) and names_window("look in reader", paper)
     assert names_window("open word and fix it", doc) and not names_window("what does the word epoch mean", doc)
+
+
+def test_high_risk_sites_match_whole_endings():
+    listed = ".test, bad.example\n*.xn--p1ai"
+    for address in ("https://a.b.test/x", "http://TEST./", "https://user@bad.example:8080", "https://www.bad.example", "https://пример.рф/", "https://go.example/url?q=https%3A%2F%2Fnews.test%2Fa", "view-source:https://a.test", "https:\\\\a.test"):
+        assert risky_site(address, listed), address
+    for address in ("https://test.example", "https://contest.example/test", "https://notbad.example", "https://a.testing.example", "", "https://go.example/?q=a.test"):
+        assert not risky_site(address, listed), address
+
+
+def test_high_risk_sites_are_never_opened_or_worked_in():
+    backend, ask, _, do = make(assist_risky_sites=".test")
+    for url in ("https://shop.test", "shop.test/a", "https://go.example/?to=https%3A%2F%2Fshop.test"):
+        with pytest.raises(DesktopError, match="high-risk"):
+            do("open_website", url=url)
+    backend.controls[102] += [Control("link", "More", "https://shop.test/more"), Control("box", "Address and search bar", "sho")]
+    do("list_windows")
+    ids = numbers(do("read_window", window="w2")[0])
+    with pytest.raises(DesktopError, match="high-risk"):
+        do("press", control=ids["More"])
+    with pytest.raises(DesktopError, match="high-risk"):
+        do("type_text", control=ids["Address and search bar"], text="p.test")
+    do("type_text", control=ids["Address and search bar"], text="p.test reviews")  # a search is fine
+    do("press", control=ids["Reviews"])
+    assert [step[0] for step in backend.done] == ["type_text", "press"] and ask.asked == []
+    # The page went there by itself: she stops, and can't even read it.
+    backend.site = "https://shop.example/basket\nhttps://shop.test/landing"
+    for step in (dict(tool="read_window", window="w2"), dict(tool="press", control=ids["Reviews"])):
+        with pytest.raises(DesktopError, match="high-risk"):
+            do(**step)
+    backend.site = "https://search.example/?q=https://shop.test"
+    do("read_window", window="w2")
+    backend.site = None  # can't tell which site: stay out
+    with pytest.raises(DesktopError, match="can't see"):
+        do("read_window", window="w2")
 
 
 def test_text_only_goes_into_boxes():

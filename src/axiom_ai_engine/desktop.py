@@ -33,7 +33,7 @@ from concurrent.futures import TimeoutError as FutureTimeout
 from dataclasses import dataclass, field
 from importlib.util import find_spec
 from typing import Any, Callable, Protocol
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 from uuid import uuid4
 
 AUTONOMY = ("risky", "every")
@@ -101,6 +101,7 @@ BLOCKED_APPS = {
 }
 BROWSERS = {"chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "vivaldi.exe", "arc.exe"}
 OWN_TITLE = "Axiom AI Engine"
+RISKY_SITE = "{} is on the high-risk website list, so I don't open it or work there. Don't look for another way in; tell the person."
 POINTS_AT_SCREEN = re.compile(r"\b(this|these|that|here|it says|(the|my) (page|screen|window|site|website|tab|document|form|e-?mail|message|article|sheet)|on screen|in front|looking at|reading)\b", re.I)
 COMMON_WORDS = {"open", "this", "that", "with", "from", "your", "page", "window", "untitled", "home", "work", "what", "type", "send", "file", "document", "message", "google", "microsoft", "times"}
 # Apps whose name is also an ordinary word: "in Word" names the app, "this word" doesn't.
@@ -174,6 +175,30 @@ def blocked_words(text: str) -> list[str]:
     return [word for word in (part.strip().lower() for part in re.split(r"[,\n]", str(text or ""))) if word]
 
 
+def plain_host(host: str) -> str:
+    """Lower case, no trailing dot, and names in other scripts in their xn-- form."""
+    host = host.strip().lower().replace("。", ".").strip(".")
+    try:
+        return host.encode("idna").decode("ascii")
+    except UnicodeError:
+        return host
+
+
+def risky_site(address: str, listed: str) -> str:
+    """The host in this text that is on the high-risk list, or ''. Matches whole endings only:
+    ".example" covers news.example, not example-shop.com. Percent-coded addresses inside a
+    link (a redirect) count too."""
+    endings = [plain_host(word.removeprefix("*")) for word in blocked_words(listed)]
+    text = address
+    for _ in range(3):  # a redirect inside a redirect
+        text = unquote(text)
+    for found in re.findall(r"[/\\]{2}([^/\\?#\s\"'<>&]+)", f"{address}\n{text}"):
+        host = plain_host(re.sub(r":\d*$", "", found.rsplit("@", 1)[-1]))
+        if any(ending and (host == ending or host.endswith("." + ending)) for ending in endings):
+            return host
+    return ""
+
+
 @dataclass
 class DesktopRequest:
     """What the person sees on the Allow card. The key is unique, so one yes covers one step."""
@@ -232,7 +257,8 @@ class Desktop:
         if window.app in BLOCKED_APPS:
             return "Terminals, system tools and password managers are off limits."
         words = blocked_words(self.settings().get("assist_blocked", ""))
-        if not words:
+        risky = str(self.settings().get("assist_risky_sites") or "")
+        if not words and not risky:
             return ""
         seen = f"{window.title}\n{window.app}".lower()
         if window.app in BROWSERS:
@@ -240,6 +266,10 @@ class Desktop:
             if address is None:
                 return "I can't see which website this browser window is on, so I'm leaving it alone (there is a keep-out list)."
             seen += "\n" + address.lower()
+            # Only the sites themselves: a search for a site has its name in the address too.
+            site = next(filter(None, (risky_site(line.split("?")[0].split("#")[0], risky) for line in address.splitlines())), "")
+            if site:
+                return RISKY_SITE.format(site)
         return "This window is on the person's keep-out list." if any(word in seen for word in words) else ""
 
     def _window(self, window_id: str) -> Window:
@@ -260,6 +290,11 @@ class Desktop:
         if reason:
             raise DesktopError(reason)
         return window
+
+    def _safe_site(self, address: str) -> None:
+        site = risky_site(address, str(self.settings().get("assist_risky_sites") or ""))
+        if site:
+            raise DesktopError(RISKY_SITE.format(site))
 
     def _working_window(self, args: dict[str, Any]) -> Window:
         """For keys and scrolling. Never quietly falls back to whatever is in front: if her
@@ -375,10 +410,12 @@ class Desktop:
 
     def _do_press(self, backend: Backend, args: dict[str, Any], approve: Any, stop: Any) -> tuple[dict[str, Any], str]:
         window, control = self._control(str(args.get("control") or ""))
+        self._safe_site(control.value)  # a link's value is where it goes
         what = f"Click the {control.kind} “{control.name[:90]}” in {friendly(window)}"
         self._ask(approve, what, friendly(window), risk_click(window, control))
         self._ready(stop)
         window, control = self._control(str(args.get("control") or ""))  # it may have changed while the person decided
+        self._safe_site(control.value)
         backend.press(window, control)
         return {"ok": True, "note": "Clicked. Read the window again to see what happened."}, f"Clicked “{control.name[:60]}” in {friendly(window)}"
 
@@ -392,6 +429,9 @@ class Desktop:
         if control.kind not in TAKES_TEXT:
             raise DesktopError(f"“{control.name[:60]}” is a {control.kind}, not a box to type in. To click it use press; for a sum use press_keys, like 48*7=.")
         replace = args.get("replace") is True
+        address = (text if replace else control.value + text).strip()
+        if window.app in BROWSERS and address and not re.search(r"\s", address):
+            self._safe_site(address if "//" in address else "//" + address)  # it could be going in the address bar
         reason = "it replaces what is written there now" if replace and len(control.value.strip()) > 40 else ""
         if window.app in ASK_ALWAYS_APPS:
             reason = "it changes this computer's settings"
@@ -476,6 +516,7 @@ class Desktop:
         url = clean_url(args.get("url", ""))
         if any(word in url.lower() for word in blocked_words(self.settings().get("assist_blocked", ""))):
             raise DesktopError("That website is on the person's keep-out list.")
+        self._safe_site(url)
         self._ask(approve, f"Open {url}", "your web browser", risk_url(url), step=False)
         self._ready(stop)
         backend.open_url(url)
