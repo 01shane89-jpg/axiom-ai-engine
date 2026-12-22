@@ -441,7 +441,9 @@ class AgentTeam:
             return sum(_token_chars(str(item.get("content") or "")) + len(json.dumps(item.get("tool_calls") or [])) for item in messages)
         # Shortening an old message makes llama-server re-read everything after it (its prompt cache
         # only keeps an unchanged start). Once over budget, shorten down to 3/4 of it in one go, so
-        # this happens once in a long turn rather than on every step (measured: 3 steps in a row).
+        # this happens once in a while rather than on every step. Dropping old exchanges or old steps
+        # goes to the same 3/4 (measured on the laptop: the cache fell back to the system prompt on
+        # 11 of 16 steps, because each step dropped just one old step to get back under the line).
         target = budget_chars if total() <= budget_chars else budget_chars * 3 // 4
         index = 1
         while total() > target and index < len(messages) - 4:
@@ -459,14 +461,14 @@ class AgentTeam:
         dropped = 0
         def last_user() -> int:
             return max((i for i, item in enumerate(messages) if item.get("role") == "user"), default=0)
-        while total() > budget_chars and 1 < last_user():
+        while total() > target and 1 < last_user():
             # older exchanges first: everything before the latest user message
             del messages[1]
             dropped += 1
             while 1 < last_user() and messages[1].get("role") != "user":
                 del messages[1]
                 dropped += 1
-        while total() > budget_chars:
+        while total() > target:
             # then the oldest steps of this turn: an assistant message and its tool results go together
             start = last_user() + 1
             if len(messages) - start <= 4:

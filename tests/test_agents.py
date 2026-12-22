@@ -304,3 +304,20 @@ def test_trimming_shortens_well_below_budget_in_one_go(parts):
     before = [m["content"] for m in messages]
     team._trim(messages)
     assert shortened >= 1 and [m["content"] for m in messages] == before
+
+
+def test_dropping_old_turns_leaves_room_so_the_next_step_does_not_drop_again(parts):
+    # A fix-round turn after earlier turns: each step adds ~2k characters. Dropping just enough old
+    # turns to get under the line meant dropping one more on every step, and each drop makes the
+    # model server re-read everything after the system prompt.
+    team = make_team(parts, ScriptedClient([]), context_size=4096, max_output_tokens=64)
+    messages = [{"role": "system", "content": "s"}]
+    for turn in range(18):
+        messages += [{"role": "user", "content": f"turn {turn} " + "u" * 250}, {"role": "assistant", "content": "a" * 250}]
+    messages.append({"role": "user", "content": "fix it"})
+    drops = []
+    for i in range(10):
+        messages.extend([{"role": "assistant", "content": "", "tool_calls": [{"id": str(i), "type": "function", "function": {"name": "x", "arguments": "{}"}}]},
+                         {"role": "tool", "tool_call_id": str(i), "content": "w" * 280}])
+        drops.append(team._trim(messages) > 0)
+    assert sum(drops) <= 3, drops
