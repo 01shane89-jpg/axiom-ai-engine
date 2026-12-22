@@ -158,7 +158,7 @@ class _Broken:
     def __init__(self, stream_first=False):
         self.stream_first = stream_first
 
-    def chat(self, messages, tools=None, on_text=None):
+    def chat(self, messages, tools=None, on_text=None, **options):
         if self.stream_first and on_text:
             on_text("Hel")
         raise LLMError("connection reset")

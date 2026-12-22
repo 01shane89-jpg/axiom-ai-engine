@@ -14,7 +14,10 @@ Rules kept here, not left to the model:
 - text that looks like it holds a key or password file is refused;
 - nothing is sent while safe mode is locked (see guard.py), checked again after the
   person's answer, because the app can lock while the question is on screen;
-- a send is never retried by itself: the other side has no way to spot a repeat.
+- a send is never retried by itself: the other side has no way to spot a repeat;
+- a plain "ask Claude ..." always opens the question on screen, and an answer that claims
+  a message was sent when none was gets a correction (see agents.py). Small models say
+  "I've sent it" without sending.
 
 The token has its own file in the data folder and is never shown, logged or returned.
 """
@@ -50,6 +53,35 @@ SECRETS = re.compile(
     r"sk-ant-|\bsk-[A-Za-z0-9_-]{20,}|\bgh[pousr]_[A-Za-z0-9]{20,}|\bgithub_pat_|\bAKIA[0-9A-Z]{16}\b|\bxox[abprs]-|"
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----|\b[rs]k_live_|\beyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{10,}\."
 )
+
+
+# "Ask Claude ...", "Sam, can you tell Claude ...". Only at the start of the message: "read my
+# notes and tell Claude" needs other steps first, and "did you ask Claude?" is a question.
+# Speech recognition often writes "Cloud" or "Claud".
+_NAME = r"(?:claude?|cloud)\b(?!\s+(?:storage|computing|provider|service|server)s?\b)"
+_OPENING = r"(?:(?:hey|hi|ok|okay|yes|now|so|please|sam|just|go ahead and|try to|i (?:want|need) you to|i'd like you to|(?:can|could|will|would) you)[\s,.!]+)*"
+_ASKS = re.compile(
+    rf"\s*{_OPENING}(?:(?:ask|tell|message|text)\s+{_NAME}|let\s+{_NAME}\s+know\b|"
+    rf"(?:send|write)\s+(?:{_NAME}\s+(?:a|this|that|the)\b|(?:(?:a|another|this|that|the|it)\s+)?(?:message\s+|note\s+)?to\s+{_NAME}))",
+    re.IGNORECASE,
+)
+# "I have sent the message to Claude", "I'm asking Claude", "waiting for Claude's reply".
+_NOT = r"(?:(?!\b(?:not|never|nothing|if|once|when|cannot|can|could|didn|haven|wasn|couldn)\b)[^.!?\n])"
+_CLAIMS = re.compile(
+    rf"\bI(?:['\u2019](?:ve|m))?\b{_NOT}{{0,30}}\b(?:sent|sending|asked|asking|told|telling|messaged|messaging|passed|passing)\b{_NOT}{{0,80}}\bclaude\b|"
+    rf"\bmessage\b{_NOT}{{0,40}}\b(?:sent|on its way)\b{_NOT}{{0,20}}\bclaude\b|"
+    rf"\bmessage to claude\b{_NOT}{{0,20}}\bsent\b|\bwaiting (?:for|on) claude\b",
+    re.IGNORECASE,
+)
+NOT_SENT_NOTE = "Correction from the app: nothing was sent to Claude just now."
+
+
+def asks_for_claude(text: str) -> bool:
+    return bool(_ASKS.match(text or ""))
+
+
+def claims_sent(text: str) -> bool:
+    return bool(_CLAIMS.search(text or ""))
 
 
 class ClaudeLineError(ValueError):
