@@ -292,6 +292,8 @@ body.stage-on .sam-face { visibility: hidden; }
 .toast { position: fixed; left: 16px; bottom: 16px; z-index: 60; display: flex; align-items: center; gap: 12px; background: var(--ink); color: var(--paper); padding: 10px 14px; border-radius: 10px; box-shadow: var(--shadow); }
 .toast button.link { color: var(--paper); text-decoration: underline; font-weight: 600; }
 .archived-box { flex: 0 0 auto; }
+/* The answer's text waits for Sam's voice (see follow() in app.js). */
+.turn.await-voice .answer, .turn.await-voice .final { visibility: hidden; }
 
 /* ---- tool rail + list column (Claude-app layout, Axiom look) ------------------------ */
 .rail { background: var(--panel-2); border-right: 1px solid var(--line); display: flex; flex-direction: column; align-items: center; padding: 10px 0; gap: 4px; min-height: 0; }

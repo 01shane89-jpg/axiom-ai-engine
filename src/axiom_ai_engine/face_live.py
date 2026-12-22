@@ -226,6 +226,17 @@ class LiveFace:
             except (OSError, subprocess.TimeoutExpired):
                 process.kill()
 
+    def log_sync(self, session_id: str, values: dict[str, int]) -> None:
+        path = self.home / "face-sync.log"
+        try:
+            if path.exists() and path.stat().st_size > 512 * 1024:
+                path.replace(path.with_suffix(".old.log"))
+            stamp = time.strftime("%Y-%m-%dT%H:%M:%S")
+            with path.open("a", encoding="utf-8") as log:
+                log.write(json.dumps({"at": stamp, "session": session_id, **values}) + "\n")
+        except OSError:
+            pass
+
     # ---- one reply ------------------------------------------------------
     def begin(self) -> str:
         with self.lock:
