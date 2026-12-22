@@ -228,7 +228,8 @@ class FileTools:
             entries.append(entry)
         return {"folder": grant.label, "path": _display(root, target), "entries": entries, "truncated": truncated}
 
-    def read_file(self, folder_id: str, path: str, offset: int = 0, max_bytes: int = MAX_READ_BYTES) -> dict[str, Any]:
+    def read_file(self, folder_id: str, path: str, offset: int = 0, max_bytes: int = MAX_READ_BYTES, start_line: int | None = None) -> dict[str, Any]:
+        """Read part of a text file: from a byte offset, or from a line number (1 = first line)."""
         grant, root = self._grant(folder_id)
         target = resolve_inside(root, path)
         if not target.is_file():
@@ -236,13 +237,38 @@ class FileTools:
         size = target.stat().st_size
         offset = max(0, int(offset))
         max_bytes = max(1, min(int(max_bytes), MAX_READ_BYTES))
+        first_line: int | None = None
         with target.open("rb") as stream:
             head = stream.read(8192)
             if _looks_binary(head):
                 raise FolderError("That file is binary (not text). It can't be read as text.")
+            if start_line is not None:
+                # walk to the line in pieces so a big file is never held whole
+                first_line = max(1, int(start_line))
+                stream.seek(0)
+                line, offset = 1, 0
+                while line < first_line:
+                    chunk = stream.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    position = 0
+                    while line < first_line:
+                        found = chunk.find(b"\n", position)
+                        if found < 0:
+                            break
+                        line += 1
+                        position = found + 1
+                    offset += position if line == first_line else len(chunk)
+                if line < first_line:
+                    raise FolderError(f"That file has only {line} lines.")
             stream.seek(offset)
             data = stream.read(max_bytes)
-        return {
+        if start_line is not None and offset + len(data) < size:
+            # end on a whole line, so the next part starts cleanly
+            cut = data.rfind(b"\n")
+            if cut > 0:
+                data = data[:cut + 1]
+        result: dict[str, Any] = {
             "folder": grant.label,
             "path": _display(root, target),
             "bytes_total": size,
@@ -251,6 +277,14 @@ class FileTools:
             "more": offset + len(data) < size,
             "text": data.decode("utf-8", errors="replace"),
         }
+        if result["more"]:
+            result["next_offset"] = offset + len(data)
+        if first_line is not None:
+            last_line = first_line + data.count(b"\n") - (1 if data.endswith(b"\n") else 0)
+            result["first_line"], result["last_line"] = first_line, last_line
+            if result["more"]:
+                result["next_line"] = last_line + 1
+        return result
 
     def search_files(self, folder_id: str, query: str, path: str = ".", glob: str = "*", regex: bool = False) -> dict[str, Any]:
         grant, root = self._grant(folder_id)
