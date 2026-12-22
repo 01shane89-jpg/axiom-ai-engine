@@ -124,28 +124,46 @@ const AxiomAvatar = (() => {
     ctx.clip();
     ctx.fillStyle = "#0B1620";
     ctx.fillRect(0, 0, 600, 600);
-    const shown = 1 - waking;
-    if (shown > 0.01) {
-      ctx.globalAlpha = shown;
+    const shown = Math.min(1, (1 - waking) * 2.5);
+    if (waking < 0.995) {
+      ctx.globalAlpha = Math.max(shown, 0.6);
       glow(ctx, c, c, 260, (0.08 + 0.1 * L.listening + 0.15 * a * L.speaking) * live);
       ctx.globalCompositeOperation = "lighter";
       const R = 190 - 34 * L.listening;
       const tiltX = 0.3 + 0.4 * Math.sin(t * 0.3) * (1 - L.off);
+      // Coming out of waking up, each light starts as a falling digit and flies to its
+      // place on the sphere (eased), so the ones and zeros gather into her.
+      const fly = waking > 0.01 ? 1 - Math.pow(waking, 2) : 1;
+      if (fly < 1) {
+        ctx.font = '600 30px "IBM Plex Mono", ui-monospace, monospace';
+        ctx.textAlign = "center"; ctx.textBaseline = "middle";
+      }
       for (const q of SWARM) {
         const p = project(q.b, view.spin * q.s, tiltX);
         const n = Math.sin(q.p + t * 2) * 0.06 * L.idle + Math.sin(q.p * 3 + t * 9) * 0.22 * a * L.speaking + Math.sin(q.p + t * 4) * 0.12 * L.thinking;
         const k = R * (1 + n * (1 - L.off));
         const z = (p[2] + 1) / 2;
-        ctx.fillStyle = `rgba(${Math.round(124 + 100 * z)},${Math.round(195 + 50 * z)},247,${(0.4 + 0.6 * z) * live})`;
+        let x = c + p[0] * k, y = c + p[1] * k;
+        const color = `${Math.round(124 + 100 * z)},${Math.round(195 + 50 * z)},247`;
+        if (fly < 1) {
+          const sx = 40 + (q.p / 6.283) * 520, sy = ((q.s * 997 + t * 120) % 640) - 20;
+          x = sx + (x - sx) * fly; y = sy + (y - sy) * fly;
+          if (fly < 0.85) {
+            ctx.fillStyle = `rgba(${color},${0.9 * live})`;
+            ctx.fillText(q.s > 1 ? "1" : "0", x, y);
+            continue;
+          }
+        }
+        ctx.fillStyle = `rgba(${color},${(0.4 + 0.6 * z) * live})`;
         ctx.beginPath();
-        ctx.arc(c + p[0] * k, c + p[1] * k, 3 + 3.5 * z, 0, Math.PI * 2);
+        ctx.arc(x, y, 3 + 3.5 * z, 0, Math.PI * 2);
         ctx.fill();
       }
       ctx.globalCompositeOperation = "source-over";
       glow(ctx, c, c, 60 + 50 * a * L.speaking, 0.55 * live);
       ctx.globalAlpha = 1;
     }
-    binary(ctx, 600, 600, t, waking, 9);  // bigger digits: the icon is small
+    binary(ctx, 600, 600, t, Math.min(1, waking * 1.6 - 0.6), 9);  // bigger digits: the icon is small
     // A thin edge keeps the round icon shape.
     ctx.strokeStyle = `rgba(${SKY},${0.3 * live})`;
     ctx.lineWidth = 6;

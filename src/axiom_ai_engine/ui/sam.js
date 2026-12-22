@@ -23,7 +23,7 @@ const AxiomSam = (() => {
     stalled: null,  // { audio, since } while her voice waits for her face to catch up
   };
   const FADE_MS = 220;
-  const REVEAL_MS = 900;  // the ones and zeros fade away over her as she appears
+  const REVEAL_MS = 2400;  // the ones and zeros gather into her face, then turn into her
 
   async function call(method, path, body) {
     const response = await fetch(path, { method, headers: { "X-Axiom-Token": TOKEN, ...(body ? { "Content-Type": "application/json" } : {}) }, body: body ? JSON.stringify(body) : undefined });
@@ -84,13 +84,15 @@ const AxiomSam = (() => {
       view.idle = await Promise.all(idle);
       for (const canvas of view.canvases) { canvas.width = view.size[0]; canvas.height = view.size[1]; delete canvas.dataset.base; }
       view.readyAt = performance.now();
+      view.faceCells = null;
       setState("ready", "");
       loop();
     } catch (error) { setState("error", error.message); }
   }
 
   function setState(state, error) {
-    if (state === "loading" && view.state !== "loading") loop();
+    if (state === "loading" && view.state !== "loading") { view.readyAt = 0; loop(); }
+    if (state === "off" || state === "error") for (const rain of document.querySelectorAll("canvas[data-sam-rain]")) rain.hidden = true;
     view.state = state;
     view.error = error;
     const words = { off: "Face off", loading: "Waking up…", ready: "Ready", error: "Face unavailable" };
@@ -261,19 +263,101 @@ const AxiomSam = (() => {
     return view.idle[step < n ? step : 2 * n - 2 - step];
   }
 
-  // While her face is waking up: ones and zeros stream across where she will appear.
+  // While her face is waking up, ones and zeros stream down her panel (a canvas laid over
+  // it). When she is ready they gather into her face: each digit stops on its spot and takes
+  // the colour of her picture underneath, so her face shows up made of ones and zeros,
+  // then the digits turn into the picture one by one. progress: null while waking,
+  // 0..1 while she materializes, done after 1.
   function waking() { return view.enabled && !view.hidden && (view.state === "loading" || Boolean(view.starting)); }
-  function drawWaking() {
-    if (typeof AxiomAvatar === "undefined") return;
-    const t = performance.now() / 1000;
-    for (const canvas of view.canvases) {
-      if (!canvas.isConnected || canvas.getClientRects().length === 0) continue;
-      if (!view.size && canvas.width !== 512) { canvas.width = 512; canvas.height = 512; }
-      const ctx = canvas.getContext("2d");
-      ctx.fillStyle = "#0B1620";
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-      AxiomAvatar.binary(ctx, canvas.width, canvas.height, t, 1);
-      delete canvas.dataset.base;
+  const ACROSS = 44;  // digits across the panel
+  function seeded(n) { return Math.abs(Math.sin(n * 12.9898) * 43758.5453) % 1; }
+  function drawRain(progress) {
+    const rains = document.querySelectorAll("canvas[data-sam-rain]");
+    if (!rains.length) return;
+    const done = progress !== null && progress >= 1;
+    for (const rain of rains) {
+      if (done) { if (!rain.hidden) { rain.hidden = true; rain.width = rain.height = 0; } continue; }
+      rain.hidden = false;
+      if (rain.getClientRects().length === 0) continue;
+      const bar = rain.parentElement.querySelector(".sam-bar");
+      if (bar) rain.style.height = `${rain.parentElement.clientHeight - bar.offsetHeight}px`;
+      const box = rain.getBoundingClientRect(), ratio = window.devicePixelRatio || 1;
+      const w = Math.round(box.width * ratio), h = Math.round(box.height * ratio);
+      if (rain.width !== w || rain.height !== h) { rain.width = w; rain.height = h; rain.dataset.made = ""; }
+      const ctx = rain.getContext("2d");
+      const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
+      const t = calm ? 0 : performance.now() / 1000;
+      if (progress === null) {
+        ctx.fillStyle = "#050B14";
+        ctx.fillRect(0, 0, w, h);
+        if (typeof AxiomAvatar !== "undefined") AxiomAvatar.binary(ctx, w, h, t, 1, ACROSS);
+        continue;
+      }
+      if (calm) { rain.hidden = true; continue; }  // reduced motion: she just appears
+      materialize(rain, ctx, w, h, progress, t);
+    }
+  }
+
+  // Her picture as one colour per digit cell, matching how the face canvas shows it
+  // (object-fit: cover, top aligned).
+  function sampleFace(rain, cell, cols, rows) {
+    const face = rain.parentElement.querySelector("canvas[data-sam-face]");
+    if (!face || !view.still) return null;
+    const ratio = rain.width / rain.getBoundingClientRect().width;
+    const fb = face.getBoundingClientRect(), rb = rain.getBoundingClientRect();
+    const fx = (fb.left - rb.left) * ratio, fy = (fb.top - rb.top) * ratio, fw = fb.width * ratio, fh = fb.height * ratio;
+    const iw = view.still.width, ih = view.still.height, scale = Math.max(fw / iw, fh / ih);
+    const ix = fx + (fw - iw * scale) / 2;
+    const small = document.createElement("canvas");
+    small.width = cols; small.height = rows;
+    const sctx = small.getContext("2d");
+    sctx.fillStyle = "#050B14";
+    sctx.fillRect(0, 0, cols, rows);
+    sctx.drawImage(view.still, ix / cell, fy / cell, (iw * scale) / cell, (ih * scale) / cell);
+    // Darken towards the bottom of the face box, as the panel's fade does.
+    const fade = sctx.createLinearGradient(0, (fy + fh * 0.72) / cell, 0, (fy + fh) / cell);
+    fade.addColorStop(0, "rgba(5,11,20,0)"); fade.addColorStop(1, "rgba(5,11,20,1)");
+    sctx.fillStyle = fade; sctx.fillRect(0, (fy + fh * 0.72) / cell, cols, rows);
+    try { return sctx.getImageData(0, 0, cols, rows).data; } catch (error) { return null; }
+  }
+
+  function materialize(rain, ctx, w, h, progress, t) {
+    const cell = Math.max(8, Math.round(w / ACROSS));
+    const cols = Math.ceil(w / cell), rows = Math.ceil(h / cell);
+    if (rain.dataset.made !== "1" || !view.faceCells) {
+      view.faceCells = sampleFace(rain, cell, cols, rows);
+      rain.dataset.made = "1";
+    }
+    const pixels = view.faceCells;
+    ctx.clearRect(0, 0, w, h);
+    ctx.font = `600 ${Math.round(cell * 0.95)}px "IBM Plex Mono", ui-monospace, monospace`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "top";
+    const gather = Math.min(1, progress / 0.4);          // rain -> digits in her colours
+    const turn = Math.max(0, (progress - 0.35) / 0.65);   // digits -> her picture
+    // The falling rain fades out as the digits settle.
+    if (gather < 1 && typeof AxiomAvatar !== "undefined") {
+      ctx.fillStyle = `rgba(5,11,20,${1 - gather})`;
+      ctx.fillRect(0, 0, w, h);
+      AxiomAvatar.binary(ctx, w, h, t, 1 - gather, ACROSS);
+    }
+    for (let row = 0; row < rows; row += 1) {
+      for (let col = 0; col < cols; col += 1) {
+        const n = row * cols + col, k = n * 4;
+        // Each cell turns into the picture at its own moment, roughly top to bottom.
+        const when = 0.75 * seeded(n + 7) + 0.25 * (row / rows);
+        if (turn > when) continue;  // this spot is her picture now
+        const r = pixels ? pixels[k] : 5, g = pixels ? pixels[k + 1] : 11, b = pixels ? pixels[k + 2] : 20;
+        const light = (r + g + b) / 765;
+        ctx.fillStyle = `rgba(5,11,20,${gather})`;
+        ctx.fillRect(col * cell, row * cell, cell, cell);
+        if (light < 0.05) continue;
+        // Brighter digits where she is brighter, so her face reads in the numbers.
+        const lift = 1.35 + 0.6 * (1 - light);
+        ctx.fillStyle = `rgba(${Math.min(255, r * lift)},${Math.min(255, g * lift)},${Math.min(255, b * lift)},${gather * Math.min(1, 0.35 + light * 1.6)})`;
+        const flick = Math.floor(t * 8 + seeded(n) * 10);
+        ctx.fillText(seeded(n * 3 + flick) < 0.5 ? "0" : "1", col * cell + cell / 2, row * cell);
+      }
     }
   }
 
@@ -282,8 +366,9 @@ const AxiomSam = (() => {
     const draw = () => {
       view.raf = requestAnimationFrame(draw);
       if (document.hidden) return;
-      if (waking()) { drawWaking(); return; }
+      if (waking()) { drawRain(null); return; }
       if (view.state !== "ready" || !view.still) return;
+      drawRain((performance.now() - view.readyAt) / REVEAL_MS);
       const before = view.source;
       const frame = current();
       // Switching between her quiet loop and speech: fade over a few frames, no jump.
@@ -300,14 +385,7 @@ const AxiomSam = (() => {
           if (view.lastShown) ctx.drawImage(view.lastShown, x0, y0, x1 - x0, y1 - y0);
           if (view.fadeFrom) { ctx.globalAlpha = fade; ctx.drawImage(view.fadeFrom, x0, y0, x1 - x0, y1 - y0); ctx.globalAlpha = 1; }
         } catch (error) { ctx.globalAlpha = 1; view.fadeFrom = null; }
-        // Just woken: the last of the ones and zeros fade away over her.
-        const reveal = 1 - (performance.now() - view.readyAt) / REVEAL_MS;
-        if (reveal > 0 && typeof AxiomAvatar !== "undefined") {
-          ctx.drawImage(view.still, 0, 0);
-          if (view.lastShown) ctx.drawImage(view.lastShown, x0, y0, x1 - x0, y1 - y0);
-          AxiomAvatar.binary(ctx, canvas.width, canvas.height, performance.now() / 1000, reveal);
-          delete canvas.dataset.base;
-        }
+
       }
     };
     view.raf = requestAnimationFrame(draw);
