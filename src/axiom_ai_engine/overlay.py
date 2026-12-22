@@ -218,6 +218,7 @@ class Overlay:
                 continue
             _, x, y, click, covered, arrived = order
             screen.frame((x, y))
+            screen.glow(255)  # it may be another screen now
             label = f"{name}, working behind this window" if covered else name
             start = at or screen.middle()
             if moves and start != (x, y):

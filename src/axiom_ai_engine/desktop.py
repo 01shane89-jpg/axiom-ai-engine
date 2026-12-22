@@ -542,18 +542,20 @@ class Desktop:
             self._shown_for = self._chat
             self._overlay.show()
 
-    def _point(self, window: Window, control: Control | None = None, *, click: bool = False) -> None:
-        """Her pointer goes to what she is about to use. Only a picture: no step fails over it."""
+    def _point(self, window: Window, control: Control | None = None, *, click: bool = False) -> bool:
+        """Her pointer goes to what she is about to use. Only a picture: no step fails over it.
+        True when another window covers that place."""
         if self._overlay is None or self._backend is None or not self.settings().get("assist_show", True):
-            return
+            return False
         try:
             spot = self._backend.spot(window, control)
             if spot is None and control is not None:  # scrolled out of sight
                 spot, click = self._backend.spot(window, None), False
         except DesktopError:
-            return
+            return False
         if spot is not None:
             self._overlay.point(spot[0], spot[1], click=click, covered=spot[2])
+        return spot is not None and spot[2]
 
     def finish(self, chat: str) -> None:
         """The answer is there (or was stopped): take the glow and the pointer away."""
@@ -617,11 +619,13 @@ class Desktop:
         self._point(window, control)
         what = f"Click the {control.kind} “{control.name[:90]}” in {friendly(window)}"
         self._ask(approve, what, friendly(window), risk_own(window, control) if own else risk_click(window, control))
-        self._point(window, control, click=True)
+        covered = self._point(window, control, click=True)
         self._ready(stop)
         window, control = self._control(str(args.get("control") or ""))  # it may have changed while the person decided
         self._safe_site(control.value)
         backend.press(window, control)
+        if covered:  # the press may have brought its window to the front
+            self._point(window, control)
         return {"ok": True, "note": "Clicked. Read the window again to see what happened."}, f"Clicked “{control.name[:60]}” in {friendly(window)}"
 
     def _do_type_text(self, backend: Backend, args: dict[str, Any], approve: Any, stop: Any) -> tuple[dict[str, Any], str]:
@@ -643,12 +647,14 @@ class Desktop:
         reason = "it replaces what is written there now" if replace and len(control.value.strip()) > 40 else ""
         if window.app in ASK_ALWAYS_APPS:
             reason = "it changes this computer's settings"
-        self._point(window, control)
+        covered = self._point(window, control)
         shown = text if len(text) <= 600 else text[:600] + "…"
         self._ask(approve, f"Type in “{control.name[:60] or control.kind}” in {friendly(window)}:\n{shown}", friendly(window), reason)
         self._ready(stop)
         window, control = self._control(str(args.get("control") or ""))
         backend.type_text(window, control, text, replace)
+        if covered:
+            self._point(window, control)
         return {"ok": True, "typed_characters": len(text), "note": "Typed, not sent."}, f"Typed {len(text)} characters in {friendly(window)}"
 
     def _do_press_keys(self, backend: Backend, args: dict[str, Any], approve: Any, stop: Any) -> tuple[dict[str, Any], str]:

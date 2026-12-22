@@ -57,6 +57,16 @@ def test_the_pointer_shows_what_the_allow_card_is_about_and_clicks_only_after_a_
     assert shown.done[-1] == (30, 40, False, True)
 
 
+def test_the_pointer_is_clear_again_once_the_press_brings_its_window_up():
+    backend, _, _, do, shown = with_overlay()
+    ids = numbers(do("read_window")[0])
+    front = []
+    backend.press = lambda window, control: front.append(1)
+    backend.spot = lambda window, control: (30, 40, not front)
+    do("press", control=ids["Bold"])
+    assert shown.done[-2:] == [(30, 40, True, True), (30, 40, False, False)]
+
+
 def test_it_can_be_turned_off_and_trouble_with_it_stops_nothing():
     backend, _, _, do, shown = with_overlay(assist_show=False)
     do("press", control=numbers(do("read_window")[0])["Bold"])
@@ -84,6 +94,8 @@ def test_the_pointer_glides_and_everything_goes_away_after():
     screen = FakeScreen()
     overlay = Overlay(lambda: "Sam", lambda: screen)
     overlay.point(300, 200, click=True)
+    moved = screen.log.index(("frame", (300, 200)))
+    assert screen.log[moved + 1][0] == "glow"  # around the new screen at once, not after the glide
     path = [step[1] for step in screen.log if step[0] == "pointer"]
     assert path[-1] == (300, 200) and len(set(path)) > 3 and path == sorted(path)
     overlay.point(300, 200, covered=True)
