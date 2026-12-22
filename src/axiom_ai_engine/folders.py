@@ -468,15 +468,23 @@ class FileTools:
             old_text = old_text.replace("\n", "\r\n")
             new_text = new_text.replace("\n", "\r\n")
         count = text.count(old_text)
+        note = ""
         if count == 0:
-            raise FolderError("old_text was not found in the file." + _near_miss(text, old_text) + " Copy the text exactly as read_file shows it.")
+            repaired = _repair_copy(text, old_text, new_text)
+            if repaired is None:
+                raise FolderError("old_text was not found in the file." + _near_miss(text, old_text) + " Copy the text exactly as read_file shows it.")
+            old_text, new_text, note = repaired
+            count = text.count(old_text)
         if count > 1 and not replace_all:
             raise FolderError(f"old_text appears {count} times. Include more surrounding text so it is unique, or set replace_all.")
         updated = text.replace(old_text, new_text) if replace_all else text.replace(old_text, new_text, 1)
         self._refuse_envelope(updated, text)
         record = self._backup(run_id, grant, root, target)
         atomic_write_bytes(target, updated.encode("utf-8"))
-        return {"folder": grant.label, "path": record["path"], "replacements": count if replace_all else 1, "change_id": record["change_id"]}
+        result = {"folder": grant.label, "path": record["path"], "replacements": count if replace_all else 1, "change_id": record["change_id"]}
+        if note:
+            result["note"] = note
+        return result
 
     def list_changes(self, run_id: str | None = None) -> list[dict[str, Any]]:
         if not self.backups_home.exists():
@@ -517,6 +525,32 @@ class FileTools:
 
 _SAME = str.maketrans({"\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"', "\u2013": "-", "\u2014": "-", "\u00a0": " "})
 
+
+
+def _drop_envelope(text: str) -> str:
+    return "\n".join(line for line in text.split("\n") if not envelope_lines(line))
+
+
+def _repair_copy(text: str, old_text: str, new_text: str) -> tuple[str, str, str] | None:
+    """Undo the two copying slips that make old_text miss a file it was read from.
+
+    A model sometimes copies the engine's <<<BEGIN/END UNTRUSTED FILE CONTENT>>> lines
+    into old_text, or writes every quote of a JSON line as \\" as if it were inside a
+    string. When the text without those slips is in the file exactly once, that is
+    the edit meant; new_text gets the same repair so the line keeps its own form.
+    Returns None when no repair finds exactly one match.
+    """
+
+    tries = []
+    if envelope_lines(old_text):
+        tries.append((_drop_envelope(old_text), _drop_envelope(new_text), "The <<<BEGIN/END UNTRUSTED FILE CONTENT>>> lines were left out of old_text: they are not part of the file."))
+    for old, new, why in list(tries) + [(old_text, new_text, "")]:
+        if '\\"' in old:
+            tries.append((old.replace('\\"', '"'), new.replace('\\"', '"'), (why + " " if why else "") + 'The backslashes before the quotes were removed: the file has plain " quotes, so copy them without a backslash.'))
+    for old, new, why in tries:
+        if old.strip() and text.count(old) == 1:
+            return old, new, why
+    return None
 
 def _near_miss(text: str, old_text: str) -> str:
     """Where the edit nearly matched, by line number only (never the file's words, which are untrusted).
