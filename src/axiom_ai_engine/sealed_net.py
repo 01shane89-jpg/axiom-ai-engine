@@ -45,13 +45,16 @@ def route_address() -> str:
 
 
 def adapter_addresses(adapter: str) -> list[str]:
-    """IPv4 addresses of a network adapter that is up (Windows)."""
+    """IPv4 addresses netsh lists for a network adapter, its gateway included (Windows). The
+    caller looks for this computer's own address in use, which a gateway never is."""
     if sys.platform != "win32":
         return []
-    script = ("$n=[Console]::In.ReadLine(); if ((Get-NetAdapter -IncludeHidden | Where-Object Name -eq $n).Status -eq 'Up') "
-              "{ (Get-NetIPAddress -AddressFamily IPv4 -InterfaceAlias $n -ErrorAction SilentlyContinue).IPAddress }")
-    done = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script], input=adapter + "\n", capture_output=True, text=True, timeout=20, creationflags=0x08000000)
-    return done.stdout.split()
+    # netsh answers in a fraction of a second; PowerShell's network commands took up to 7 seconds.
+    try:
+        done = subprocess.run(["netsh.exe", "interface", "ipv4", "show", "addresses", f"name={adapter}"], stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace", timeout=20, creationflags=0x08000000)
+    except (OSError, subprocess.TimeoutExpired):
+        return []  # not known to be up counts as off
+    return re.findall(r"(?<![\d.])\d{1,3}(?:\.\d{1,3}){3}(?![\d./])", done.stdout) if done.returncode == 0 else []
 
 
 class Vpn:

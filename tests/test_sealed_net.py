@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import http.server
 import socket
+import subprocess
+import sys
 import threading
 
 import pytest
 
-from axiom_ai_engine.sealed_net import NetError, SealedProxy, Vpn, public_address
+from axiom_ai_engine.sealed_net import NetError, SealedProxy, Vpn, adapter_addresses, public_address, route_address
 
 
 @pytest.fixture
@@ -97,3 +99,12 @@ def test_vpn_is_checked_each_time(monkeypatch):
         vpn.address()
     with pytest.raises(NetError, match="chosen"):
         Vpn(lambda: "").address()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="asks Windows")
+def test_windows_names_the_adapter_in_use():
+    address = route_address()
+    name = subprocess.run(["powershell.exe", "-NoProfile", "-Command", f"(Get-NetIPAddress -IPAddress {address}).InterfaceAlias"], capture_output=True, text=True, timeout=60).stdout.strip()
+    assert name and address in adapter_addresses(name)
+    assert adapter_addresses("No Such Adapter") == []
+    assert Vpn(lambda: name).address() == address
