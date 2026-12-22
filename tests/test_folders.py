@@ -277,3 +277,12 @@ def test_an_opening_brace_glued_to_the_next_line_is_left_out(parts, workspace):
     result = files.edit_file(grant.id, "fill.json", '{"bluf": "a",', '{"bluf": "b",')
     assert (workspace / "fill.json").read_bytes() == b'{\n "bluf": "b",\n "x": 1\n}\n'
     assert "line of its own" in result["note"]
+
+
+def test_a_missed_item_points_at_the_line_with_the_same_id(parts, workspace):
+    registry, files, *_ = parts
+    (workspace / "fill.json").write_bytes(b'[\n  {"id": "S8", "text": "Bulletin reported NPA leaders killed in Abra."},\n  {"id": "S20", "text": "SunStar reported drug arrests."}\n]\n')
+    grant = registry.add(str(workspace), "code")
+    with pytest.raises(FolderError) as caught:
+        files.edit_file(grant.id, "fill.json", '  {"id": "S20", "text": "SunStar reported NPA leaders killed in Abra."},', "")
+    assert "closest line is 3" in str(caught.value)

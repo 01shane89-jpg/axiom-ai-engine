@@ -639,7 +639,14 @@ def _near_miss(text: str, old_text: str) -> str:
             return f" It differs only in quote marks, dashes or spaces from line {number}: read_file with start_line {number} and copy that line exactly."
     key = re.match(r'\s*("[^"]{1,40}"\s*:)', missing)
     best, where = 0.0, 0
-    for number, line in enumerate(plain[:5000], 1):
+    # A JSON item with an id: the line with that same id is the one meant, even when the text was
+    # rebuilt from memory and another line is closer word for word (B17: S20 pointed at S8).
+    ident = re.search(r'"id"\s*:\s*"([^"]{1,40})"', missing)
+    if ident:
+        same = [number for number, line in enumerate(plain, 1) if re.search(rf'"id"\s*:\s*"{re.escape(ident.group(1))}"', line)]
+        if len(same) == 1:
+            best, where = 1.0, same[0]
+    for number, line in enumerate(plain[:5000] if not where else [], 1):
         matcher = difflib.SequenceMatcher(None, missing, line, autojunk=False)
         if matcher.quick_ratio() < 0.5:
             continue
