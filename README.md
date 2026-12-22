@@ -108,6 +108,9 @@ apps and websites, read the window you are in, click, type and scroll in your ow
   For any other window she asks first.
 - Never touched: this app's own window, password boxes, password managers, terminals and system
   tools, and anything on your keep-out list. While the app is locked, assist mode does nothing.
+- High-risk websites: list endings or addresses (like `.example`) in the assist settings. She
+  doesn't open them, follow a link to them, or work in a browser window that shows one. The list
+  starts empty. A site that redirects can still load before she sees where it went; she stops there.
 - Risky steps are recognized by the names of buttons and keys. A button with a misleading name
   can slip through, so keep an eye on her in apps that matter, or pick "every click".
 - She sees names and text, not pictures, so apps that draw their own screen (games, some maps

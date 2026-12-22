@@ -124,6 +124,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # Windows and websites to stay out of: words in a title, program name or web
     # address, separated by commas or new lines.
     "assist_blocked": "",
+    # High-risk website endings and addresses (like .example or bad.example), the same way.
+    # Assist mode never opens these, follows a link to them or works in a window showing one.
+    "assist_risky_sites": "",
     # Only act on what is said after her name (or right after she answered).
     "assist_need_name": True,
 }
@@ -275,6 +278,9 @@ def validate_settings(value: dict[str, Any]) -> dict[str, Any]:
     result["assist_blocked"] = str(result["assist_blocked"] or "").strip()
     if len(result["assist_blocked"]) > 4000:
         raise SettingsError("The keep-out list is too long.")
+    result["assist_risky_sites"] = str(result["assist_risky_sites"] or "").strip()
+    if len(result["assist_risky_sites"]) > 4000:
+        raise SettingsError("The high-risk website list is too long.")
     return result
 
 
