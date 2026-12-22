@@ -167,6 +167,8 @@ def risk_click(window: Window, control: Control) -> str:
         return "it has no name, so I can't tell what it does"
     if window.app in ASK_ALWAYS_APPS:
         return "it changes this computer's settings"
+    if window.app in BROWSERS and control.kind == "button" and re.fullmatch(r"close(?: tab)?|閉じる|タブを閉じる", name, re.I):
+        return "it may close one of your tabs"
     found = RISKY.search(name) or RISKY_JA.search(name)
     return f"“{found.group(0)}” may not be undoable" if found else ""
 
@@ -299,6 +301,12 @@ class Desktop:
     def is_own(self, window: Window) -> bool:
         return bool(self.own_site and window.app in BROWSERS and self._backend and window.pid == self._backend.own_pid(self._own_profile))
 
+    def _own_tab(self, window: Window, control: Control) -> bool:
+        """A tab for her website in one of the person's own browser windows, behind the tab
+        that shows: pressing it would bring up the person's signed-in page."""
+        name = self.own_site.split(".")[0]
+        return bool(name and control.kind == "tab" and window.app in BROWSERS and re.search(rf"(?<![a-z0-9]){re.escape(name)}(?![a-z0-9])", control.name.lower())) and not self.is_own(window)
+
     def _outside_title(self, window: Window) -> str:
         """A title for chats that aren't private: a page can put anything in its title, so
         her own window goes by the site's name only."""
@@ -402,6 +410,8 @@ class Desktop:
                     return f"My own window is only for {own}, and it shows something else now."
             elif own and any(risky_site(line, own) for line in address.splitlines()):
                 return f"That is the person's own signed-in window for {own}. I use my own: open_website https://{own}."
+            elif own and address.lower().startswith("about:blank"):  # a page some other page wrote, like a report
+                return f"I can't tell which website made this page. It could be the person's own {own}, so I'm leaving it alone."
         return "This window is on the person's keep-out list." if any(word in seen for word in words) else ""
 
     def _window(self, window_id: str) -> Window:
@@ -468,6 +478,8 @@ class Desktop:
             raise DesktopError("The window changed since I read it. Call read_window again.")
         if live.password:
             raise DesktopError("That is a password box. Only the person types passwords.")
+        if self._own_tab(window, live):
+            raise DesktopError(f"That tab is the person's own {self.own_site}. I use my own window for it.")
         if not live.enabled:
             raise DesktopError(f"“{live.name}” is greyed out right now.")
         return window, live
@@ -570,6 +582,7 @@ class Desktop:
         if approve is not None:  # not for the look at the window in front that comes with a question
             self._point(window)
         controls, text = backend.read(window)
+        controls = [item for item in controls if not self._own_tab(window, item)]
         find = str(args.get("find") or "").strip().lower()
         if find:
             controls = [item for item in controls if find in f"{item.name} {item.kind}".lower()]

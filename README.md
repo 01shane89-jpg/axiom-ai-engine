@@ -126,7 +126,7 @@ apps and websites, read the window you are in, click, type and scroll in your ow
   starts empty. A site that redirects can still load before she sees where it went; she stops there.
 - Her own website: name one site in the assist settings that she uses with her own sign-in. She
   opens it in a separate browser window with its own profile (Chrome, or Edge if there is no
-  Chrome); you sign her in there once. She stays out of your own windows on that site. Moving
+  Chrome); you sign her in there once. She stays out of your own windows and tabs on that site. Moving
   around and reading there is free; saving, creating, sharing, exporting, deleting and the like
   ask first; the sign-in, account and payment buttons are yours only. A chat in which she used
   it stays on this computer: only this computer's own model answers it, and writing files,

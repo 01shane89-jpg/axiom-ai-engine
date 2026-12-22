@@ -546,6 +546,27 @@ def test_a_browser_that_just_started_gets_time_to_say_where_it_is():
     assert do("read_window", window=opened["window"])[0]["window"] == opened["window"]
 
 
+def test_the_persons_own_tab_for_her_site_is_hidden_behind_another_page():
+    backend, ask, desktop, do = make_own("deny")
+    window = next(item for item in backend.wins if item.app == "chrome.exe" and item.handle != 109)
+    backend.sites[window.handle] = "https://news.example/"
+    tab, other, close = Control("tab", "AXIOM App - Memory usage - 64 MB"), Control("tab", "Apple pie recipe"), Control("button", "Close")
+    backend.controls[window.handle] = [tab, other, close]
+    desktop._welcome.add(window.handle)
+    ids = numbers(do("read_window", window=desktop._id_for(window.handle))[0])
+    assert list(ids) == ["Apple pie recipe", "Close"]
+    do("press", control=ids["Apple pie recipe"])
+    with pytest.raises(DesktopError, match="was no"):  # it can't tell whose tab that closes
+        do("press", control=ids["Close"])
+    window.id = desktop._id_for(window.handle)
+    desktop._controls["99"] = (window, tab)  # as if it had been read before the tab went behind
+    with pytest.raises(DesktopError, match="own app.example.com"):
+        do("press", control="99")
+    backend.sites[window.handle] = "about:blank"  # a report the site opened in a new tab
+    with pytest.raises(DesktopError, match="which website made this page"):
+        do("read_window", window=desktop._id_for(window.handle))
+
+
 def test_her_window_still_loading_is_not_called_off_limits(monkeypatch):
     backend, _, _, do = make_own()
     opened = do("open_website", url="app.example.com")[0]["window"]
