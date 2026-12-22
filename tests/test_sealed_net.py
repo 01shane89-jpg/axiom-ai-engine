@@ -81,7 +81,8 @@ def test_refusals_never_reach_the_site(site):
     proxy.stop()
 
 
-def test_vpn_is_checked_each_time():
+def test_vpn_is_checked_each_time(monkeypatch):
+    monkeypatch.setattr("axiom_ai_engine.sealed_net.time.monotonic", lambda: 100.0)  # Windows' clock ticks slowly: two looks can share a tick
     route, up = ["10.2.0.2"], [["10.2.0.2"]]
     vpn = Vpn(lambda: "TestVPN", lambda: route[0], lambda name: up[0])
     assert vpn.address() == "10.2.0.2"

@@ -70,7 +70,7 @@ class Vpn:
         with self._lock:
             name, address, checked = self._known
             # The route is looked at every time; which adapter it belongs to only now and then.
-            if (name, address) != (adapter, leaving) or time.monotonic() - checked > self._keep:
+            if (name, address) != (adapter, leaving) or time.monotonic() - checked >= self._keep:
                 if leaving not in self._addresses(adapter):
                     self._known = ("", "", 0.0)
                     raise NetError(f"The VPN ({adapter}) is off, so the sealed browser has no internet.")

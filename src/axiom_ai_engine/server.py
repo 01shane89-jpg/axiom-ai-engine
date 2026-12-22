@@ -41,6 +41,7 @@ from .remote import FallbackClient, ModelKey, RemoteModel
 from .prefsync import PrefSync
 from .sealed_net import NetError
 from .sealed_vm import SealedBrowser, SealedError
+from .sysinfo import SystemInfo
 from .selfcheck import Hooks, OverlaySkills, SelfCheck
 from .hardware import detect
 from .jobs import GpuArbiter, Handler, JobError, JobQueue
@@ -192,6 +193,7 @@ class Services:
             can_run=self.idle_for_self_check, audit=self.audit.record))
         self.selfcheck.start_schedule()
         self.prefsync = PrefSync(home, self.settings, self.audit.record)
+        self.system_info = SystemInfo()
 
     def model_client(self, settings: dict[str, Any]) -> Any:
         """The model to chat with: the other computer's when it is up (falling back to this
