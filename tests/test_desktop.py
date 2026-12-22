@@ -86,6 +86,19 @@ def test_harmless_steps_go_ahead_and_risky_ones_ask():
             do("press_keys", keys=keys)
 
 
+def test_keys_never_fall_through_to_the_persons_window():
+    backend, _, _, do = make()
+    with pytest.raises(DesktopError, match="which window"):
+        do("press_keys", keys="tab")
+    do("list_windows")
+    do("read_window", window="w2")
+    backend.wins.pop(1)  # her window closes; the person's notes are in front
+    for step in (dict(tool="press_keys", keys="enter"), dict(tool="scroll", direction="down")):
+        with pytest.raises(DesktopError, match="gone"):
+            do(**step)
+    assert backend.done == []
+
+
 def test_every_mode_asks_for_each_click_but_not_for_looking():
     _, ask, _, do = make(assist_autonomy="every")
     ids = numbers(do("read_window")[0])
