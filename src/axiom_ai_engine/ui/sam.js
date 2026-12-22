@@ -23,6 +23,7 @@ const AxiomSam = (() => {
     stalled: null,  // { audio, since } while her voice waits for her face to catch up
   };
   const FADE_MS = 220;
+  const REVEAL_MS = 900;  // the ones and zeros fade away over her as she appears
 
   async function call(method, path, body) {
     const response = await fetch(path, { method, headers: { "X-Axiom-Token": TOKEN, ...(body ? { "Content-Type": "application/json" } : {}) }, body: body ? JSON.stringify(body) : undefined });
@@ -82,12 +83,14 @@ const AxiomSam = (() => {
       }
       view.idle = await Promise.all(idle);
       for (const canvas of view.canvases) { canvas.width = view.size[0]; canvas.height = view.size[1]; delete canvas.dataset.base; }
+      view.readyAt = performance.now();
       setState("ready", "");
       loop();
     } catch (error) { setState("error", error.message); }
   }
 
   function setState(state, error) {
+    if (state === "loading" && view.state !== "loading") loop();
     view.state = state;
     view.error = error;
     const words = { off: "Face off", loading: "Waking up…", ready: "Ready", error: "Face unavailable" };
@@ -258,11 +261,29 @@ const AxiomSam = (() => {
     return view.idle[step < n ? step : 2 * n - 2 - step];
   }
 
+  // While her face is waking up: ones and zeros stream across where she will appear.
+  function waking() { return view.enabled && !view.hidden && (view.state === "loading" || Boolean(view.starting)); }
+  function drawWaking() {
+    if (typeof AxiomAvatar === "undefined") return;
+    const t = performance.now() / 1000;
+    for (const canvas of view.canvases) {
+      if (!canvas.isConnected || canvas.getClientRects().length === 0) continue;
+      if (!view.size && canvas.width !== 512) { canvas.width = 512; canvas.height = 512; }
+      const ctx = canvas.getContext("2d");
+      ctx.fillStyle = "#0B1620";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      AxiomAvatar.binary(ctx, canvas.width, canvas.height, t, 1);
+      delete canvas.dataset.base;
+    }
+  }
+
   function loop() {
     cancelAnimationFrame(view.raf);
     const draw = () => {
       view.raf = requestAnimationFrame(draw);
-      if (document.hidden || view.state !== "ready" || !view.still) return;
+      if (document.hidden) return;
+      if (waking()) { drawWaking(); return; }
+      if (view.state !== "ready" || !view.still) return;
       const before = view.source;
       const frame = current();
       // Switching between her quiet loop and speech: fade over a few frames, no jump.
@@ -279,6 +300,14 @@ const AxiomSam = (() => {
           if (view.lastShown) ctx.drawImage(view.lastShown, x0, y0, x1 - x0, y1 - y0);
           if (view.fadeFrom) { ctx.globalAlpha = fade; ctx.drawImage(view.fadeFrom, x0, y0, x1 - x0, y1 - y0); ctx.globalAlpha = 1; }
         } catch (error) { ctx.globalAlpha = 1; view.fadeFrom = null; }
+        // Just woken: the last of the ones and zeros fade away over her.
+        const reveal = 1 - (performance.now() - view.readyAt) / REVEAL_MS;
+        if (reveal > 0 && typeof AxiomAvatar !== "undefined") {
+          ctx.drawImage(view.still, 0, 0);
+          if (view.lastShown) ctx.drawImage(view.lastShown, x0, y0, x1 - x0, y1 - y0);
+          AxiomAvatar.binary(ctx, canvas.width, canvas.height, performance.now() / 1000, reveal);
+          delete canvas.dataset.base;
+        }
       }
     };
     view.raf = requestAnimationFrame(draw);
@@ -341,5 +370,5 @@ const AxiomSam = (() => {
     refresh();
   }
 
-  return { stats: () => ({ ...view.stats }), report: () => view.session && report(view.session), mount, refresh, beginReply, nextPiece, endReply, cancel, ready, follow, caption, setMode, react, live, hide };
+  return { waking, stats: () => ({ ...view.stats }), report: () => view.session && report(view.session), mount, refresh, beginReply, nextPiece, endReply, cancel, ready, follow, caption, setMode, react, live, hide };
 })();

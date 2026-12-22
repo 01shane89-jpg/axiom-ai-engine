@@ -1,13 +1,13 @@
 // The engine's face. With a portrait chosen in Settings it brings that picture to life
 // (breathing, blinks, a mouth that opens with the voice, light that rises and pulses);
-// without one it draws the "Holo sentinel": a faceless holographic head and shoulders of
-// scan lines, with eye lights and a mouth light that follows the voice. It shows one of
-// five states, which the app reads every frame:
+// without one it draws the "Particle swarm": hundreds of small lights holding a sphere,
+// which ripple with the voice. While Sam's face is waking up, ones and zeros stream
+// across it until she appears. It shows one of five states, which the app reads every frame:
 //   off       engine stopped (dim, still)
 //   idle      ready (slow breathing)
-//   listening microphone open (ticks draw in, core brightens)
-//   thinking  working on an answer (arcs sweep round)
-//   speaking  reading an answer out (the mouth light follows the real voice)
+//   listening microphone open (the sphere tightens)
+//   thinking  working on an answer (it spins faster)
+//   speaking  reading an answer out (the lights ripple with the real voice)
 // Drawn on a 2D canvas, no 3D and no graphics-card work worth measuring. It draws at a
 // lower frame rate when nothing is happening, stops while the window is hidden, and
 // shows still pictures when Windows asks for reduced motion.
@@ -28,7 +28,7 @@ const AxiomAvatar = (() => {
   const view = {
     canvas: null, ctx: null, readMode: () => "idle", label: null,
     level: Object.fromEntries(MODES.map((mode) => [mode, mode === "off" ? 1 : 0])),
-    amp: 0, raf: 0, last: 0, drawnAt: 0, mode: "off", spin: 0,
+    amp: 0, raf: 0, last: 0, drawnAt: 0, mode: "off", spin: 0, waking: 0,
     pic: null, voice: null, audioCtx: null, analyser: null, samples: null, routed: new WeakSet(), liveAudio: null,
   };
   const reduceQuery = window.matchMedia ? window.matchMedia("(prefers-reduced-motion: reduce)") : null;
@@ -65,18 +65,57 @@ const AxiomAvatar = (() => {
     ctx.fill();
   }
 
-  // Draws one frame on a 600 x 600 grid; the canvas is scaled to fit. The "Holo
-  // sentinel": a calm, faceless holographic head and shoulders made of scan lines, with
-  // two eye lights and a mouth light that opens with the voice.
-  const BUST = (() => {
-    const shape = new Path2D();
-    shape.moveTo(110, 620); shape.bezierCurveTo(120, 490, 200, 460, 255, 445); shape.lineTo(262, 400);
-    shape.bezierCurveTo(200, 370, 195, 290, 205, 235); shape.bezierCurveTo(215, 160, 260, 130, 300, 130);
-    shape.bezierCurveTo(340, 130, 385, 160, 395, 235); shape.bezierCurveTo(405, 290, 400, 370, 338, 400);
-    shape.lineTo(345, 445); shape.bezierCurveTo(400, 460, 480, 490, 490, 620); shape.closePath();
-    return shape;
+  // Ones and zeros streaming down, drawn while Sam is waking up (here and over her face
+  // in the Sam panel) until she appears. Columns fall at their own speeds; the digit at
+  // the front of each column is brightest. alpha fades the whole effect in or out.
+  function binary(ctx, w, h, t, alpha, across = 18) {
+    if (alpha <= 0.01) return;
+    const cell = Math.max(8, Math.round(w / across));
+    const cols = Math.ceil(w / cell), rows = Math.ceil(h / cell) + 1;
+    ctx.save();
+    ctx.font = `600 ${Math.round(cell * 0.9)}px "IBM Plex Mono", ui-monospace, monospace`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "top";
+    for (let col = 0; col < cols; col += 1) {
+      const seed = Math.abs(Math.sin(col * 12.9898) * 43758.5453) % 1;
+      const speed = 4 + seed * 7;                       // rows per second
+      const length = 6 + Math.floor(seed * 10);         // digits in the trail
+      const span = rows + length;
+      const head = (t * speed + seed * span) % span;
+      for (let k = 0; k < length; k += 1) {
+        const row = Math.floor(head) - k;
+        if (row < 0 || row >= rows) continue;
+        const fade = 1 - k / length;
+        const digit = Math.abs(Math.sin((col + 1) * 78.233 + row * 37.719 + Math.floor(t * 6 + seed * 9) * 3.1)) % 1 < 0.5 ? "0" : "1";
+        ctx.fillStyle = k === 0 ? `rgba(232,245,253,${alpha})` : `rgba(${SKY},${alpha * fade * 0.85})`;
+        ctx.fillText(digit, col * cell + cell / 2, row * cell);
+      }
+    }
+    ctx.restore();
+  }
+
+  // Draws one frame on a 600 x 600 grid; the canvas is scaled to fit. The "Particle
+  // swarm": hundreds of small lights holding a sphere. It breathes when idle, tightens up
+  // to listen, spins faster to think and ripples outward with each word.
+  const SWARM = (() => {
+    const golden = Math.PI * (3 - Math.sqrt(5));
+    const out = [];
+    for (let i = 0; i < 420; i += 1) {
+      const y = 1 - (i / 419) * 2, r = Math.sqrt(1 - y * y), angle = golden * i;
+      const seed = Math.abs(Math.sin(i * 91.7) * 43758.5453) % 1;
+      out.push({ b: [Math.cos(angle) * r, y, Math.sin(angle) * r], p: seed * 6.283, s: 0.6 + ((seed * 7) % 1) * 0.8 });
+    }
+    return out;
   })();
-  function paint(ctx, t, L, a) {
+  function project(p, ry, rx) {
+    let [x, y, z] = p;
+    const c = Math.cos(ry), s = Math.sin(ry);
+    [x, z] = [x * c - z * s, x * s + z * c];
+    const c2 = Math.cos(rx), s2 = Math.sin(rx);
+    [y, z] = [y * c2 - z * s2, y * s2 + z * c2];
+    return [x, y, z];
+  }
+  function paint(ctx, t, L, a, waking) {
     const c = 300;
     const live = 1 - L.off * 0.65;
     ctx.save();
@@ -85,68 +124,30 @@ const AxiomAvatar = (() => {
     ctx.clip();
     ctx.fillStyle = "#0B1620";
     ctx.fillRect(0, 0, 600, 600);
-    glow(ctx, c, 280, 270, (0.1 + 0.12 * L.listening + 0.12 * a * L.speaking) * live);
-
-    // Breathing sway; she tilts toward you to listen and holds still while thinking.
-    const tilt = 0.04 * Math.sin(t * 0.8) * (1 - L.thinking) * (1 - L.off) + 0.06 * L.listening;
-    ctx.save();
-    // Drawn a little larger than the sketch so her head fills the round icon.
-    ctx.translate(c, 300); ctx.scale(1.25, 1.25); ctx.translate(-c, -290);
-    ctx.translate(c, 350); ctx.rotate(tilt * 0.3); ctx.translate(-c, -350);
-    ctx.save();
-    ctx.clip(BUST);
-    ctx.fillStyle = `rgba(29,90,134,${0.32 * live})`;
-    ctx.fillRect(0, 0, 600, 600);
-    for (let y = 120; y < 600; y += 8) {
-      const shift = Math.sin(y * 0.05 + t * 3) * 6 * L.thinking;
-      ctx.fillStyle = `rgba(${SKY},${(0.2 + 0.12 * Math.sin(y * 0.3 - t * 6)) * live})`;
-      ctx.fillRect(shift, y, 600, 3);
-    }
-    // A scan band sweeps down her; brighter while she thinks.
-    const band = ((t * 120) % 560) + 80;
-    const sweep = ctx.createLinearGradient(0, band - 40, 0, band + 4);
-    sweep.addColorStop(0, `rgba(${PALE},0)`);
-    sweep.addColorStop(1, `rgba(${PALE},${(0.22 + 0.4 * L.thinking) * live})`);
-    ctx.fillStyle = sweep;
-    ctx.fillRect(0, band - 40, 600, 44);
-    ctx.restore();
-    ctx.strokeStyle = `rgba(${PALE},${0.9 * live})`;
-    ctx.lineWidth = 6;
-    ctx.stroke(BUST);
-
-    // Eye lights: they blink, and glance aside while she thinks.
-    const look = L.thinking * Math.sin(t * 2) * 8;
-    const blink = (t % 4.3) < 0.12 ? 0.15 : 1;
-    ctx.strokeStyle = `rgba(${SKY},${0.5 * live})`;
-    ctx.lineWidth = 3;
-    ctx.beginPath(); ctx.moveTo(220, 258); ctx.lineTo(380, 258); ctx.stroke();
-    for (const ex of [262, 338]) {
-      glow(ctx, ex + look, 258, 30, 0.7 * live);
-      ctx.fillStyle = `rgba(232,245,253,${live})`;
-      ctx.beginPath(); ctx.ellipse(ex + look, 258, 11, 6 * blink, 0, 0, Math.PI * 2); ctx.fill();
-    }
-    // Mouth light: opens with the voice.
-    const open = 2 + 16 * a * L.speaking;
-    ctx.fillStyle = `rgba(232,245,253,${(0.5 + 0.5 * L.speaking) * live})`;
-    ctx.beginPath(); ctx.ellipse(c, 338, 24 + 5 * a * L.speaking, open / 2 + 1.5, 0, 0, Math.PI * 2); ctx.fill();
-    if (a * L.speaking > 0.05) glow(ctx, c, 338, 40 + 30 * a, 0.4 * a * L.speaking * live);
-    ctx.restore();
-
-    // Sound rings at her ears while she listens.
-    if (L.listening > 0.02) {
-      ctx.lineWidth = 4;
-      for (const side of [-1, 1]) {
-        for (let k = 0; k < 3; k += 1) {
-          const ph = (t * 1.2 + k / 3) % 1;
-          ctx.strokeStyle = `rgba(${SKY},${L.listening * (1 - ph) * 0.8})`;
-          ctx.beginPath();
-          ctx.arc(c + side * 112, 270, 20 + ph * 50, side > 0 ? -0.7 : Math.PI - 0.7, side > 0 ? 0.7 : Math.PI + 0.7);
-          ctx.stroke();
-        }
+    const shown = 1 - waking;
+    if (shown > 0.01) {
+      ctx.globalAlpha = shown;
+      glow(ctx, c, c, 260, (0.08 + 0.1 * L.listening + 0.15 * a * L.speaking) * live);
+      ctx.globalCompositeOperation = "lighter";
+      const R = 190 - 34 * L.listening;
+      const tiltX = 0.3 + 0.4 * Math.sin(t * 0.3) * (1 - L.off);
+      for (const q of SWARM) {
+        const p = project(q.b, view.spin * q.s, tiltX);
+        const n = Math.sin(q.p + t * 2) * 0.06 * L.idle + Math.sin(q.p * 3 + t * 9) * 0.22 * a * L.speaking + Math.sin(q.p + t * 4) * 0.12 * L.thinking;
+        const k = R * (1 + n * (1 - L.off));
+        const z = (p[2] + 1) / 2;
+        ctx.fillStyle = `rgba(${Math.round(124 + 100 * z)},${Math.round(195 + 50 * z)},247,${(0.4 + 0.6 * z) * live})`;
+        ctx.beginPath();
+        ctx.arc(c + p[0] * k, c + p[1] * k, 3 + 3.5 * z, 0, Math.PI * 2);
+        ctx.fill();
       }
+      ctx.globalCompositeOperation = "source-over";
+      glow(ctx, c, c, 60 + 50 * a * L.speaking, 0.55 * live);
+      ctx.globalAlpha = 1;
     }
-    // A thin dial edge keeps the round icon shape.
-    ctx.strokeStyle = `rgba(${SKY},${0.35 * live})`;
+    binary(ctx, 600, 600, t, waking, 9);  // bigger digits: the icon is small
+    // A thin edge keeps the round icon shape.
+    ctx.strokeStyle = `rgba(${SKY},${0.3 * live})`;
     ctx.lineWidth = 6;
     ctx.beginPath(); ctx.arc(c, c, 296, 0, Math.PI * 2); ctx.stroke();
     ctx.restore();
@@ -295,7 +296,8 @@ const AxiomAvatar = (() => {
       view.canvas.dataset.mode = mode;
     }
     const still = reduced();
-    const busy = mode !== "idle" && mode !== "off";
+    const wakingNow = typeof AxiomSam !== "undefined" && AxiomSam.waking();
+    const busy = (mode !== "idle" && mode !== "off") || wakingNow || view.waking > 0.01;
     // About 30 frames a second when nothing is happening, full speed otherwise.
     if (!still && !busy && now - view.drawnAt < 33) { schedule(); return; }
     const t = still ? 1.2 : now / 1000;
@@ -307,13 +309,14 @@ const AxiomAvatar = (() => {
     const target = heard ? heard.amp : 0;
     view.amp += (target - view.amp) * Math.min(1, dt * 18);
     view.spin += dt * (0.4 + 1.6 * view.level.thinking + 0.5 * view.level.listening);
+    view.waking += ((wakingNow ? 1 : 0) - view.waking) * Math.min(1, dt * 3);
     const { ctx, canvas } = view;
     if (view.pic) {
       paintPhoto(ctx, canvas.width, canvas.getBoundingClientRect().width < 100, t, view.level, view.amp);
     } else {
       ctx.setTransform(canvas.width / 600, 0, 0, canvas.height / 600, 0, 0);
       ctx.clearRect(0, 0, 600, 600);
-      paint(ctx, t, view.level, view.amp);
+      paint(ctx, t, view.level, view.amp, still ? 0 : view.waking);
     }
     schedule();
   }
@@ -359,7 +362,7 @@ const AxiomAvatar = (() => {
       restart();
     },
     // Follow the loudness of an answer being played. The audio keeps playing normally if
-    // this can't be done (then the mouth light moves to a made-up rhythm instead).
+    // this can't be done (then the swarm moves to a made-up rhythm instead).
     async follow(audio) {
       if (!audio || !window.AudioContext) return;
       view.liveAudio = audio;
@@ -382,7 +385,7 @@ const AxiomAvatar = (() => {
         // Measuring is optional; playback is not affected.
       }
     },
-    // Use a portrait (a data: URL) instead of the sentinel; null goes back to the sentinel.
+    // Use a portrait (a data: URL) instead of the swarm; null goes back to the swarm.
     async setPicture(url) {
       view.pic = await loadPicture(url);
       if (view.canvas) restart();
@@ -391,5 +394,6 @@ const AxiomAvatar = (() => {
     // A one-off expression (pleased, concerned...). Sam's live face takes it from here.
     react(name) { if (typeof AxiomSam !== "undefined") AxiomSam.react(name); },
     modes: MODES,
+    binary,
   };
 })();
