@@ -21,6 +21,8 @@ const AxiomSam = (() => {
     // to repeat an older frame because the right one had not arrived yet.
     stats: { speaking: 0, held: 0, worstLag: 0, stalls: 0, stalledMs: 0 },
     stalled: null,  // { audio, since } while her voice waits for her face to catch up
+    body: false, figure: null,  // full body shown instead of the live face, and its picture
+    clips: {}, pose: "stand", clip: "",  // full-body clip URLs by name, resting pose, clip showing
   };
   const FADE_MS = 220;
   const REVEAL_MS = 2400;  // the ones and zeros gather into her face, then turn into her
@@ -209,6 +211,9 @@ const AxiomSam = (() => {
     for (let i = index; i >= Math.max(0, index - 40); i -= 1) if (view.frames.has(i)) return i;
     return -1;
   }
+  // Her live face is on screen: in her panel (not switched to full body) or on the stage.
+  function faceShown() { return !view.body || document.body.classList.contains("stage-on"); }
+
   function keepInSync() {
     const audio = view.audio;
     if (!audio || !view.session || audio.ended) { view.stalled = null; return; }
@@ -225,7 +230,7 @@ const AxiomSam = (() => {
       }
       return;
     }
-    if (!audio.paused && !document.hidden && view.after < index - BEHIND && !view.done && !waitingForSound(index)
+    if (!audio.paused && !document.hidden && faceShown() && view.after < index - BEHIND && !view.done && !waitingForSound(index)
         && performance.now() > (view.noStallUntil || 0)) {
       audio.pause();
       view.stalled = { audio, since: performance.now() };
@@ -366,6 +371,7 @@ const AxiomSam = (() => {
     const draw = () => {
       view.raf = requestAnimationFrame(draw);
       if (document.hidden) return;
+      if (view.body && !document.body.classList.contains("stage-on")) { drawRain(1); return; }
       if (waking()) { drawRain(null); return; }
       if (view.state !== "ready" || !view.still) return;
       drawRain((performance.now() - view.readyAt) / REVEAL_MS);
@@ -435,6 +441,61 @@ const AxiomSam = (() => {
     $("sam-show").hidden = !(view.enabled && hidden);
   }
 
+  // Full body: her whole picture in the panel instead of the live face. The face keeps
+  // running, so the conversation stage and switching back are instant; her voice is not
+  // held back for a face nobody can see.
+  function setBody(on) {
+    view.body = Boolean(on && view.figure);
+    try { localStorage.setItem("axiom-sam-body", on ? "1" : "0"); } catch (error) { /* not saved */ }
+    document.body.classList.toggle("sam-body", view.body);
+    const figure = document.querySelector(".sam-figure");
+    if (figure) figure.hidden = !view.body;
+    const button = $("sam-body");
+    button.hidden = !view.figure;
+    button.setAttribute("aria-pressed", view.body ? "true" : "false");
+    button.textContent = view.body ? "Shoulders up" : "Full body";
+    if (view.body && !faceShown()) releaseStall();
+    pickClip();
+  }
+  function setFigure(url) {
+    view.figure = url || null;
+    const img = document.querySelector("img[data-sam-figure]");
+    if (img) { if (url) img.src = url; else img.removeAttribute("src"); }
+    let wanted = view.body;
+    if (!wanted) { try { wanted = localStorage.getItem("axiom-sam-body") === "1"; } catch (error) { wanted = false; } }
+    view.body = false;
+    setBody(wanted && Boolean(url));
+    if (!url) { try { localStorage.setItem("axiom-sam-body", wanted ? "1" : "0"); } catch (error) { /* not saved */ } }
+  }
+
+  // Full-body clips: two video layers, so a change of clip fades instead of jumping.
+  // Standing: "idle" loops, "talk" while she speaks. Sitting: "sit" throughout.
+  // Without clips the still picture stays, with its gentle breathing.
+  async function setClips(names, pose) {
+    for (const url of Object.values(view.clips)) URL.revokeObjectURL(url);
+    view.clips = {}; view.clip = ""; view.pose = pose === "sit" ? "sit" : "stand";
+    for (const name of names || []) {
+      try { view.clips[name] = URL.createObjectURL(await (await call("GET", `/api/avatar/clips/${name}`)).blob()); } catch (error) { /* left out */ }
+    }
+    for (const video of document.querySelectorAll("video[data-sam-clip]")) { video.pause(); video.classList.remove("on"); video.hidden = true; video.removeAttribute("src"); }
+    pickClip();
+  }
+  function pickClip() {
+    const figure = document.querySelector(".sam-figure");
+    if (!figure) return;
+    const speaking = document.body.classList.contains("sam-speaking");
+    const name = view.pose === "sit" ? "sit" : (speaking && view.clips.talk ? "talk" : "idle");
+    const url = view.body ? view.clips[name] : "";
+    figure.classList.toggle("clips", Boolean(url));
+    if (!url || name === view.clip) return;
+    view.clip = name;
+    const [a, b] = document.querySelectorAll("video[data-sam-clip]");
+    const next = a.classList.contains("on") ? b : a, last = next === a ? b : a;
+    next.src = url; next.loop = true; next.hidden = false; next.currentTime = 0;
+    next.play().then(() => { next.classList.add("on"); last.classList.remove("on"); setTimeout(() => { if (!last.classList.contains("on")) { last.pause(); last.hidden = true; } }, 400); }).catch(() => { /* stays on the picture */ });
+  }
+  new MutationObserver(() => pickClip()).observe(document.body, { attributes: true, attributeFilter: ["class"] });
+
   function react(name) {
     // Her expressions come from the sound of her voice; nothing to add by hand.
     void name;
@@ -455,9 +516,10 @@ const AxiomSam = (() => {
     try { view.hidden = localStorage.getItem("axiom-sam-hidden") === "1"; } catch (error) { view.hidden = false; }
     view.canvases = [...document.querySelectorAll("canvas[data-sam-face]")];
     $("sam-hide").addEventListener("click", () => hide(true));
+    $("sam-body").addEventListener("click", () => setBody(!view.body));
     $("sam-show").addEventListener("click", () => { hide(false); refresh(); });
     refresh();
   }
 
-  return { waking, stats: () => ({ ...view.stats }), report: () => view.session && report(view.session), mount, refresh, beginReply, nextPiece, endReply, cancel, ready, follow, caption, setMode, react, live, hide };
+  return { waking, stats: () => ({ ...view.stats }), report: () => view.session && report(view.session), mount, refresh, beginReply, nextPiece, endReply, cancel, ready, follow, caption, setMode, react, live, hide, setFigure, setClips, body: () => view.body, clip: () => view.clip };
 })();
