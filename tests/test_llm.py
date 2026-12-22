@@ -81,3 +81,15 @@ def test_thinking_is_off_by_default_and_an_empty_cut_off_answer_is_an_error():
         assert CutOffModel.seen[1]["chat_template_kwargs"] == {"enable_thinking": True}
     finally:
         server.shutdown()
+
+
+def test_stream_keeps_llama_server_timings():
+    from axiom_ai_engine.llm import _read_stream
+    lines = [
+        b'data: {"choices": [{"delta": {"content": "Hi."}}]}\n',
+        b'data: {"choices": [{"delta": {}, "finish_reason": "stop"}], "timings": {"prompt_n": 12, "prompt_ms": 30.5}}\n',
+        b"data: [DONE]\n",
+    ]
+    got = []
+    reply = _read_stream(iter(lines), got.append)
+    assert reply["content"] == "Hi." and reply["timings"] == {"prompt_n": 12, "prompt_ms": 30.5}

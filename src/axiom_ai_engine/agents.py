@@ -81,8 +81,8 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
         "parameters": {"type": "object", "properties": {"folder_id": _FOLDER, "path": _PATH}, "required": ["folder_id"]},
     },
     "read_file": {
-        "description": "Read a text file, one part at a time. Big files: search first, then read from a line a little before the hit with start_line. Use next_line (or next_offset) from the result to read on.",
-        "parameters": {"type": "object", "properties": {"folder_id": _FOLDER, "path": _PATH, "start_line": {"type": "integer", "description": "Line to start at (1 = first line)."}, "offset": {"type": "integer", "description": "Byte to start at, when start_line is not given. Default 0."}}, "required": ["folder_id", "path"]},
+        "description": "Read a text, PDF or Word file, one part at a time. PDF and Word files come back as their text; PDFs have [page N] lines, and page jumps to a page. Big files: search first, then read from a line a little before the hit with start_line. Use next_line (or next_offset) from the result to read on.",
+        "parameters": {"type": "object", "properties": {"folder_id": _FOLDER, "path": _PATH, "page": {"type": "integer", "description": "PDF only: page to start at (as in a search hit's [page N])."}, "start_line": {"type": "integer", "description": "Line to start at (1 = first line)."}, "offset": {"type": "integer", "description": "Byte to start at, when start_line and page are not given. Default 0."}}, "required": ["folder_id", "path"]},
     },
     "search_files": {
         "description": "Search text files in a folder for words (or a regular expression). Also matches file names.",
@@ -587,20 +587,28 @@ class AgentTeam:
             last = limit > 1 and left == 1
             note = LAST_STEP_NOTE if last else (STEPS_LEFT_NOTE.format(left=left) if limit >= 8 and left <= 4 else "")
             asked = messages + [{"role": "user", "content": note}] if note else messages
-            if stream:
-                draft = DraftStream(run, agent)
-                reply = client.chat(asked, tools, on_text=draft.add)
-                draft.finish(cleared=bool(reply["tool_calls"]))
-            else:
-                reply = client.chat(asked, tools)
-            if last and reply["tool_calls"] and tools:
-                # It asked for a tool anyway: ask once more with no tools, so it has to answer.
+
+            def call(step_tools: list[dict[str, Any]]) -> dict[str, Any]:
+                asked_at, first = time.monotonic(), []
                 if stream:
                     draft = DraftStream(run, agent)
-                    reply = client.chat(asked, [], on_text=draft.add)
-                    draft.finish(cleared=False)
+
+                    def on_text(piece: str) -> None:
+                        if not first:
+                            first.append(time.monotonic())
+                        draft.add(piece)
+
+                    answer = client.chat(asked, step_tools, on_text=on_text)
+                    draft.finish(cleared=bool(answer["tool_calls"]) and bool(step_tools))
                 else:
-                    reply = client.chat(asked, [])
+                    answer = client.chat(asked, step_tools)
+                self._record_model_call(run, agent, _step, asked_at, first[0] if first else None, answer)
+                return answer
+
+            reply = call(tools)
+            if last and reply["tool_calls"] and tools:
+                # It asked for a tool anyway: ask once more with no tools, so it has to answer.
+                reply = call([])
             assistant: dict[str, Any] = {"role": "assistant", "content": reply["content"]}
             if reply["tool_calls"]:
                 assistant["tool_calls"] = [
@@ -673,6 +681,21 @@ class AgentTeam:
         )
         return content
 
+    def _record_model_call(self, run: Run, agent: str, step: int, asked_at: float, first_text: float | None, reply: dict[str, Any]) -> None:
+        """Where a turn's time goes: counts and milliseconds only, never the words."""
+        timings = reply.get("timings") or {}
+
+        def number(key: str) -> int | None:
+            value = timings.get(key)
+            return round(value) if isinstance(value, (int, float)) else None
+
+        self.audit.record(
+            "model_call", run_id=run.id, conversation_id=run.conversation_id, agent=agent, step=step,
+            ms=int((time.monotonic() - asked_at) * 1000), first_text_ms=int((first_text - asked_at) * 1000) if first_text else None,
+            tool_calls=len(reply.get("tool_calls") or []), prompt_tokens=number("prompt_n"), cached_tokens=number("cache_n"),
+            prompt_ms=number("prompt_ms"), answer_tokens=number("predicted_n"), answer_ms=number("predicted_ms"),
+        )
+
     def _read_limit(self) -> int:
         """One read may fill about a quarter of the model's memory, so a big file can never crowd out the task."""
         return max(4096, int(self.settings["context_size"] * 0.25 * 3.5))
@@ -705,12 +728,14 @@ class AgentTeam:
             start_line = args.get("start_line")
             line = int(start_line) if start_line not in (None, "") else None
             limit = self._read_limit()
-            result = self.files.read_file(folder, path, int(args.get("offset") or 0), limit, line)
+            page_arg = args.get("page")
+            page = int(page_arg) if page_arg not in (None, "") else None
+            result = self.files.read_file(folder, path, int(args.get("offset") or 0), limit, line, page)
             weight = _token_chars(result["text"])
             if weight > limit and result["bytes_read"] > 1024:
                 # text that costs more tokens per character (non-Latin scripts): read less of it
                 smaller = max(1024, int(result["bytes_read"] * limit / weight))
-                result = self.files.read_file(folder, path, int(args.get("offset") or 0), smaller, line)
+                result = self.files.read_file(folder, path, int(args.get("offset") or 0), smaller, line, page)
             self._budget(run, result["bytes_read"])
             wrapped, signals = wrap_untrusted(f"{result['folder']}/{result['path']}", result.pop("text"))
             result["content"] = wrapped
