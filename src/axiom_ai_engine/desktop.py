@@ -96,6 +96,9 @@ BLOCKED_APPS = {
     "openconsole.exe", "wsl.exe", "bash.exe", "mintty.exe", "alacritty.exe", "wezterm-gui.exe", "putty.exe",
     # System and admin tools.
     "regedit.exe", "mmc.exe", "taskmgr.exe", "consent.exe", "credentialuibroker.exe", "logonui.exe", "securityhealthui.exe",
+    # Virtual machines: she would press keys there without seeing anything. The sealed browser
+    # has its own way in (sealed_vm.py).
+    "virtualboxvm.exe", "virtualbox.exe", "vmware.exe", "vmconnect.exe", "windowssandbox.exe", "mstsc.exe",
     # Password managers.
     "1password.exe", "bitwarden.exe", "keepass.exe", "keepassxc.exe", "lastpass.exe", "dashlane.exe", "protonpass.exe", "enpass.exe",
 }
@@ -215,8 +218,9 @@ class DesktopRequest:
 class Desktop:
     """The checked way in: every tool call goes through here, never straight to the backend."""
 
-    def __init__(self, backend: Backend | None = None, problem: str = "", *, locked: Callable[[], bool] = lambda: False, settings: Callable[[], dict[str, Any]] = dict) -> None:
+    def __init__(self, backend: Backend | None = None, problem: str = "", *, locked: Callable[[], bool] = lambda: False, settings: Callable[[], dict[str, Any]] = dict, sealed: Any = None) -> None:
         self._backend = backend
+        self._sealed = sealed  # the sealed browser machine (SealedBrowser), if there is one
         self.problem = problem
         self.locked = locked
         self.settings = settings
@@ -524,11 +528,23 @@ class Desktop:
         url = clean_url(args.get("url", ""))
         if any(word in url.lower() for word in blocked_words(self.settings().get("assist_blocked", ""))):
             raise DesktopError("That website is on the person's keep-out list.")
+        if self._sealed is not None and self._sealed.ready() and risky_site(url, str(self.settings().get("assist_risky_sites") or "")):
+            return self._open_sealed(url, approve, stop)
         self._safe_site(url)
         self._ask(approve, f"Open {url}", "your web browser", risk_url(url), step=False)
         self._ready(stop)
         backend.open_url(url)
         return {"ok": True}, f"Opened {urlsplit(url).hostname}"
+
+    def _open_sealed(self, url: str, approve: Any, stop: Any) -> tuple[dict[str, Any], str]:
+        """A site on the high-risk list: only in the sealed browser, and only after a yes."""
+        self._ask(approve, f"Open {url} in the sealed browser", "the sealed browser", "it is on your high-risk list", step=False)
+        self._ready(stop)
+        try:
+            self._sealed.open(url)
+        except RuntimeError as error:
+            raise DesktopError(f"{error} I did not open it anywhere else.") from None
+        return {"ok": True, "note": "It is open in the sealed browser window. You can't read or click in there; the person does that."}, f"Opened {urlsplit(url).hostname} in the sealed browser"
 
 
 def friendly(window: Window) -> str:

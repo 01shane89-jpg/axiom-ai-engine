@@ -127,6 +127,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # High-risk website endings and addresses (like .example or bad.example), the same way.
     # Assist mode never opens these, follows a link to them or works in a window showing one.
     "assist_risky_sites": "",
+    # The VPN's network adapter, as Windows names it. The sealed browser (sealed_vm.py) has
+    # internet only through it.
+    "sealed_vpn": "ProtonVPN",
     # Only act on what is said after her name (or right after she answered).
     "assist_need_name": True,
 }
@@ -281,6 +284,9 @@ def validate_settings(value: dict[str, Any]) -> dict[str, Any]:
     result["assist_risky_sites"] = str(result["assist_risky_sites"] or "").strip()
     if len(result["assist_risky_sites"]) > 4000:
         raise SettingsError("The high-risk website list is too long.")
+    result["sealed_vpn"] = str(result["sealed_vpn"] or "").strip()
+    if len(result["sealed_vpn"]) > 200 or not result["sealed_vpn"].isprintable():
+        raise SettingsError("Give the VPN adapter's name as Windows shows it.")
     return result
 
 
