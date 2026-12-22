@@ -8,7 +8,7 @@ import pytest
 
 from axiom_ai_engine import doctext
 from axiom_ai_engine.brain import FileIndex
-from axiom_ai_engine.folders import FolderRegistry
+from axiom_ai_engine.folders import FolderError, FolderRegistry
 
 
 def tiny_pdf(text: str) -> bytes:
@@ -79,3 +79,29 @@ def test_a_docx_that_unpacks_huge_is_refused(tmp_path, monkeypatch):
     path = tmp_path / "big.docx"
     path.write_bytes(tiny_docx(["x" * 500]))
     assert doctext.extract(path) is None
+
+
+def test_read_file_opens_pdf_and_word_files_as_text(parts, workspace):
+    """A search hit in a library PDF must be openable: read_file returns the text, and page jumps to a page."""
+    pytest.importorskip("pypdf")
+    registry, files, *_ = parts
+    (workspace / "paper.pdf").write_bytes(tiny_pdf("Devils advocacy tests a held view"))
+    (workspace / "memo.docx").write_bytes(tiny_docx(["Main point first.", "Then the evidence."]))
+    grant = registry.add(str(workspace), "read")
+    pdf = files.read_file(grant.id, "paper.pdf")
+    assert pdf["text"].startswith("[page 1]") and "Devils advocacy" in pdf["text"] and pdf["extracted_text"]
+    assert "Devils advocacy" in files.read_file(grant.id, "paper.pdf", page=1)["text"]
+    with pytest.raises(FolderError):
+        files.read_file(grant.id, "paper.pdf", page=9)
+    word = files.read_file(grant.id, "memo.docx", start_line=2)
+    assert word["text"].startswith("Then the evidence") and word["first_line"] == 2
+
+
+def test_unreadable_documents_and_page_on_text_files_are_refused(parts, workspace):
+    registry, files, *_ = parts
+    (workspace / "broken.pdf").write_bytes(b"%PDF-1.4 not really")
+    grant = registry.add(str(workspace), "read")
+    with pytest.raises(FolderError):
+        files.read_file(grant.id, "broken.pdf")
+    with pytest.raises(FolderError):
+        files.read_file(grant.id, "notes.txt", page=1)
