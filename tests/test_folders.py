@@ -180,3 +180,13 @@ def test_read_from_a_line(parts, workspace):
     assert files.read_file(grant.id, "many.txt", start_line=1000)["text"] == "row 1000\n"
     with pytest.raises(FolderError):
         files.read_file(grant.id, "many.txt", start_line=5000)
+
+
+def test_a_missed_edit_says_which_line_without_quoting_the_file(parts, workspace):
+    registry, files, *_ = parts
+    (workspace / "fill.json").write_text('{"text": "Philstar reported a female \u2018NPA rebel\u2019 was found"}\n', encoding="utf-8")
+    grant = registry.add(str(workspace), "code")
+    with pytest.raises(FolderError) as caught:
+        files.edit_file(grant.id, "fill.json", "Philstar reported a female 'NPA rebel' was found", "x")
+    message = str(caught.value)
+    assert "line 1" in message and "quote marks" in message and "Philstar" not in message

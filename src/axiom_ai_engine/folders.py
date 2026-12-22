@@ -445,7 +445,7 @@ class FileTools:
             new_text = new_text.replace("\n", "\r\n")
         count = text.count(old_text)
         if count == 0:
-            raise FolderError("old_text was not found in the file. Read the file again and copy the text exactly.")
+            raise FolderError("old_text was not found in the file." + _near_miss(text, old_text) + " Copy the text exactly as read_file shows it.")
         if count > 1 and not replace_all:
             raise FolderError(f"old_text appears {count} times. Include more surrounding text so it is unique, or set replace_all.")
         updated = text.replace(old_text, new_text) if replace_all else text.replace(old_text, new_text, 1)
@@ -489,3 +489,28 @@ class FileTools:
         record["undone"] = datetime.now(timezone.utc).isoformat()
         atomic_write_json(record_path, record)
         return {"folder": grant.label, "path": record["path"], "restored": bool(record.get("existed"))}
+
+
+_SAME = str.maketrans({"\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"', "\u2013": "-", "\u2014": "-", "\u00a0": " "})
+
+
+def _near_miss(text: str, old_text: str) -> str:
+    """Where the edit nearly matched, by line number only (never the file's words, which are untrusted)."""
+    import difflib
+
+    lines = text.splitlines()
+    first = next((line for line in old_text.splitlines() if line.strip()), "").strip()
+    if not first or not lines:
+        return ""
+    flat = " ".join(first.translate(_SAME).split())
+    for number, line in enumerate(lines, 1):
+        if flat and flat in " ".join(line.translate(_SAME).split()):
+            return f" It differs only in quote marks, dashes or spaces from line {number}: read_file with start_line {number} and copy that line exactly."
+    best, where = 0.0, 0
+    for number, line in enumerate(lines[:5000], 1):
+        ratio = difflib.SequenceMatcher(None, first, line.strip(), autojunk=False).quick_ratio()
+        if ratio > best:
+            best, where = ratio, number
+    if best >= 0.6:
+        return f" The closest line is {where}: read_file with start_line {where} and copy it exactly."
+    return " Read the file again first; it may have changed since you last read it."

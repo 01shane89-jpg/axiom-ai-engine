@@ -256,3 +256,14 @@ def test_a_broken_call_saved_in_an_old_chat_is_mended(parts):
     run_turn(make_team(parts, client), run, history, "again", lambda finished, saved: None)
     sent = client.calls[0]["messages"]
     assert [json.loads(c["function"]["arguments"]) for m in sent for c in (m.get("tool_calls") or [])] == [{}]
+
+
+def test_last_step_answers_without_tools_instead_of_giving_up(parts, workspace):
+    registry, *_ = parts
+    grant = registry.add(str(workspace), "read")
+    client = ScriptedClient([tool_call("list_folder", call_id=str(i), folder_id=grant.id) for i in range(2)] + [answer("Here is what I found so far.")])
+    run = Run("c000000000000")
+    history = _finish(make_team(parts, client, max_steps_per_turn=3), run)
+    assert run.final == "Here is what I found so far."
+    assert client.calls[-1]["tools"] == [] and "last step" in client.calls[-1]["messages"][-1]["content"]
+    assert not any("last step" in str(item.get("content")) for item in history)

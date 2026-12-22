@@ -573,12 +573,17 @@ class AgentTeam:
             run.emit("thinking", agent=agent)
             repair_tool_history(messages)
             client = self._client(run)
+            # The last step has no tools: the model answers with what it found instead of the turn
+            # ending on "I reached my limit". The reminder goes to this call only, not the history.
+            last = limit > 1 and _step == limit - 1
+            asked = messages + [{"role": "user", "content": LAST_STEP_NOTE}] if last else messages
+            step_tools = [] if last else tools
             if stream:
                 draft = DraftStream(run, agent)
-                reply = client.chat(messages, tools, on_text=draft.add)
+                reply = client.chat(asked, step_tools, on_text=draft.add)
                 draft.finish(cleared=bool(reply["tool_calls"]))
             else:
-                reply = client.chat(messages, tools)
+                reply = client.chat(asked, step_tools)
             assistant: dict[str, Any] = {"role": "assistant", "content": reply["content"]}
             if reply["tool_calls"]:
                 assistant["tool_calls"] = [
@@ -888,6 +893,12 @@ class DraftStream:
                 self.run.emit("draft_cleared", agent=self.agent)
             return
         self._send(time.monotonic())
+
+
+LAST_STEP_NOTE = (
+    "(This is your last step for this message: no more tools. Answer now from what you have already found, "
+    "and say plainly what you could not finish or check.)"
+)
 
 
 VOICE_RULES = (
