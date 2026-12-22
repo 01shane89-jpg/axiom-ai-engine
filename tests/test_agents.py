@@ -65,7 +65,7 @@ def test_step_limit_ends_the_turn(parts, workspace):
     client = ScriptedClient([tool_call("list_folder", call_id=str(i), folder_id=grant.id) for i in range(10)])
     run = Run("c000000000000")
     _finish(make_team(parts, client, max_steps_per_turn=3), run)
-    assert "limit" in run.final and len(client.calls) == 4 and client.calls[-1]["tools"] == []
+    assert "limit" in run.final and len(client.calls) == 5 and client.calls[-1]["tools"] == []
 
 
 def test_read_budget_is_enforced(parts, workspace):
@@ -270,13 +270,24 @@ def test_last_step_answers_without_tools_instead_of_giving_up(parts, workspace):
     assert not any("last step" in str(item.get("content")) for item in history)
 
 
-def test_last_step_tool_call_is_asked_again_without_tools(parts, workspace):
+def test_last_step_tool_call_is_asked_again_with_the_same_tools_but_none_allowed(parts, workspace):
     registry, *_ = parts
     grant = registry.add(str(workspace), "read")
     client = ScriptedClient([tool_call("list_folder", call_id=str(i), folder_id=grant.id) for i in range(3)] + [answer("Done, from what I found.")])
     run = Run("c000000000000")
     _finish(make_team(parts, client, max_steps_per_turn=3), run)
-    assert run.final == "Done, from what I found." and client.calls[-1]["tools"] == []
+    assert run.final == "Done, from what I found." and len(client.calls) == 4
+    # The same tools as the step before, so the prompt's start (and the server's cache) is unchanged.
+    assert client.calls[-1]["tools"] == client.calls[-2]["tools"] != [] and client.calls[-1]["no_calls"]
+
+
+def test_a_server_that_still_calls_a_tool_gets_asked_with_no_tools(parts, workspace):
+    registry, *_ = parts
+    grant = registry.add(str(workspace), "read")
+    client = ScriptedClient([tool_call("list_folder", call_id=str(i), folder_id=grant.id) for i in range(4)] + [answer("Done.")])
+    run = Run("c000000000000")
+    _finish(make_team(parts, client, max_steps_per_turn=3), run)
+    assert run.final == "Done." and client.calls[-1]["tools"] == [] and client.calls[-2]["no_calls"]
 
 
 def test_steps_left_note_near_the_end_only(parts, workspace):

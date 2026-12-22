@@ -190,3 +190,16 @@ def test_a_missed_edit_says_which_line_without_quoting_the_file(parts, workspace
         files.edit_file(grant.id, "fill.json", "Philstar reported a female 'NPA rebel' was found", "x")
     message = str(caught.value)
     assert "line 1" in message and "quote marks" in message and "Philstar" not in message
+
+
+def test_a_missed_block_points_at_the_wrong_line_not_at_its_opening_brace(parts, workspace):
+    registry, files, *_ = parts
+    body = '{\n "bluf": "Manila Bulletin reported a ceasefire.",\n "areas": [\n  {\n   "text": "GMA News reported \u2018NPA rebel\u2019 news.",\n   "place": null\n  }\n ]\n}\n'
+    (workspace / "fill.json").write_text(body, encoding="utf-8")
+    grant = registry.add(str(workspace), "code")
+    with pytest.raises(FolderError) as caught:
+        files.edit_file(grant.id, "fill.json", '  {\n   "text": "GMA News reported \'NPA rebel\' news.",\n   "place": null\n  }', "x")
+    assert "line 5" in str(caught.value) and "quote marks" in str(caught.value)
+    with pytest.raises(FolderError) as caught:
+        files.edit_file(grant.id, "fill.json", '{\n "bluf": "Manila Bulletin reported a truce.",', "x")
+    assert "closest line is 2" in str(caught.value) and "Manila" not in str(caught.value)

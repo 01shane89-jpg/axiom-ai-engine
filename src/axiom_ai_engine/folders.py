@@ -519,20 +519,35 @@ _SAME = str.maketrans({"\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"
 
 
 def _near_miss(text: str, old_text: str) -> str:
-    """Where the edit nearly matched, by line number only (never the file's words, which are untrusted)."""
+    """Where the edit nearly matched, by line number only (never the file's words, which are untrusted).
+
+    It looks at the first line of old_text that is not in the file as written. Lines that are only
+    brackets or punctuation are skipped: a block starting with "{" would otherwise point at line 1.
+    """
     import difflib
+    import re
 
     lines = text.splitlines()
-    first = next((line for line in old_text.splitlines() if line.strip()), "").strip()
-    if not first or not lines:
+    if not lines:
         return ""
-    flat = " ".join(first.translate(_SAME).split())
+    plain = [line.strip() for line in lines]
+    wanted = [line.strip() for line in old_text.splitlines() if len(re.findall(r"[^\W\d_]", line)) >= 3]
+    missing = next((line for line in wanted if not any(line in have for have in plain)), "")
+    if not missing:
+        if wanted:
+            return " Each line is in the file, but not together like this (check the line breaks, spaces and order): read that part again and copy it exactly."
+        return ""
+    flat = " ".join(missing.translate(_SAME).split())
     for number, line in enumerate(lines, 1):
         if flat and flat in " ".join(line.translate(_SAME).split()):
             return f" It differs only in quote marks, dashes or spaces from line {number}: read_file with start_line {number} and copy that line exactly."
+    key = re.match(r'\s*("[^"]{1,40}"\s*:)', missing)
     best, where = 0.0, 0
-    for number, line in enumerate(lines[:5000], 1):
-        ratio = difflib.SequenceMatcher(None, first, line.strip(), autojunk=False).quick_ratio()
+    for number, line in enumerate(plain[:5000], 1):
+        matcher = difflib.SequenceMatcher(None, missing, line, autojunk=False)
+        if matcher.quick_ratio() < 0.5:
+            continue
+        ratio = matcher.ratio() + (0.2 if key and line.startswith(key.group(1)) else 0.0)
         if ratio > best:
             best, where = ratio, number
     if best >= 0.6:

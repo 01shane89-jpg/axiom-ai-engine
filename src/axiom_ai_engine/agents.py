@@ -588,7 +588,7 @@ class AgentTeam:
             note = LAST_STEP_NOTE if last else (STEPS_LEFT_NOTE.format(left=left) if limit >= 8 and left <= 4 else "")
             asked = messages + [{"role": "user", "content": note}] if note else messages
 
-            def call(step_tools: list[dict[str, Any]]) -> dict[str, Any]:
+            def call(step_tools: list[dict[str, Any]], **how: bool) -> dict[str, Any]:
                 asked_at, first = time.monotonic(), []
                 if stream:
                     draft = DraftStream(run, agent)
@@ -598,17 +598,22 @@ class AgentTeam:
                             first.append(time.monotonic())
                         draft.add(piece)
 
-                    answer = client.chat(asked, step_tools, on_text=on_text)
+                    answer = client.chat(asked, step_tools, on_text=on_text, **how)
                     draft.finish(cleared=bool(answer["tool_calls"]) and bool(step_tools))
                 else:
-                    answer = client.chat(asked, step_tools)
+                    answer = client.chat(asked, step_tools, **how)
                 self._record_model_call(run, agent, _step, asked_at, first[0] if first else None, answer)
                 return answer
 
             reply = call(tools)
             if last and reply["tool_calls"] and tools:
-                # It asked for a tool anyway: ask once more with no tools, so it has to answer.
-                reply = call([])
+                # It asked for a tool anyway: ask once more, with the same tools sent but none
+                # allowed, so the prompt's start is unchanged and the cache holds (sending no tools
+                # made the server re-read the whole prompt: 8705 tokens, 3.4 s on the laptop). A
+                # server that ignores that still gets a call with no tools at all.
+                reply = call(tools, no_calls=True)
+                if reply["tool_calls"]:
+                    reply = call([])
             assistant: dict[str, Any] = {"role": "assistant", "content": reply["content"]}
             if reply["tool_calls"]:
                 assistant["tool_calls"] = [
