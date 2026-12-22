@@ -49,7 +49,8 @@ def test_services_and_ports():
     assert [s["name"] for s in running] == ["Tailscale"]
     assert info().report("services", "spool")["services"][0]["status"] == "Stopped"
     ports = info().report("ports", "8080")["listening_ports"]
-    assert {p["address"] for p in ports} == {"0.0.0.0", "::"} and all(p["app"] == "llama-server.exe" for p in ports)
+    assert len(ports) == 1 and ports[0]["app"] == "llama-server.exe" and "address" not in ports[0]
+    assert ports[0]["reach"].startswith("other computers")
     assert info().report("ports", "8081")["listening_ports"][0]["reach"] == "this computer only"
 
 

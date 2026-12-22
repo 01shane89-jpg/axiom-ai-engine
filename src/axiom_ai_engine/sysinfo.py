@@ -4,7 +4,7 @@ which services are on, and which program holds which network port.
 Nothing here changes anything. On Windows it runs ONE fixed PowerShell script (no input from
 the model or a person goes into it) and filters the answer in Python. It never returns command
 lines (they can hold passwords or keys), window titles (assist mode asks before looking into
-a window), user names, or remote addresses of connections: only names, numbers and ports.
+a window), user names, or addresses: only names, numbers and ports.
 """
 
 from __future__ import annotations
@@ -138,16 +138,19 @@ class SystemInfo:
             return {"services": rows[:MAX_SERVICES], "services_found": len(rows), "filter": query or None,
                     "note": None if query else "Running services only; give a name to look for a stopped one."}
 
-        rows = []
+        # one row per port and program; addresses are summed up, never listed (a port bound on
+        # every network shows each local address, which says more about the setup than needed)
+        merged: dict[tuple[Any, Any], dict[str, Any]] = {}
         for port in data.get("ports") or []:
             if not isinstance(port, dict):
                 continue
             app = by_pid.get(port.get("pid"), "unknown")
             if query and query not in app and query != str(port.get("port")):
                 continue
-            address = str(port.get("address") or "")
-            reach = "this computer only" if address in ("127.0.0.1", "::1") else "other computers can reach it (if the firewall allows)"
-            rows.append({"port": port.get("port"), "app": app, "pid": port.get("pid"), "address": address, "reach": reach})
-        unique = {(r["port"], r["address"]): r for r in rows}
-        rows = sorted(unique.values(), key=lambda r: int(r["port"] or 0))
+            row = merged.setdefault((port.get("port"), port.get("pid")), {"port": port.get("port"), "app": app, "pid": port.get("pid"), "local_only": True})
+            if str(port.get("address") or "") not in ("127.0.0.1", "::1"):
+                row["local_only"] = False
+        rows = sorted(merged.values(), key=lambda r: int(r["port"] or 0))
+        for row in rows:
+            row["reach"] = "this computer only" if row.pop("local_only") else "other computers can reach it (if the firewall allows)"
         return {"listening_ports": rows[:MAX_PORTS], "ports_found": len(rows), "filter": query or None}
