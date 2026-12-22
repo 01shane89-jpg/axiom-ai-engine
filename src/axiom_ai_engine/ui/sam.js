@@ -225,7 +225,7 @@ const AxiomSam = (() => {
       }
       return;
     }
-    if (!audio.paused && view.after < index - BEHIND && !view.done && !waitingForSound(index)
+    if (!audio.paused && !document.hidden && view.after < index - BEHIND && !view.done && !waitingForSound(index)
         && performance.now() > (view.noStallUntil || 0)) {
       audio.pause();
       view.stalled = { audio, since: performance.now() };
@@ -439,6 +439,17 @@ const AxiomSam = (() => {
     // Her expressions come from the sound of her voice; nothing to add by hand.
     void name;
   }
+
+  // Sam minimised or hidden: her face stops drawing, so nothing would ever resume a voice
+  // paused to let the face catch up. Let the voice carry on; the face skips ahead on return.
+  function releaseStall() {
+    if (!view.stalled) return;
+    view.stats.stalledMs += performance.now() - view.stalled.since;
+    const { audio } = view.stalled;
+    view.stalled = null;
+    if (audio === view.audio && !audio.ended) audio.play().catch(() => {});
+  }
+  document.addEventListener("visibilitychange", () => { if (document.hidden) releaseStall(); });
 
   function mount() {
     try { view.hidden = localStorage.getItem("axiom-sam-hidden") === "1"; } catch (error) { view.hidden = false; }
