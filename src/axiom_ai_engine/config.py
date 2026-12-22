@@ -127,6 +127,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # High-risk website endings and addresses (like .example or bad.example), the same way.
     # Assist mode never opens these, follows a link to them or works in a window showing one.
     "assist_risky_sites": "",
+    # One website she uses with her own sign-in, in a browser window of her own, like
+    # app.example.com. She then stays out of the person's own windows on that site.
+    "assist_own_site": "",
     # Only act on what is said after her name (or right after she answered).
     "assist_need_name": True,
 }
@@ -281,6 +284,10 @@ def validate_settings(value: dict[str, Any]) -> dict[str, Any]:
     result["assist_risky_sites"] = str(result["assist_risky_sites"] or "").strip()
     if len(result["assist_risky_sites"]) > 4000:
         raise SettingsError("The high-risk website list is too long.")
+    site = re.sub(r"^https?://", "", str(result["assist_own_site"] or "").strip().lower()).rstrip("/")
+    if site and not re.fullmatch(r"(?=.{4,253}$)([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9]", site):
+        raise SettingsError("Give her own website as a plain address, like app.example.com.")
+    result["assist_own_site"] = site
     return result
 
 

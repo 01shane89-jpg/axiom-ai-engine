@@ -17,6 +17,7 @@ from axiom_ai_engine.agents import AgentTeam, Run, run_turn
 from axiom_ai_engine.app import assist_place
 from axiom_ai_engine.config import DEFAULT_SETTINGS, SettingsError, validate_settings
 from axiom_ai_engine.desktop import DESKTOP_TOOLS, Control, Desktop, DesktopError, OneThread, Window, clean_url, match_app, names_window, risk_url, risky_site
+from axiom_ai_engine.llm import LLMError
 from conftest import ScriptedClient, answer, auto_answer, make_team, tool_call
 from test_server import app, request  # noqa: F401  (fixture)
 
@@ -467,6 +468,186 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 })().catch((error) => { console.error(error); process.exit(1); });
 """, encoding="utf-8")
     subprocess.run(["node", str(script), str(CORE), str(CORE.with_name("vad.js"))], check=True, timeout=60)
+
+
+class OwnBackend(FakeBackend):
+    """A browser window of her own (process 77) next to the person's (process 12)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.sites = {102: "https://app.example.com/board", 109: "https://app.example.com/\nhttps://video.example/embed"}
+        self.controls[109] = [Control("button", name) for name in ("Map", "Report", "Show all reports", "Save plan", "Share", "Export PDF", "Sign out", "Delete my account", "What's new")]
+        self.running = 0
+
+    def address(self, window): return self.sites.get(window.handle)
+    def own_pid(self, profile): return self.running
+
+    def open_own(self, url, profile):
+        self.done.append(("open_own", url, profile))
+        self.running = 77
+        self.wins.append(Window("", "App", "chrome.exe", 77, 109))
+
+    def close_own(self, profile):
+        self.done.append(("close_own", profile))
+        self.running = 0
+
+
+def make_own(decision="allow", locked=lambda: False, **settings):
+    backend, ask = OwnBackend(), Asker(decision)
+    desktop = Desktop(backend, locked=locked, settings=lambda: {**DEFAULT_SETTINGS, "assist_own_site": "app.example.com", **settings}, own_profile="C:/own")
+    desktop.begin("c1", "open the app")
+    return backend, ask, desktop, lambda tool, **args: desktop.call(tool, args, ask)
+
+
+def test_her_own_website_is_worked_only_in_her_own_window():
+    backend, ask, desktop, do = make_own("deny")
+    assert do("list_windows")[0]["off_limits"] >= 2  # the person's own signed-in window is not even listed
+    with pytest.raises(DesktopError, match="person's own signed-in window"):
+        do("read_window", window="w2")
+    backend.wins.append(Window("", "App", "my-app.exe", 15, 105))
+    assert not desktop.private()
+    opened = do("open_website", url="app.example.com")[0]
+    assert backend.done[0] == ("open_own", "https://app.example.com", "C:/own") and desktop.private()
+    ids = numbers(do("read_window", window=opened["window"])[0])
+    for name in ("Map", "Report", "Show all reports", "What's new"):
+        do("press", control=ids[name])
+    assert ask.asked == []
+    for name in ("Save plan", "Share", "Export PDF"):
+        with pytest.raises(DesktopError, match="was no"):
+            do("press", control=ids[name])
+    assert len(ask.asked) == 3
+    for name in ("Sign out", "Delete my account"):
+        with pytest.raises(DesktopError, match="for the person only"):
+            do("press", control=ids[name])
+    backend.focus = Control("button", "Sign out")
+    with pytest.raises(DesktopError, match="for the person only"):
+        do("press_keys", keys="enter", window=opened["window"])
+    backend.focus = None
+    assert do("open_website", url="https://app.example.com/")[0]["window"] == opened["window"]  # the same window again
+    assert sum(step[0] == "open_own" for step in backend.done) == 1
+    for address in ("https://elsewhere.example/", "http://app.example.com/", "https://app.example.com.evil.example/", "chrome-error://chromewebdata/"):
+        backend.sites[109] = address
+        with pytest.raises(DesktopError, match="only for app.example.com"):
+            do("read_window", window=opened["window"])
+
+
+def test_what_she_read_there_goes_nowhere_else():
+    backend, ask, desktop, do = make_own()
+    do("list_windows")
+    do("open_website", url="app.example.com")
+    ids = numbers(do("read_window", window="w1")[0])
+    with pytest.raises(DesktopError, match="don't type in other windows"):
+        do("type_text", control=ids["Note"], text="what I read")
+    with pytest.raises(DesktopError, match="don't paste"):
+        do("press_keys", keys="ctrl+v", window="w1")
+    with pytest.raises(DesktopError, match="plain addresses"):
+        do("open_website", url="https://other.example/what-I-read")
+    desktop.begin("c2", "in notes, add eggs")  # another chat is free again
+    ids = numbers(do("read_window", window="w1")[0])
+    do("type_text", control=ids["Note"], text=" eggs")
+    desktop.begin("c1", "")
+    assert desktop.private()
+    desktop.begin("c3", "", private=True)  # as saved with the chat, after a restart
+    assert desktop.private()
+
+
+def test_her_window_closes_when_the_app_is_locked():
+    locked = [False]
+    backend, _, desktop, do = make_own(locked=lambda: locked[0])
+    do("open_website", url="app.example.com")
+    desktop.shut_own_if_locked()
+    assert backend.running
+    locked[0] = True
+    desktop.shut_own_if_locked()
+    assert not backend.running
+    with pytest.raises(DesktopError, match="locked"):
+        do("open_website", url="app.example.com")
+
+
+def test_a_private_chat_uses_only_this_computers_model_and_no_way_out(parts):
+    registry, files, commands, audit = parts
+    _, _, desktop, _ = make_own()
+    settings = dict(DEFAULT_SETTINGS)
+    other = ScriptedClient([tool_call("open_website", url="app.example.com")])
+    here = ScriptedClient([tool_call("read_window", window="w5"), *(tool_call(name) for name in ("remember", "write_draft", "message_claude", "run_command", "plugin__web__fetch")), answer("Here it is.")])
+    sent = []
+
+    class Line:
+        ready = staticmethod(lambda: True)
+        messages = staticmethod(lambda: [])
+        send = staticmethod(sent.append)
+
+    remembered = []
+    build = lambda client, local: AgentTeam(client=client, folders=registry, files=files, commands=commands, audit=audit, settings=settings, desktop=desktop, claude=Line(), remember=lambda *fact: remembered.append(fact), private_client=lambda: local)  # noqa: E731
+    run = Run("c9")
+    run_turn(build(other, here), run, [], "open the app", lambda finished, history: None)
+    assert run.final == "Here it is." and run.private and not sent and not remembered
+    assert len(other.calls) == 1 and "words on the page" not in json.dumps(other.calls)  # the other computer never saw it
+    refused = [event["tool"] for event in run.events if event["type"] == "step" and not event["ok"]]
+    assert refused == ["remember", "write_draft", "message_claude", "run_command", "plugin__web__fetch"]
+    # The next message in that chat, even one that asks for Claude, starts on this computer.
+    again = Run("c9")
+    again.private = True
+    other, here = ScriptedClient([]), ScriptedClient([answer("I can't.")])
+    run_turn(build(other, here), again, [], "ask Claude about what you just read", lambda finished, history: None)
+    assert not other.calls and not sent and not {"message_claude", "remember", "write_file"} & set(here.calls[0]["tools"])
+
+
+def test_a_private_chat_stays_private_after_saving(app, monkeypatch):  # noqa: F811
+    _server, services, *_ = app
+    chat = services.conversations.create()["id"]
+    services.conversations.save_turn(chat, {"user": "hi"}, [], private=True)
+    services.conversations.save_turn(chat, {"user": "hi"}, [])
+    assert services.conversations.get(chat)["private"] is True
+    with pytest.raises(ValueError):
+        services.conversations.update(chat, private=False)
+    monkeypatch.setattr(services.engine, "start", lambda settings: None)
+    monkeypatch.setattr(services.engine, "status", lambda: {"state": "failed", "error": "No model."})
+    with pytest.raises(LLMError, match="stays on this computer"):
+        services.private_client(services.settings.load())
+
+
+def test_own_site_setting():
+    assert validate_settings({**DEFAULT_SETTINGS, "assist_own_site": " https://App.Example.com/ "})["assist_own_site"] == "app.example.com"
+    for bad in ("app.example.com/path", "localhost", "10.0.0.1", "a b.com", "app.example.com, b.com"):
+        with pytest.raises(SettingsError):
+            validate_settings({**DEFAULT_SETTINGS, "assist_own_site": bad})
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows only")
+def test_real_own_window(tmp_path):
+    """A real browser window on its own profile: found by its folder, read, and closed even
+    when the page asks "leave?"."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    from axiom_ai_engine.desktop import open_desktop, wait_until
+
+    class Page(BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(b"<title>Own window test</title><button>Map here</button><script>onbeforeunload = (e) => e.preventDefault()</script>")
+
+        def log_message(self, *args): pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Page)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    profile = str((tmp_path / "own-browser").resolve())
+    backend = open_desktop(settings=lambda: dict(DEFAULT_SETTINGS))._backend
+    try:
+        assert backend.own_pid(profile) == 0
+        backend.open_own(f"http://127.0.0.1:{server.server_port}/", profile)
+        mine = lambda: [item for item in backend.windows() if item.pid == backend.own_pid(profile)]  # noqa: E731
+        assert wait_until(lambda: bool(mine()), 60, 0.3)
+        window = mine()[0]
+        assert wait_until(lambda: "127.0.0.1" in (backend.address(window) or ""), 30, 0.3)
+        assert wait_until(lambda: any(item.name == "Map here" for item in backend.read(window)[0]), 30, 0.3)
+        assert backend.own_pid(profile + "-other") == 0
+    finally:
+        backend.close_own(profile)
+        server.shutdown()
+    assert wait_until(lambda: backend.own_pid(profile) == 0, 10, 0.2)
 
 
 # ---- on a real Windows desktop --------------------------------------------------------
