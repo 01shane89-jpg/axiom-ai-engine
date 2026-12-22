@@ -111,12 +111,31 @@ apps and websites, read the window you are in, click, type and scroll in your ow
 - High-risk websites: list endings or addresses (like `.example`) in the assist settings. She
   doesn't open them, follow a link to them, or work in a browser window that shows one. The list
   starts empty. A site that redirects can still load before she sees where it went; she stops there.
+  With the sealed browser set up (below), she can open them there, after you allow it.
 - Risky steps are recognized by the names of buttons and keys. A button with a misleading name
   can slip through, so keep an eye on her in apps that matter, or pick "every click".
 - She sees names and text, not pictures, so apps that draw their own screen (games, some maps
   and design tools) won't work well.
 
 It needs the `assist` extra (`setup.cmd` installs it).
+
+## Sealed browser for high-risk websites
+
+A small separate Debian machine in VirtualBox, for websites you don't want near your computer.
+Set it up in Settings > Sealed browser. It needs VirtualBox with a host-only network, Windows'
+OpenSSH client, a VPN, about 620 MB of downloads from Debian and about 5 GB of disk space.
+
+- Its network card reaches only this computer. Web pages go through a small proxy inside this app
+  that allows public web addresses only, and only while the internet route leaves through the VPN
+  adapter named in Settings. If the VPN drops, its internet stops.
+- No shared clipboard, folders, drag and drop, USB, sound or camera. Downloads are off.
+- Every start is from the same clean snapshot; closing throws the visit away. It has no internet
+  once this app is closed, or while the app is locked.
+- Use Update about once a week. It updates the clean copy, never one that has been browsing.
+- Sam can open a listed site there but can't read or click in it yet. You do that.
+- The app touches only the machine it made, never your other VirtualBox machines.
+- What it can't promise: a flaw in VirtualBox or the browser could still be used against you, and
+  websites see the VPN's address, a Linux browser and anything you type or sign in to.
 
 ## Send a message to Claude
 
