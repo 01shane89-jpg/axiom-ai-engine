@@ -49,6 +49,7 @@ from .skills import SkillError, SkillLibrary
 from .models import ModelError, ModelLibrary, default_search_folders, find_gguf_files, find_llama_server
 from .evals import EvalError, EvalRunner, EvalCase, load_tests
 from .store import CHAT_FLAGS, ConversationStore, MemoryStore, ProjectStore, read_rules
+from .turn import MAX_TURN_BYTES, TurnDetector
 from .voice import KOKORO_NAME, MAX_AUDIO_BYTES, SpeechToText, TextToSpeech, VoiceError, describe_kokoro_voice, kokoro_available, silent_wav, speech_chunks
 
 MAX_BODY_BYTES = 2 * 1024 * 1024
@@ -89,7 +90,7 @@ class RawResponse:
 # otherwise safe mode would never lock again on its own.
 BACKGROUND_ROUTES = {"/api/claude-line/messages"}
 
-RAW_UPLOAD_ROUTES = {"/api/voice/transcribe": ("audio/wav", MAX_AUDIO_BYTES)}
+RAW_UPLOAD_ROUTES = {"/api/voice/transcribe": ("audio/wav", MAX_AUDIO_BYTES), "/api/voice/turn": ("audio/wav", MAX_TURN_BYTES)}
 
 
 PRIVATE_KEEP_SECONDS = 15 * 60
@@ -130,7 +131,7 @@ LOCKED_ROUTES: list[tuple[str, re.Pattern[str], str]] = [
         ("POST", "/api/face/(start|begin|end|cancel|clock)", ""),
         ("POST", "/api/engine/start", ""),
         ("GET", "/api/voice/(status|voices)", ""),
-        ("POST", "/api/voice/(transcribe|warm|stop|speak)", ""),
+        ("POST", "/api/voice/(transcribe|turn|warm|stop|speak)", ""),
         ("POST", "/api/conversations", ""),
         ("GET", "/api/conversations/(?P<conversation_id>c[0-9a-f]{12})", "chat"),
         ("POST", "/api/conversations/(?P<conversation_id>c[0-9a-f]{12})", "chat"),
@@ -171,6 +172,7 @@ class Services:
         self.private_until = float("-inf")  # until then this computer's model stays loaded for a private chat
         self.parked_for_remote = False  # this computer's model was unloaded for the other's
         self.stt = SpeechToText(home)
+        self.turn = TurnDetector()
         self.tts = TextToSpeech(home)
         self.arbiter = GpuArbiter(self._yield_gpu, self.engine.resume_after_gpu)
         self.jobs = JobQueue(home, self.arbiter, job_handlers)
@@ -1278,6 +1280,20 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
         services.audit.record("voice_heard", seconds=result["seconds"], chars=len(result["text"]), took_ms=round((time.monotonic() - started) * 1000))
         return result
 
+    @route("POST", "/api/voice/turn")
+    def voice_turn(body: dict, query: dict) -> Any:
+        """Does what was just said sound finished? Only an opinion; the window decides."""
+        settings = services.settings.load()
+        if not settings["voice_smart_turn"]:
+            raise ApiError(409, "Smart Turn is off.")
+        started = time.monotonic()
+        try:
+            result = services.turn.check(body.get("audio") or b"", settings)
+        except VoiceError as error:
+            raise ApiError(400, str(error)) from error
+        services.audit.record("voice_turn", done=result["done"], chance=result["chance"], took_ms=round((time.monotonic() - started) * 1000))
+        return result
+
     @route("POST", "/api/voice/warm")
     def voice_warm(body: dict, query: dict) -> Any:
         """Start speech recognition ahead of time, so the first thing said in
@@ -1303,7 +1319,13 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
         conversation_id = str(body.get("conversation_id") or "")
         if conversation_id:
             services.prime_chat(conversation_id, assist=body.get("assist") is True)
-        return services.stt.status()
+        status = dict(services.stt.status())
+        if settings["voice_smart_turn"]:
+            try:
+                services.turn.check(silent_wav(0.6), settings)
+            except VoiceError as error:
+                status["turn_error"] = str(error)  # listening still works, with the ordinary pause
+        return status
 
     @route("POST", "/api/voice/stop")
     def voice_stop(body: dict, query: dict) -> Any:

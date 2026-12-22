@@ -287,7 +287,11 @@
         <label class="check"><input id="voice_barge_in" type="checkbox"> In conversation mode, talking over an answer stops it</label>
         <label class="check"><input id="voice_fast_stt" type="checkbox"> Faster speech recognition for short sentences (turn off if words come out wrong)</label>
         <label>In conversation mode, a pause this long means I've finished (seconds)<input id="voice_conversation_pause" type="number" min="0.4" max="4" step="0.1"></label>
+        <label class="check"><input id="voice_smart_turn" type="checkbox"> Answer sooner when I clearly sound finished (Smart Turn; needs its file below)</label>
       </div>
+      <label>Smart Turn model (smart-turn-v3.2-cpu.onnx)
+        <span class="row"><input id="voice_turn_model" type="text"><button type="button" class="ghost" data-pick="voice_turn_model">Browse…</button></span>
+      </label>
       <label>Voice for answers
         <select id="voice_tts">
           <option value="system">Windows voices (no setup)</option>
