@@ -1880,11 +1880,21 @@ async function runSpeech(token) {
       const { blob, faceStart } = await audio;
       if (!live()) return;
       AxiomSam.caption(chunk, chunks[0] || "");
-      await AxiomSam.ready(faceStart);
-      if (!live()) return;
-      const played = playBlob(blob, faceStart);
-      const fetched = makeNextWhilePlaying(played);
-      await played;
+      // Ask for the next piece now, while her face is still getting ready for this one, not
+      // once it starts playing: her face needs about 3 s of sound before its first frames,
+      // so the next piece arriving early brings her first frame ~1 s sooner.
+      let playbackOver;
+      const playing = new Promise((resolve) => { playbackOver = resolve; });
+      const fetched = makeNextWhilePlaying(playing);
+      let played = null;
+      try {
+        await AxiomSam.ready(faceStart);
+        if (!live()) return;
+        played = playBlob(blob, faceStart);
+        await played;
+      } finally {
+        playbackOver();
+      }
       await fetched;
     }
   } catch (error) {
