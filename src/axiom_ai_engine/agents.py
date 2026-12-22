@@ -979,9 +979,12 @@ def run_turn(team: AgentTeam, run: Run, history: list[dict[str, Any]], text: str
         run.final = f"Something went wrong inside the app ({error.__class__.__name__}). Your files were not changed by this error."
         run.emit("error", text=run.final)
     finally:
-        with run._cond:
-            run.done = True
-            run._cond.notify_all()
-        run.emit("done")
         user_message["content"] = text
-        on_done(run, messages[1:])
+        try:
+            # Saved before "done": the next message may come at once and needs this one's chat on disk.
+            on_done(run, messages[1:])
+        finally:
+            with run._cond:
+                run.done = True
+                run._cond.notify_all()
+            run.emit("done")

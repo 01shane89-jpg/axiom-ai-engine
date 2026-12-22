@@ -300,3 +300,20 @@ def test_speech_detector_hears_start_and_end(tmp_path):
     assert out["noise"] == [True, False, True, False]
     assert out["stop"] == [True, False]
     assert out["sentences"] == [["It rained.", "Then it stopped!"], " And then"]
+
+
+def test_chat_is_saved_before_the_turn_says_done(parts):
+    # The next message may come the moment "done" arrives and reads the chat file, so the save comes first
+    # (a Windows CI run read the file while it was still being written).
+    client = ScriptedClient([answer("Hello.")])
+    run = Run("c000000000001")
+    seen = []
+
+    def save(finished, history):
+        seen.append((finished.done, [event["type"] for event in finished.events]))
+        raise OSError("disk full")  # a failed save must still end the turn
+
+    with pytest.raises(OSError):
+        run_turn(make_team(parts, client), run, [], "hi", save)
+    assert seen and seen[0][0] is False and "done" not in seen[0][1]
+    assert run.done and run.events[-1]["type"] == "done"
