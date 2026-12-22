@@ -10,10 +10,10 @@ import threading
 import pytest
 
 from axiom_ai_engine import claude_line as module
-from axiom_ai_engine.agents import Run
+from axiom_ai_engine.agents import Run, run_turn
 from axiom_ai_engine.claude_line import ClaudeLine, ClaudeLineError, UnsureSend, post_fire
 from axiom_ai_engine.server import AppServer, Services
-from conftest import ScriptedClient, answer, make_team, tool_call
+from conftest import ScriptedClient, answer, auto_answer, make_team, tool_call
 from test_server import request
 
 URL = "https://api.anthropic.com/v1/claude_code/routines/trig_01ABCDEFGHJKLMNP/fire"
@@ -294,3 +294,80 @@ def test_page_carries_the_card_and_script(server):
     page = request(server[0], "GET", "/")[1].decode()
     assert 'id="claude-card"' in page and '/claude.js' in page
     assert request(server[0], "GET", "/claude.js")[0] == 200
+
+
+# ---- "ask Claude" always asks, and a false "sent" is corrected -----------------------
+@pytest.mark.parametrize("text, wanted", [
+    ("Ask Claude if this is working.", True),
+    ("Sam, can you ask Claude if the API connection worked?", True),
+    ("Okay, please tell cloud that the test passed", True),
+    ("Send a message to Claude: is PR 24 merged?", True),
+    ("send this to Claude", True), ("Let Claude know I'm back.", True), ("Send Claude a message", True),
+    ("Did you ask Claude?", False), ("What did Claude say?", False), ("Has Claude answered?", False),
+    ("Read my notes and tell Claude the summary.", False), ("Send this to the cloud", False),
+    ("Ask cloud providers for prices", False), ("Tell me about Claude", False), ("Don't tell Claude", False),
+])
+def test_what_counts_as_asking_for_claude(text, wanted):
+    assert module.asks_for_claude(text) is wanted
+
+
+@pytest.mark.parametrize("text, claim", [
+    ("I have sent the message to Claude.", True),
+    ("I'm sending a message to Claude to ask if the API connection worked.", True),
+    ("I\u2019ve asked Claude about it.", True), ("The message has been sent to Claude.", True),
+    ("I am waiting for Claude's reply.", True),
+    ("I did not send anything to Claude.", False), ("I haven't sent the message to Claude.", False),
+    ("Nothing was sent to Claude.", False), ("I can ask Claude if you like.", False), ("Claude is an assistant.", False),
+])
+def test_what_counts_as_claiming_it_was_sent(text, claim):
+    assert module.claims_sent(text) is claim
+
+
+def turn(line, parts, text, replies, decision="allow", **team_changes):
+    client = ScriptedClient(replies)
+    team = make_team(parts, client)
+    team.claude = line
+    for name, value in team_changes.items():
+        setattr(team, name, value)
+    run, saved = Run("c"), []
+    auto_answer(run, decision)
+    run_turn(team, run, [], text, lambda _run, history: saved.extend(history), voice=True)
+    return run, client, saved
+
+
+def test_ask_claude_puts_the_words_on_screen_without_leaving_it_to_the_model(line, parts):
+    run, client, _ = turn(ready(line), parts, "Ask Claude if this is working.", [tool_call("message_claude", message="Is this working?"), answer("I've sent it to Claude.")])
+    assert client.calls[0]["must_call"] and client.calls[0]["tools"] == ["message_claude"]
+    assert not client.calls[1]["must_call"]
+    assert line.posts[0][2].endswith("Is this working?")
+    assert run.final == "I've sent it to Claude."
+
+
+def test_the_persons_own_words_are_used_when_the_model_writes_none(line, parts):
+    turn(ready(line), parts, "Ask Claude if this is working.", [answer("I have sent the message to Claude."), answer("Sent.")])
+    assert line.posts[0][2].endswith("from Sam:\nAsk Claude if this is working.")
+
+
+def test_not_sending_is_never_reported_as_sent(line, parts):
+    run, _, saved = turn(ready(line), parts, "Ask Claude if this is working.", [tool_call("message_claude", message="hi"), answer("I have sent the message to Claude.")], "deny")
+    assert line.posts == []
+    assert run.final.endswith(module.NOT_SENT_NOTE)
+    assert saved[-1]["content"] == run.final
+    # Conversation mode speaks from the drafts, so the last one has to carry the correction.
+    assert [event for event in run.events if event["type"] == "draft"][-1]["text"].endswith(module.NOT_SENT_NOTE)
+
+
+def test_a_false_claim_is_corrected_in_any_turn_and_even_when_not_set_up(line, parts):
+    run, client, _ = turn(line, parts, "Ask Claude if this is working.", [answer("I have sent the message to Claude.")])
+    assert len(client.calls) == 1 and run.final.endswith(module.NOT_SENT_NOTE)
+
+
+def test_talking_about_a_real_earlier_message_is_left_alone(line, parts):
+    ready(line).send("status?")
+    run, _, _ = turn(line, parts, "What did Claude say?", [tool_call("claude_replies"), answer("I sent it to Claude, no answer yet.")])
+    assert run.final == "I sent it to Claude, no answer yet."
+
+
+def test_a_test_run_never_opens_the_question(line, parts):
+    run, client, _ = turn(ready(line), parts, "Ask Claude if this is working.", [answer("ok")], read_only=True)
+    assert line.posts == [] and len(client.calls) == 1 and run.final == "ok"

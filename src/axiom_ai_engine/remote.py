@@ -187,7 +187,7 @@ class FallbackClient:
         self.model = getattr(primary, "model", "")
         self.used = "remote"
 
-    def chat(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None, on_text: Callable[[str], None] | None = None) -> dict[str, Any]:
+    def chat(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None, on_text: Callable[[str], None] | None = None, **options: Any) -> dict[str, Any]:
         from .llm import LLMError
 
         streamed = False
@@ -199,14 +199,14 @@ class FallbackClient:
                 on_text(text)
 
         try:
-            return self.primary.chat(messages, tools, relay if on_text is not None else None)
+            return self.primary.chat(messages, tools, relay if on_text is not None else None, **options)
         except LLMError as error:
             self._on_fail("The other computer stopped answering. Chat uses this computer's model.")
             backup = None if streamed else self._fallback()
             if backup is None:
                 raise
             self.used = "local"
-            return backup.chat(messages, tools, on_text)
+            return backup.chat(messages, tools, on_text, **options)
 
     def prime(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None) -> None:
         prime = getattr(self.primary, "prime", None)

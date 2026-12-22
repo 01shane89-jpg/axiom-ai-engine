@@ -672,6 +672,8 @@ class TurnView {
       }
       case "approval_needed":
         this.approvals.append(this.approvalCard(event, replay));
+        // The full-window face would hide the question while it waits for your click.
+        if (!replay && !$("convo-stage").hidden) showStage(false);
         break;
       case "approval_auto":
         this.step(el("li", {}, this.agentTag(event.agent), el("span", { text: `Allowed for this chat: ${event.command}` })));
