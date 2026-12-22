@@ -281,3 +281,20 @@ def test_a_skill_handed_over_with_the_message_is_not_loaded_again(parts, home):
     result = json.loads(next(item["content"] for item in saved["history"] if item["role"] == "tool"))
     assert "instructions" not in result and "Already loaded" in result["note"]
     assert client.calls[0]["messages"][-1]["content"].endswith("this comes before its other steps: Give the feedback now.)")
+
+
+def test_an_exact_note_can_depend_on_the_number_of_answers(home):
+    library = SkillLibrary(home)
+    folder = home / "skills" / "mock-interview"
+    folder.mkdir(parents=True)
+    (folder / "SKILL.md").write_text(
+        "---\nname: mock-interview\ndescription: Practice interview.\ntriggers: mock opi\n"
+        "exact: tes selesai [0] => Nothing to rate. || tes selesai [1-4] => {answers} answers: fixes only. || tes selesai [5+] => {answers} answers: give a range.\n---\nAsk.\n",
+        encoding="utf-8",
+    )
+    library.set_enabled("mock-interview", True)
+    start = ["Mock OPI, level 2"]
+    assert library.exact_note("tes selesai", start) == "Nothing to rate."
+    assert library.exact_note("tes selesai", start + ["a", "b"]) == "2 answers: fixes only."
+    assert library.exact_note("Tes selesai!", start + list("abcdefghij")) == "10 answers: give a range."
+    assert library.exact_note("tes selesai [5+]", start) == ""

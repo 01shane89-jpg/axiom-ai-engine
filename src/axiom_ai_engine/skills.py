@@ -52,13 +52,32 @@ def _phrase(text: str) -> str:
     return " ".join(_NON_WORD.sub(" ", str(text or "").lower()).split())
 
 
+_COUNT = re.compile(r"\[\s*(\d+)\s*(?:(-)\s*(\d+)?|(\+))?\s*\]\s*$")
+
+
 def parse_exact(value: str) -> tuple[tuple[str, str], ...]:
+    """'PHRASE => NOTE' pairs. A phrase may end in an answer-count range, '[0]', '[1-4]' or '[5+]':
+    that pair is used only when the count is in range, so the model gets only the branch that
+    applies (with all three branches in one note it gave the no-answers reply after 2 answers)."""
     pairs = []
     for part in str(value or "").split("||")[:10]:
         phrase, _arrow, note = part.partition("=>")
+        count = _COUNT.search(phrase)
+        bounds = ""
+        if count:
+            low, dash, high, plus = count.groups()
+            bounds = f"[{low}-{'' if (plus or (dash and not high)) else (high or low)}]"
+            phrase = phrase[: count.start()]
         if _arrow and 2 <= len(_phrase(phrase)) <= 60 and note.strip():
-            pairs.append((_phrase(phrase), note.strip()[:400]))
+            pairs.append((_phrase(phrase) + bounds, note.strip()[:500]))
     return tuple(pairs)
+
+
+def _in_range(bounds: str, count: int) -> bool:
+    if not bounds:
+        return True
+    low, _dash, high = bounds.strip("[]").partition("-")
+    return int(low) <= count and (not high or count <= int(high))
 
 
 def parse_skill(text: str) -> tuple[dict[str, str], str]:
@@ -177,14 +196,20 @@ class SkillLibrary:
         if not said:
             return ""
         for skill in self.enabled():
+            answers = None
             for phrase, note in skill.exact:
-                if said == phrase:
-                    return note.replace("{answers}", str(self._answers_since(skill, earlier)))
+                bare, _bracket, bounds = phrase.partition("[")
+                if said != bare:
+                    continue
+                if answers is None:
+                    answers = self._answers_since(skill, earlier)
+                if _in_range("[" + bounds if bounds else "", answers):
+                    return note.replace("{answers}", str(answers))
         return ""
 
     @staticmethod
     def _answers_since(skill: Skill, earlier: list[str] | tuple[str, ...]) -> int:
-        ends = {phrase for phrase, _note in skill.exact}
+        ends = {phrase.partition("[")[0] for phrase, _note in skill.exact}
         count = 0
         for message in reversed(list(earlier)):
             words = " " + _phrase(message) + " "
