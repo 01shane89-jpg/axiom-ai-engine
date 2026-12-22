@@ -46,3 +46,25 @@ def test_quotes_match_without_case_or_punctuation_and_an_answer_without_problems
     answer = 'Opinion: shown ("menurut saya, media sosial lebih banyak manfaatnya")'
     said = ["Menurut saya media sosial lebih banyak manfaatnya, karena orang bisa berbicara."]
     assert check_quotes(answer, said) == (answer, 0)
+
+
+def test_the_first_shown_is_the_verdict_and_a_task_line_with_you_said_stays():
+    said = ["mock opi", "Saya baik.", "Rumah saya kecil."]
+    answer = "\n".join([
+        "**Tasks:**",
+        "1. **Past event in order:** not shown",
+        '2. **Description:** You said, "Rumah saya kecil." (shown)',
+        '3. **Future plans:** You said, "Apa rencana Anda untuk lima tahun ke depan?" (shown)',
+        '- Imagined situation: shown ("Seandainya Anda menjadi wali kota?" - not shown in your answer)',
+        '- Opinion: not shown ("Apa pendapat Anda?")',
+    ])
+    checked, changed = check_quotes(answer, said)
+    assert changed == 2
+    assert checked.split("\n") == [
+        "**Tasks:**",
+        "1. **Past event in order:** not shown",
+        '2. **Description:** You said, "Rumah saya kecil." (shown)',
+        "3. **Future plans:** not shown",
+        "- Imagined situation: not shown",
+        '- Opinion: not shown ("Apa pendapat Anda?")',
+    ]

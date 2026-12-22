@@ -24,8 +24,7 @@ import re
 _QUOTE = re.compile(r'"([^"\n]{2,400})"|\u201c([^\u201d\n]{2,400})\u201d')
 _GAP = re.compile(r"\.\.\.|\u2026")
 _NON_WORD = re.compile(r"[^\w]+")
-_SHOWN = re.compile(r"(?<![\w-])shown\b", re.IGNORECASE)
-_NOT_SHOWN = re.compile(r"\bnot\s+shown\b", re.IGNORECASE)
+_VERDICT = re.compile(r"\b(not\s+)?shown\b", re.IGNORECASE)
 _YOU_SAID = re.compile(r"\byou said\b", re.IGNORECASE)
 _FOLLOW = re.compile(r"^\W*(better|why)\b", re.IGNORECASE)
 _FIXES = re.compile(r"^[\W\d]*fixes\b\W*(?::\W*)?$", re.IGNORECASE)
@@ -77,6 +76,19 @@ def check_quotes(answer: str, said: list[str], codes: tuple[str, ...] = ()) -> t
         if dropping and _FOLLOW.match(line) and not _YOU_SAID.search(line):
             continue
         dropping = False
+        verdict = _VERDICT.search(line)
+        if verdict:
+            # A task line: its first "shown"/"not shown" is the verdict ("shown (\"...\" - not
+            # shown in your answer)" is a shown line). A shown line's quote, wherever it sits,
+            # must be the person's; a "You said" inside a task line is still a task line.
+            if not verdict.group(1):
+                quote = _first_quote(line)
+                if quote is not None and not _found(quote, plain_said):
+                    out.append(_not_shown(line))
+                    changed += 1
+                    continue
+            out.append(line)
+            continue
         said_at = _YOU_SAID.search(line)
         if said_at:
             quote = _first_quote(line[said_at.end():])
@@ -85,17 +97,17 @@ def check_quotes(answer: str, said: list[str], codes: tuple[str, ...] = ()) -> t
                 changed += 1
                 dropping = True
                 continue
-        shown_at = _SHOWN.search(line)
-        if shown_at and not _NOT_SHOWN.search(line):
-            quote = _first_quote(line[shown_at.end():])
-            if quote is not None and not _found(quote, plain_said):
-                out.append(line[: shown_at.start()] + "not shown")
-                changed += 1
-                continue
         out.append(line)
     if changed:
         out = _fill_empty_fixes(out)
     return "\n".join(out), changed
+
+
+def _not_shown(line: str) -> str:
+    """Keep the task's label (the text before its first quote or "shown") and say "not shown"."""
+    cut = min(index for index in (line.find('"'), line.find("\u201c"), _VERDICT.search(line).start()) if index >= 0)
+    head = re.sub(r"(\byou said\b|[\s,(:-])*$", "", line[:cut], flags=re.IGNORECASE).rstrip()
+    return f"{head} not shown" if head.endswith(":") or head.endswith("**") else f"{head}: not shown"
 
 
 def _fill_empty_fixes(lines: list[str]) -> list[str]:
