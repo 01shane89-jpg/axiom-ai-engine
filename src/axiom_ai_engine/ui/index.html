@@ -206,6 +206,12 @@
       <label class="check"><input id="remote_frees_gpu" type="checkbox"> While it answers, unload this computer's chat model to free the graphics card (it reloads by itself when the other computer is away)</label>
       <p id="remote-status" class="hint" role="status"></p>
     </section>
+    <section class="card" id="share-card">
+      <h3>Same on all your computers</h3>
+      <label class="check"><input id="share_preferences" type="checkbox"> Keep Sam's voice, name and how she answers the same on every computer that runs her</label>
+      <p class="hint">Uses a small file in your memory vault, which OneDrive copies between computers. The newest change wins. It never holds the model key, addresses, model files, graphics-card or face settings, or folders.</p>
+      <p id="share-status" class="hint" role="status"></p>
+    </section>
     <section class="card" id="claude-card">
       <h3>Messages to Claude</h3>
       <p class="hint">Say "tell Claude…" or "ask Claude…". You see the exact words and send them yourself, every time. Only those words leave this computer. A message from Sam never counts as your approval. Off while Sam is locked.</p>

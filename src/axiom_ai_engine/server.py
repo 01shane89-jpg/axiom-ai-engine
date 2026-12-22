@@ -37,6 +37,7 @@ from .face_live import FaceError, LiveFace
 from .claude_line import ClaudeLine
 from .guard import Guard, GuardError, safe_reply
 from .remote import FallbackClient, ModelKey, RemoteModel
+from .prefsync import PrefSync
 from .selfcheck import Hooks, OverlaySkills, SelfCheck
 from .hardware import detect
 from .jobs import GpuArbiter, Handler, JobError, JobQueue
@@ -180,6 +181,7 @@ class Services:
             ask_model=lambda messages: self.model_client(self.settings.load()).chat(messages).get("content") or "",
             can_run=self.idle_for_self_check, audit=self.audit.record))
         self.selfcheck.start_schedule()
+        self.prefsync = PrefSync(home, self.settings, self.audit.record)
 
     def model_client(self, settings: dict[str, Any]) -> Any:
         """The model to chat with: the other computer's when it is up (falling back to this
@@ -456,6 +458,7 @@ class Services:
             "guard": self.guard.status(),
             "remote_model": self.remote.status(),
             "model_key_set": self.model_key.is_set(),
+            "prefsync": self.prefsync.status(),
             "app": APP_NAME,
             "version": __version__,
             "settings": self.settings.load(),
@@ -859,10 +862,15 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
 
     @route("POST", "/api/settings")
     def post_settings(body: dict, query: dict) -> Any:
+        before = services.settings.load()
         try:
             saved = services.settings.update(body)
         except SettingsError as error:
             raise ApiError(400, str(error)) from error
+        try:
+            services.prefsync.publish(before, saved)  # your other computers pick it up
+        except OSError as error:
+            services.audit.record("preferences_sync_failed", error=type(error).__name__)
         if saved["voice_tts"] != "voicea":
             # Your own voice holds several GB of memory while it runs; free it when unused.
             services.tts.voicea.stop()
@@ -1426,5 +1434,6 @@ class AppServer:
 
     def stop(self) -> None:
         self.services.face.stop()
+        self.services.prefsync.stop()
         self.httpd.shutdown()
         self.httpd.server_close()
