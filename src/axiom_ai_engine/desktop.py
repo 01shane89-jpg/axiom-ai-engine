@@ -41,6 +41,8 @@ from uuid import uuid4
 
 from .safety import KEEP_HERE
 
+NO_ADDRESS = "I can't see which website this browser window is on, so I'm leaving it alone (some are off limits)."
+OWN_PAGE_SECONDS = 10.0
 AUTONOMY = ("risky", "every")
 MAX_CONTROLS = 90
 MAX_TEXT_CHARS = 2500
@@ -294,6 +296,11 @@ class Desktop:
     def is_own(self, window: Window) -> bool:
         return bool(self.own_site and window.app in BROWSERS and self._backend and window.pid == self._backend.own_pid(self._own_profile))
 
+    def _outside_title(self, window: Window) -> str:
+        """A title for chats that aren't private: a page can put anything in its title, so
+        her own window goes by the site's name only."""
+        return f"My own window for {self.own_site}" if self.is_own(window) else window.title
+
     def private(self) -> bool:
         """Has she used her own website in this chat? Then what was said stays on this computer."""
         return self._chat in self._private
@@ -380,7 +387,7 @@ class Desktop:
         if window.app in BROWSERS:
             address = self._backend.address(window) if self._backend and not window.minimized else None
             if address is None:
-                return "I can't see which website this browser window is on, so I'm leaving it alone (some are off limits)."
+                return NO_ADDRESS
             seen += "\n" + address.lower()
             # Only the sites themselves: a search for a site has its name in the address too.
             site = next(filter(None, (risky_site(line.split("?")[0].split("#")[0], risky) for line in address.splitlines())), "")
@@ -409,6 +416,12 @@ class Desktop:
             if window is None:
                 raise DesktopError("No other window is open.")
         reason = self._off_limits(window)
+        if reason == NO_ADDRESS and window_id and not window.minimized and self.is_own(window):
+            # On a busy computer her browser can take a while to say which page it shows.
+            wait_until(lambda: self._off_limits(window) != NO_ADDRESS, OWN_PAGE_SECONDS, 0.25)
+            reason = self._off_limits(window)
+            if reason == NO_ADDRESS:
+                reason = "My own window is still loading. It is not off limits: read it again in a moment, and don't guess what it shows."
         if reason:
             raise DesktopError(reason)
         if self.is_own(window):
@@ -497,7 +510,7 @@ class Desktop:
                     self._private.discard(self._chat)  # only its name so far
                 if POINTS_AT_SCREEN.search(text):
                     return self._do_read_window(self._backend, {"window": window.id}, None, stop)  # type: ignore[arg-type]
-                return {"window": window.id, "from_window": {"title": window.title[:150], "app": window.app}}, ""
+                return {"window": window.id, "from_window": {"title": self._outside_title(window)[:150], "app": window.app}}, ""
         except DesktopError:
             return {}, ""
 
@@ -518,7 +531,7 @@ class Desktop:
             if self._off_limits(window):
                 hidden += window.pid != os.getpid()
                 continue
-            rows.append({"window": window.id, "title": window.title[:120], "app": window.app, **({"mine": True} if self.is_own(window) else {}), **({"minimized": True} if window.minimized else {})})
+            rows.append({"window": window.id, "title": self._outside_title(window)[:120], "app": window.app, **({"mine": True} if self.is_own(window) else {}), **({"minimized": True} if window.minimized else {})})
         return {"from_window": rows[:30], "off_limits": hidden, "note": "Front to back: the first one is where the person is working."}, f"Looked at the open windows ({len(rows)})"
 
     def _do_read_window(self, backend: Backend, args: dict[str, Any], approve: Any, stop: Any) -> tuple[dict[str, Any], str]:
@@ -671,7 +684,9 @@ class Desktop:
             return self._open_own(backend, url, approve, stop)
         if self.private() and re.sub(r"^[a-z]+://[^/?#]+/?", "", url, flags=re.I):
             raise DesktopError("This chat holds things from my own website, so I only open plain addresses here, like https://example.com.")
-        self._ask(approve, f"Open {url}", "your web browser", risk_url(url), step=False)
+        # Even a plain address can be made up to carry words (words-from-here.example.com).
+        private = "this chat holds things from my own website, and even an address can carry words out" if self.private() else ""
+        self._ask(approve, f"Open {url}", "your web browser", risk_url(url) or private, step=False)
         self._ready(stop)
         backend.open_url(url)
         return {"ok": True}, f"Opened {urlsplit(url).hostname}"

@@ -546,6 +546,42 @@ def test_a_browser_that_just_started_gets_time_to_say_where_it_is():
     assert do("read_window", window=opened["window"])[0]["window"] == opened["window"]
 
 
+def test_her_window_still_loading_is_not_called_off_limits(monkeypatch):
+    backend, _, _, do = make_own()
+    opened = do("open_website", url="app.example.com")[0]["window"]
+    known, backend.address = backend.address, lambda window: None
+    monkeypatch.setattr("axiom_ai_engine.desktop.OWN_PAGE_SECONDS", 0.05)
+    with pytest.raises(DesktopError, match="still loading. It is not off limits"):
+        do("read_window", window=opened)
+    monkeypatch.setattr("axiom_ai_engine.desktop.OWN_PAGE_SECONDS", 5.0)
+    ready = time.monotonic() + 0.4
+    backend.address = lambda window: known(window) if time.monotonic() > ready else None
+    assert do("read_window", window=opened)[0]["window"] == opened
+
+
+def test_other_chats_get_only_the_name_of_her_window():
+    backend, _, desktop, do = make_own()
+    do("open_website", url="app.example.com")
+    window = next(item for item in backend.wins if item.handle == 109)
+    window.title = "Secret place - report"
+    backend.wins.insert(0, backend.wins.pop(backend.wins.index(window)))
+    desktop.begin("c2", "what's the weather")
+    front, listed = desktop.front("what's the weather")[0], do("list_windows")[0]
+    assert front["from_window"]["title"] == listed["from_window"][0]["title"] == "My own window for app.example.com"
+    assert "Secret" not in json.dumps([front, listed]) and not desktop.private()
+
+
+def test_a_private_chat_asks_before_any_other_website():
+    backend, ask, desktop, do = make_own("deny")
+    do("open_website", url="app.example.com")
+    with pytest.raises(DesktopError, match="was no"):
+        do("open_website", url="https://words-i-read.example.org")
+    assert "words-i-read" in ask.asked[0] and not any(step[0] == "open_url" for step in backend.done)
+    desktop.begin("c2", "")
+    do("open_website", url="https://example.org")  # other chats open plain addresses as before
+    assert len(ask.asked) == 1
+
+
 def test_what_she_read_there_goes_nowhere_else():
     backend, ask, desktop, do = make_own()
     do("list_windows")
@@ -624,9 +660,9 @@ def test_a_private_chat_stays_private_after_saving(app, monkeypatch):  # noqa: F
 
 
 def test_a_claim_to_have_remembered_is_corrected():
-    for text in ("I've remembered the button names for every chat.", "Done. I will remember that.", "Those are saved for every chat now."):
+    for text in ("I've remembered the button names for every chat.", "Done. I will remember that.", "Those are saved for every chat now.", "Those names are saved to memory.", "I will keep those names in mind for every chat."):
         assert claims_remembered(text), text
-    for text in ("I can't remember things in this chat.", "I don\u2019t remember.", "Nothing is saved for every chat here.", "The page has a Remember me box.", "It is saved in the plan."):
+    for text in ("I can't remember things in this chat.", "I don\u2019t remember.", "Nothing is saved for every chat here.", "The page has a Remember me box.", "It is saved in the plan.", "I will keep it short.", "Nothing was saved to memory."):
         assert not claims_remembered(text), text
 
 

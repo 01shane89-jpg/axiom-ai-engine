@@ -76,7 +76,7 @@ _CLAIMS = re.compile(
 NOT_SENT_NOTE = "Correction from the app: nothing was sent to Claude just now."
 
 
-_REMEMBERED = re.compile(r"\bI(?:['\u2019](?:ve|ll|m))?\b[^.!?\n]{0,20}\b(?:remember(?:ed|ing)?|memori[sz]ed?)\b|\b(?:remembered|saved)\b[^.!?\n]{0,40}\bfor every chat\b", re.IGNORECASE)
+_REMEMBERED = re.compile(r"\bI(?:['\u2019](?:ve|ll|m))?\b[^.!?\n]{0,20}\b(?:remember(?:ed|ing)?|memori[sz]ed?)\b|\b(?:remembered|saved)\b[^.!?\n]{0,40}\b(?:for every chat|(?:to|in) (?:my |the |your )?memory)\b|\bI(?:['\u2019]ll| will| can)\b[^.!?\n]{0,10}\bkeep\b[^.!?\n]{0,40}\b(?:in mind|for (?:every|future|later|other) chats?)\b", re.IGNORECASE)
 _NEGATED = re.compile(r"\b(?:not|never|nothing|cannot|unable)\b|n['\u2019]t\b", re.IGNORECASE)
 NOT_REMEMBERED_NOTE = "Correction from the app: nothing was remembered. What is in this chat stays in this chat."
 
