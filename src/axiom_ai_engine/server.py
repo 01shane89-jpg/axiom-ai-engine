@@ -246,13 +246,20 @@ class Services:
             "engine": self.engine.status(),
             "models": [asdict(entry) for entry in self.library.list()],
             "folders": [asdict(grant) for grant in self.folders.list()],
-            "conversations": self.conversations.list(),
+            "conversations": self._with_working(self.conversations.list()),
             "projects": self.projects.list(),
             "memory": self.memory.load(),
             "brain": self.brain.status(),
             "jobs": self.jobs.list()[:20],
             "switching": dict(self.switching),
         }
+
+    def _with_working(self, chats: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Mark chats that have an answer being written right now (the chat list shows a spinner)."""
+        for chat in chats:
+            run_id = self.active_by_conversation.get(chat["id"])
+            chat["working"] = bool(run_id and run_id in self.runs and not self.runs[run_id].done)
+        return chats
 
     def model_choices(self) -> dict[str, Any]:
         """Models the person can pick: the library, plus GGUF files found on this computer."""
