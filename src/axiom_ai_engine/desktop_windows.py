@@ -149,10 +149,16 @@ class WindowsBackend:
         return root.FindAllBuildCache(DESCENDANTS, condition, request)
 
     def address(self, window: Window) -> str | None:
-        """Every web address open in this browser window's pages (a page's own value is its address)."""
-        pages = self._find(self._element(window), [(P_TYPE, 50030)], (P_VALUE,))
-        seen = [str(pages.GetElement(i).GetCachedPropertyValue(P_VALUE) or "") for i in range(pages.Length)]
-        seen = [item for item in seen if ":" in item]
+        """Every web address open in this browser window's pages (a page's own value is its address).
+        A new browser window starts describing its page only once it is asked, so ask again for a moment."""
+        seen: list[str] = []
+
+        def answered() -> bool:
+            pages = self._find(self._element(window), [(P_TYPE, 50030)], (P_VALUE,))
+            seen[:] = [value for i in range(pages.Length) if ":" in (value := str(pages.GetElement(i).GetCachedPropertyValue(P_VALUE) or ""))]
+            return bool(seen)
+
+        wait_until(answered, 1.5, 0.2)
         return "\n".join(seen) or None
 
     # ---- reading ---------------------------------------------------------------------

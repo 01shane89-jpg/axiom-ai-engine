@@ -171,6 +171,18 @@ def test_high_risk_sites_are_never_opened_or_worked_in():
     do("type_text", control=ids["Address and search bar"], text="p.test reviews")  # a search is fine
     do("press", control=ids["Reviews"])
     assert [step[0] for step in backend.done] == ["type_text", "press"] and ask.asked == []
+    for focus in (Control("link", "More", "https://shop.test/more"), Control("box", "Address and search bar", "shop.test")):
+        backend.focus = focus
+        with pytest.raises(DesktopError, match="high-risk"):
+            do("press_keys", keys="enter", window="w2")
+    assert ask.asked == []
+    # In the background the cursor doesn't show, so the window comes forward before Enter.
+    backend.focus = None
+    backend.bring_to_front = lambda window: setattr(backend, "focus", Control("link", "More", "https://shop.test/more"))
+    with pytest.raises(DesktopError, match="high-risk"):
+        do("press_keys", keys="enter", window="w2")
+    ask.asked.clear()
+    backend.focus = None
     # The page went there by itself: she stops, and can't even read it.
     backend.site = "https://shop.example/basket\nhttps://shop.test/landing"
     for step in (dict(tool="read_window", window="w2"), dict(tool="press", control=ids["Reviews"])):

@@ -296,6 +296,12 @@ class Desktop:
         if site:
             raise DesktopError(RISKY_SITE.format(site))
 
+    def _safe_typed(self, value: str) -> None:
+        """Text in a browser box, which could be the address bar, or the address of a link."""
+        value = value.strip()
+        if value and not re.search(r"\s", value):
+            self._safe_site(value if "//" in value else "//" + value)
+
     def _working_window(self, args: dict[str, Any]) -> Window:
         """For keys and scrolling. Never quietly falls back to whatever is in front: if her
         window has closed, that would be the person's own work."""
@@ -429,9 +435,8 @@ class Desktop:
         if control.kind not in TAKES_TEXT:
             raise DesktopError(f"“{control.name[:60]}” is a {control.kind}, not a box to type in. To click it use press; for a sum use press_keys, like 48*7=.")
         replace = args.get("replace") is True
-        address = (text if replace else control.value + text).strip()
-        if window.app in BROWSERS and address and not re.search(r"\s", address):
-            self._safe_site(address if "//" in address else "//" + address)  # it could be going in the address bar
+        if window.app in BROWSERS:
+            self._safe_typed(text if replace else control.value + text)
         reason = "it replaces what is written there now" if replace and len(control.value.strip()) > 40 else ""
         if window.app in ASK_ALWAYS_APPS:
             reason = "it changes this computer's settings"
@@ -454,15 +459,18 @@ class Desktop:
         self._ask(approve, f"Press {combo} in {friendly(window)}", friendly(window), risk_keys(combo) or ("it changes this computer's settings" if window.app in ASK_ALWAYS_APPS else ""))
         self._ready(stop)
         window = self._window(window.id)
+        if window.app in BROWSERS and combo in ASK_KEYS and backend.focused(window) is None:
+            backend.bring_to_front(window)  # where the cursor is shows only in front, and Enter may follow a link
         self._check_focus(backend, window)
         backend.keys(window, combo)
         return {"ok": True}, f"Pressed {combo} in {friendly(window)}"
 
-    @staticmethod
-    def _check_focus(backend: Backend, window: Window) -> None:
+    def _check_focus(self, backend: Backend, window: Window) -> None:
         focused = backend.focused(window)
         if focused is not None and (focused.password or TERMINAL_NAME.search(focused.name)):
             raise DesktopError("The cursor is in a password box or a terminal, so I'm not pressing keys there.")
+        if focused is not None and window.app in BROWSERS:
+            self._safe_typed(focused.value)  # Enter would go there
 
     def _do_scroll(self, backend: Backend, args: dict[str, Any], approve: Any, stop: Any) -> tuple[dict[str, Any], str]:
         window = self._working_window(args)
