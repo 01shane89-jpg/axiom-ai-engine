@@ -38,6 +38,7 @@ from .claude_line import ClaudeLine
 from .guard import Guard, GuardError, safe_reply
 from .remote import FallbackClient, ModelKey, RemoteModel
 from .prefsync import PrefSync
+from .gpustat import local_gpus, remote_gpus, report_url
 from .selfcheck import Hooks, OverlaySkills, SelfCheck
 from .hardware import detect
 from .jobs import GpuArbiter, Handler, JobError, JobQueue
@@ -250,7 +251,22 @@ class Services:
         return rules_block(self.rules()) + memory_block(self.memory.load(), chat)
 
     def make_team(self, client: ChatClient, settings: dict[str, Any], remember: Callable[[str, str], str] | None, *, read_only: bool = False, skills: Any = None) -> AgentTeam:
-        return AgentTeam(client=client, folders=self.folders, files=self.files, commands=self.commands, audit=self.audit, settings=settings, skills=skills or self.skills, plugins=self.plugins, remember=remember, brain=self.brain, read_only=read_only, claude=self.claude)
+        return AgentTeam(client=client, folders=self.folders, files=self.files, commands=self.commands, audit=self.audit, settings=settings, skills=skills or self.skills, plugins=self.plugins, remember=remember, brain=self.brain, read_only=read_only, claude=self.claude, gpu=self.gpu_report)
+
+    def gpu_report(self) -> dict[str, Any]:
+        """Read-only: load, memory and temperature here and on the other computer."""
+        settings = self.settings.load()
+        here = local_gpus()
+        here["computer"] = "this computer"
+        url = report_url(settings.get("remote_model_url") or "", int(settings.get("remote_gpu_port") or 0))
+        if settings.get("remote_model_url") and not url:
+            other = {"gpus": [], "note": "The other computer's graphics report is switched off (port 0)."}
+        else:
+            other = remote_gpus(url, self.model_key.get())
+        remote = self.remote.status()
+        return {"this_computer": here, "other_computer": other,
+                "chat_model_on": "the other computer" if remote.get("state") == "up" else "this computer",
+                "this_computers_model_unloaded_for_the_other": bool(self.parked_for_remote)}
 
     # ---- self-check (see selfcheck.py) ----------------------------------------------------
     def _own_skills(self) -> dict[str, Path]:

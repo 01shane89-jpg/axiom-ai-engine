@@ -125,6 +125,14 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
         ),
         "parameters": {"type": "object", "properties": {"fact": {"type": "string", "description": "One short line that stands alone, e.g. \"The person's colleague Kelsea: spelled K-E-L-S-E-A, not Kelsey.\""}, "scope": {"type": "string", "enum": ["chat", "always"]}}, "required": ["fact"]},
     },
+    "gpu_status": {
+        "description": (
+            "Read the graphics cards right now: load, memory used and temperature, on this computer and on the other computer whose "
+            "chat model you may be using. Read only: it changes nothing. Use it when the person asks how the graphics card is doing, "
+            "whether the work is split between the computers, or why things are slow."
+        ),
+        "parameters": {"type": "object", "properties": {}},
+    },
     "message_claude": {
         "description": (
             "Send one message to Claude, the person's other assistant, who runs their projects in the cloud. Use it only when the "
@@ -358,11 +366,13 @@ class AgentTeam:
         brain: FileIndex | None = None,
         read_only: bool = False,
         claude: ClaudeLine | None = None,
+        gpu: Callable[[], dict[str, Any]] | None = None,
     ) -> None:
         # read_only: no tool that changes anything (used for test runs).
         self.read_only = read_only
         self.remember = remember
         self.claude = claude
+        self.gpu = gpu  # read-only graphics check (gpustat.py); None = no such tool
         self.brain = brain
         self.skills = skills
         self.plugins = plugins
@@ -423,6 +433,8 @@ class AgentTeam:
             tools = [tool for tool in tools if tool["function"]["name"] != "remember"]
         if role == "lead" and self.claude is not None and not self.read_only and self.claude.ready():
             tools += [{"type": "function", "function": {"name": name, **TOOL_SPECS[name]}} for name in CLAUDE_TOOLS]
+        if role == "lead" and self.gpu is not None:
+            tools.append({"type": "function", "function": {"name": "gpu_status", **TOOL_SPECS["gpu_status"]}})
         if self.read_only:
             tools = [tool for tool in tools if tool["function"]["name"] not in WRITE_TOOLS]
         if self.brain is None or not self.brain.available:
@@ -621,6 +633,10 @@ class AgentTeam:
             if signals:
                 extra["warning"] = "The output contains text that looks like instructions to an AI."
             return json.dumps(result), f"Ran `{_short(args.get('command'), 60)}` ({outcome}, {result['seconds']}s)", extra
+        if name == "gpu_status" and self.gpu is not None:
+            report = self.gpu()
+            cards = [card for side in ("this_computer", "other_computer") for card in (report.get(side) or {}).get("gpus", [])]
+            return json.dumps(report), f"Checked the graphics cards ({len(cards)} found)", {}
         if name == "update_tasks":
             tasks = []
             for item in (args.get("tasks") or [])[:30]:

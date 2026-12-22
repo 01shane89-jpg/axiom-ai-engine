@@ -37,6 +37,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # Keep personal choices (voice, names, how she answers) the same on every computer that
     # runs Sam, through a small file in the memory vault. Never keys, addresses or paths.
     "share_preferences": True,
+    # Port of the other computer's read-only graphics report (python -m axiom_ai_engine.gpustat
+    # serve). 0 = don't ask it. Same address as remote_model_url, same model key.
+    "remote_gpu_port": 8090,
     "theme": "light",  # light | gray | dark, the same three as OSAP
     # The assistant's own name (empty = no name). Used in chat and told to the model.
     "assistant_name": "Sam",
@@ -211,6 +214,12 @@ def validate_settings(value: dict[str, Any]) -> dict[str, Any]:
     for key in ("self_check", "self_improve", "remote_frees_gpu", "share_preferences"):
         if not isinstance(result[key], bool):
             raise SettingsError(f"{key} must be true or false.")
+    try:
+        result["remote_gpu_port"] = int(result.get("remote_gpu_port") or 0)
+    except (TypeError, ValueError):
+        raise SettingsError("remote_gpu_port must be a port number (0 = off).") from None
+    if not 0 <= result["remote_gpu_port"] <= 65535:
+        raise SettingsError("remote_gpu_port must be a port number (0 = off).")
     if not isinstance(result["avatar_face"], bool):
         raise SettingsError("avatar_face must be true or false.")
     runtime = str(result.get("avatar_face_runtime") or "").strip().strip('"')
