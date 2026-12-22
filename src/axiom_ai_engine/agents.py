@@ -1028,8 +1028,12 @@ def run_turn(team: AgentTeam, run: Run, history: list[dict[str, Any]], text: str
     user_message = {"role": "user", "content": text + skill_note(skills or []) + context_note(passages or []) + (voice_note(language) if voice else "")}
     if exact_note:
         # A switched-on playbook's own note for exactly this message goes last, after the voice
-        # note, so the model reads it right before it answers.
-        user_message["content"] += f"\n\n({exact_note})"
+        # note, so the model reads it right before it answers. It overrides the playbook's other
+        # steps (on the laptop a mock interview's own closing line won over it 5 times in 6).
+        user_message["content"] += f"\n\n(For exactly this message the playbook says, and this comes before its other steps: {exact_note})"
+    # Skills handed over with the message count as loaded: loading one again put its whole text
+    # after the message, and its general steps then won over the note above.
+    run.__dict__.setdefault("skills_loaded", set()).update(("lead", name) for name, _text in skills or [])
     messages = [{"role": "system", "content": system}, *history, user_message]
     run.asked = text
     run.emit("started")

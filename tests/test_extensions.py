@@ -266,3 +266,18 @@ def test_an_exact_note_can_carry_the_number_of_answers(home):
     chat = ["hello", "Mock OPI, level 2", "Saya tinggal di Jakarta.", "tes selesai", "Mock OPI again", "Saya lapar.", "Saya punya dua buku."]
     assert library.exact_note("Tes selesai.", chat) == "The person gave 2 answers."
     assert library.exact_note("tes selesai", []) == "The person gave 0 answers."
+
+
+def test_a_skill_handed_over_with_the_message_is_not_loaded_again(parts, home):
+    library = SkillLibrary(home)
+    call = {"content": "", "tool_calls": [{"id": "1", "name": "use_skill", "arguments": json.dumps({"name": "write-report"})}], "usage": {}}
+    client = ScriptedClient([call, answer("done")])
+    team = make_team(parts, client)
+    team.skills = library
+    run = Run("c000000000000")
+    saved = {}
+    from axiom_ai_engine.agents import run_turn
+    run_turn(team, run, [], "write a report", lambda finished, history: saved.update(history=history), skills=[("write-report", library.load("write-report"))], exact_note="Give the feedback now.")
+    result = json.loads(next(item["content"] for item in saved["history"] if item["role"] == "tool"))
+    assert "instructions" not in result and "Already loaded" in result["note"]
+    assert client.calls[0]["messages"][-1]["content"].endswith("this comes before its other steps: Give the feedback now.)")

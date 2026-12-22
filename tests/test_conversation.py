@@ -330,5 +330,5 @@ def test_a_playbook_note_for_an_exact_message_comes_last_and_is_not_saved(parts)
     client = ScriptedClient([answer("Your strongest answer was the beach story.")])
     run_turn(make_team(parts, client), Run("c000000000001"), [], "tes selesai", lambda finished, history: saved.update(history=history), voice=True, language="id", exact_note="The test is over. Give the feedback in English now.")
     sent = client.calls[0]["messages"][-1]["content"]
-    assert sent.startswith("tes selesai") and sent.endswith("(The test is over. Give the feedback in English now.)")
+    assert sent.startswith("tes selesai") and sent.endswith("this comes before its other steps: The test is over. Give the feedback in English now.)")
     assert saved["history"][0] == {"role": "user", "content": "tes selesai"}
