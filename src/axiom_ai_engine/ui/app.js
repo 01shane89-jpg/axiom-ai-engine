@@ -774,18 +774,23 @@ async function follow(runId) {
   $("messages").append(view.root);
   setBusy(true);
   let final = "";
-  // In conversation mode the answer is spoken sentence by sentence while it is still
-  // being written, so you hear the start of it as soon as possible.
-  const talking = convo.on;
+  // When the answer is to be spoken (conversation mode, or voice replies on for typed
+  // questions), it is spoken sentence by sentence while it is still being written, so you
+  // hear the start of it as soon as possible.
+  const talking = convo.on || Boolean(state.data?.settings?.voice_speak_replies);
+  const cut = () => convo.cutRun === runId;
   let draft = "";
   let said = 0;
   let speaking = false;
   const sayNew = () => {
     const [sentences, rest] = takeSentences(draft.slice(said));
-    if (!sentences.length) return;
+    const text = sentences.join(" ");
+    // Wait for more than a list number or a short heading: her face needs a few seconds
+    // of sound, and tiny pieces made her (and her voice) wait.
+    if (text.length < MIN_PIECE) return;
     said = draft.length - rest.length;
-    if (!speaking) { beginSpeech(); speaking = true; convoPhase("speaking"); }
-    addSpeech(sentences.join(" "));
+    if (!speaking) { beginSpeech(); speaking = true; if (convo.on) convoPhase("speaking"); }
+    addSpeech(text);
   };
   try {
     for (;;) {
@@ -794,7 +799,7 @@ async function follow(runId) {
         state.after = event.seq;
         if (event.type === "final") final = event.text;
         if (event.type === "error") AxiomAvatar.react("concerned");
-        if (talking && convo.on && convo.cutRun !== runId && event.type === "draft") { draft = event.text; sayNew(); }
+        if (talking && !cut() && event.type === "draft") { draft = event.text; sayNew(); }
         if (event.type === "draft_cleared") { draft = ""; said = 0; }
         view.add(event);
       }
@@ -809,23 +814,24 @@ async function follow(runId) {
   if (final) AxiomAvatar.react("pleased");
   setBusy(false);
   state.runId = null;
-  if (talking && convo.on && convo.cutRun === runId) {
-    // You talked over this answer: it was stopped and it is already listening to you.
+  if (talking && cut()) {
+    // You stopped or talked over this answer: nothing more of it is spoken.
     convo.cutRun = null;
-  } else if (talking && convo.on) {
+  } else if (talking) {
     // Speak whatever is left after the last whole sentence, then listen again.
     // The last draft holds the whole answer, so the rest is what follows the part said.
     const rest = draft ? draft.slice(said) : (speaking ? "" : final);
     if (rest.trim()) {
-      if (!speaking) { beginSpeech(); speaking = true; convoPhase("speaking"); }
+      if (!speaking) { beginSpeech(); speaking = true; if (convo.on) convoPhase("speaking"); }
       addSpeech(rest);
     }
-    if (speaking) await endSpeech();
-    if (convo.phase === "thinking" || convo.phase === "speaking") resumeListening();
-  } else if (final && state.data?.settings?.voice_speak_replies) {
-    speak(final);  // shows the text when her voice starts
+    const done = speaking ? endSpeech() : null;
+    if (convo.on) {
+      if (done) await done;
+      if (convo.phase === "thinking" || convo.phase === "speaking") resumeListening();
+    }
   } else revealAnswers();
-  if (talking && convo.on) revealAnswers();
+  if (talking && (!speaking || convo.on)) revealAnswers();
   await refresh();
   const current = state.data.conversations.find((chat) => chat.id === state.conversationId);
   if (current) $("chat-title").textContent = current.title;
@@ -1767,10 +1773,22 @@ function beginSpeech() {
   speechQueue.done = runSpeech(voice.speakToken);
 }
 
+// Pieces shorter than this are joined to a neighbour before they are spoken.
+const MIN_PIECE = 40;
+function joinShort(pieces) {
+  const out = [];
+  for (const piece of pieces) {
+    if (out.length && out[out.length - 1].length < MIN_PIECE) out[out.length - 1] += ` ${piece}`;
+    else out.push(piece);
+  }
+  if (out.length > 1 && out[out.length - 1].length < MIN_PIECE) out.splice(-2, 2, `${out[out.length - 2]} ${out[out.length - 1]}`);
+  return out;
+}
+
 function addSpeech(text) {
   if (speechQueue.closed || !String(text || "").trim()) return;
   // The server cleans the text for speaking (no markdown, links or code) and splits it.
-  speechQueue.pending.push(api("POST", "/api/voice/script", { text }).then((result) => result.chunks).catch(() => []));
+  speechQueue.pending.push(api("POST", "/api/voice/script", { text }).then((result) => joinShort(result.chunks || [])).catch(() => []));
   speechQueue.wake?.();
 }
 
@@ -1877,7 +1895,7 @@ function speak(text) {
 }
 // Stop speaking: in conversation mode the rest of this answer is also not spoken.
 function hushAnswer() {
-  if (convo.on && state.runId) convo.cutRun = state.runId;
+  if (state.runId) convo.cutRun = state.runId;
   stopSpeaking();
 }
 $("stop-speaking").addEventListener("click", hushAnswer);
