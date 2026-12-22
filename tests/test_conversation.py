@@ -212,6 +212,7 @@ def test_voice_flag_reaches_the_turn_through_the_api(app):  # noqa: F811
     for _ in range(50):
         if json.loads(request(server, "GET", f"/api/runs/{run_id}/events?after=0&wait=1")[1])["done"]:
             break
+        time.sleep(0.05)
     assert holder["client"].calls[0]["messages"][0]["content"].endswith(VOICE_RULES)
     # Only the true boolean turns it on.
     holder["client"] = ScriptedClient([answer("Hi.")])
