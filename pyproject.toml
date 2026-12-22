@@ -27,7 +27,7 @@ axiom-ai-engine = "axiom_ai_engine.app:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-axiom_ai_engine = ["ui/*", "skills_builtin/*/SKILL.md"]
+axiom_ai_engine = ["ui/*", "sealed_setup.sh", "skills_builtin/*/SKILL.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

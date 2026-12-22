@@ -30,7 +30,7 @@ from .brain import FileIndex
 from .audit import AuditLog
 from .commands import CommandRunner
 from .config import SettingsError, SettingsStore
-from .desktop import open_desktop
+from .desktop import DesktopError, clean_url, open_desktop
 from .engine import EngineError, EngineManager, list_external_models
 from .folders import FileTools, FolderError, FolderRegistry
 from .avatar import AvatarError, AvatarStore
@@ -39,6 +39,8 @@ from .claude_line import ClaudeLine
 from .guard import Guard, GuardError, safe_reply
 from .remote import FallbackClient, ModelKey, RemoteModel
 from .prefsync import PrefSync
+from .sealed_net import NetError
+from .sealed_vm import SealedBrowser, SealedError
 from .sysinfo import SystemInfo
 from .selfcheck import Hooks, OverlaySkills, SelfCheck
 from .hardware import detect
@@ -58,6 +60,7 @@ STATIC_FILES = {
     "/vad.js": ("vad.js", "text/javascript; charset=utf-8"),
     "/avatar.js": ("avatar.js", "text/javascript; charset=utf-8"),
     "/claude.js": ("claude.js", "text/javascript; charset=utf-8"),
+    "/sealed.js": ("sealed.js", "text/javascript; charset=utf-8"),
     "/sam.js": ("sam.js", "text/javascript; charset=utf-8"),
     "/assist.html": ("assist.html", "text/html; charset=utf-8"),
     "/assist.js": ("assist.js", "text/javascript; charset=utf-8"),
@@ -153,7 +156,8 @@ class Services:
         self.face = LiveFace(home)
         self.conversations = ConversationStore(home)
         self.guard = Guard(home)
-        self.desktop = open_desktop(locked=self.guard.locked, settings=self.settings.load, own_profile=str((home / "own-browser").resolve()))
+        self.sealed = SealedBrowser(home, self.settings.load, self.guard.locked, self.audit.record)
+        self.desktop = open_desktop(locked=self.guard.locked, settings=self.settings.load, own_profile=str((home / "own-browser").resolve()), sealed=self.sealed)
         self.desktop.guard_own()
         self.claude = ClaudeLine(home, self.guard.locked)
         self.projects = ProjectStore(home)
@@ -986,6 +990,27 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
         services.audit.record("claude_line_set_up", on=status["ready"])
         return status
 
+    @route("GET", "/api/sealed-browser")
+    def sealed_status(body: dict, query: dict) -> Any:
+        return services.sealed.status()
+
+    @route("POST", "/api/sealed-browser/(?P<action>setup|update|remove|cancel|close|open)")
+    def sealed_action(body: dict, query: dict, action: str) -> Any:
+        try:
+            if action == "open":
+                services.sealed.open(clean_url(body.get("url", "")))
+                services.audit.record("sealed_browser", action="open", ok=True)
+            elif action == "close":
+                services.sealed.close()
+                services.audit.record("sealed_browser", action="close", ok=True)
+            elif action == "cancel":
+                services.sealed.cancel()
+            else:
+                services.sealed.begin(action)
+        except (SealedError, NetError, DesktopError) as error:
+            raise ApiError(409, str(error)) from error
+        return services.sealed.status()
+
     @route("GET", "/api/claude-line/messages")
     def claude_line_messages(body: dict, query: dict) -> Any:
         return {"ready": services.claude.ready(), "messages": services.claude.messages()}
@@ -1501,5 +1526,6 @@ class AppServer:
     def stop(self) -> None:
         self.services.face.stop()
         self.services.prefsync.stop()
+        self.services.sealed.app_closing()
         self.httpd.shutdown()
         self.httpd.server_close()
