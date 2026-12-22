@@ -8,9 +8,11 @@ other web pages open in a browser can't drive the app.
 from __future__ import annotations
 
 import hmac
+import math
 import json
 import re
 import secrets
+import struct
 import threading
 from dataclasses import asdict
 from http import HTTPStatus
@@ -28,6 +30,8 @@ from .commands import CommandRunner
 from .config import SettingsError, SettingsStore
 from .engine import EngineError, EngineManager, list_external_models
 from .folders import FileTools, FolderError, FolderRegistry
+from .avatar import AvatarError, AvatarStore
+from .face_live import FaceError, LiveFace
 from .hardware import detect
 from .jobs import GpuArbiter, Handler, JobError, JobQueue
 from .llm import ChatClient, LLMError
@@ -43,6 +47,8 @@ STATIC_FILES = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/vad.js": ("vad.js", "text/javascript; charset=utf-8"),
+    "/avatar.js": ("avatar.js", "text/javascript; charset=utf-8"),
+    "/sam.js": ("sam.js", "text/javascript; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
     "/logo.png": ("logo.png", "image/png"),
     "/plex-sans.woff2": ("plex-sans.woff2", "font/woff2"),
@@ -59,9 +65,10 @@ SECURITY_HEADERS = {
 class RawResponse:
     """A route answer that is not JSON (spoken audio)."""
 
-    def __init__(self, payload: bytes, content_type: str) -> None:
+    def __init__(self, payload: bytes, content_type: str, headers: dict[str, str] | None = None) -> None:
         self.payload = payload
         self.content_type = content_type
+        self.headers = headers or {}
 
 
 RAW_UPLOAD_ROUTES = {"/api/voice/transcribe": ("audio/wav", MAX_AUDIO_BYTES)}
@@ -94,6 +101,8 @@ class Services:
         self.files = FileTools(self.folders, home / "backups")
         self.commands = CommandRunner(self.files)
         self.audit = AuditLog(home)
+        self.avatar = AvatarStore(home)
+        self.face = LiveFace(home)
         self.conversations = ConversationStore(home)
         self.projects = ProjectStore(home)
         vault = lambda: self.settings.load().get("memory_vault") or ""  # noqa: E731
@@ -105,7 +114,7 @@ class Services:
         self.engine = EngineManager(home, self.library)
         self.stt = SpeechToText(home)
         self.tts = TextToSpeech(home)
-        self.arbiter = GpuArbiter(self.engine.yield_gpu, self.engine.resume_after_gpu)
+        self.arbiter = GpuArbiter(self._yield_gpu, self.engine.resume_after_gpu)
         self.jobs = JobQueue(home, self.arbiter, job_handlers)
         self.evals = EvalRunner(home)
         self.runs: dict[str, Run] = {}
@@ -114,6 +123,12 @@ class Services:
         self._hardware: dict[str, Any] | None = None
         self.switching: dict[str, str] = {}
         self.client_factory = client_factory or (lambda url, model, settings: ChatClient(url, model, temperature=settings["temperature"], max_tokens=settings["max_output_tokens"], thinking=settings["model_thinking"]))
+
+    def _yield_gpu(self) -> bool:
+        """A job needs the graphics card: Sam's face lets go of it too (the window starts it
+        again once the job is done)."""
+        self.face.stop()
+        return self.engine.yield_gpu()
 
     def rules(self) -> str:
         """The person's standing rules note from the vault ('' when there is none)."""
@@ -398,6 +413,113 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
     @route("GET", "/api/state")
     def get_state(body: dict, query: dict) -> Any:
         return services.state()
+
+    @route("GET", "/api/avatar")
+    def get_avatar(body: dict, query: dict) -> Any:
+        return services.avatar.load()
+
+    @route("POST", "/api/avatar")
+    def set_avatar(body: dict, query: dict) -> Any:
+        try:
+            kind = services.avatar.set_from(str(body.get("path") or ""))
+        except AvatarError as error:
+            raise ApiError(400, str(error)) from error
+        services.audit.record("avatar_picture_set", kind=kind)
+        return services.avatar.load()
+
+    @route("DELETE", "/api/avatar")
+    def remove_avatar(body: dict, query: dict) -> Any:
+        services.avatar.remove()
+        services.audit.record("avatar_picture_removed")
+        return services.avatar.load()
+
+    def face_session(body: dict, query: dict) -> str:
+        value = body.get("session") if body else (query.get("session") or [""])[0]
+        if not isinstance(value, str) or not re.fullmatch(r"f[0-9a-f]{16}", value):
+            raise ApiError(400, "Unknown face session.")
+        return value
+
+    def face_call(function: Callable[[], Any]) -> Any:
+        try:
+            return function()
+        except FaceError as error:
+            raise ApiError(409, str(error)) from error
+
+    @route("GET", "/api/face/status")
+    def face_status(body: dict, query: dict) -> Any:
+        settings = services.settings.load()
+        return {**services.face.status(), "enabled": settings["avatar_face"], "runtime": settings["avatar_face_runtime"]}
+
+    @route("POST", "/api/face/start")
+    def face_start(body: dict, query: dict) -> Any:
+        settings = services.settings.load()
+        if not settings["avatar_face"]:
+            raise ApiError(409, "Sam's live face is off. Turn it on in Settings > Avatar.")
+        if services.arbiter.busy_with():
+            raise ApiError(409, "A job is using the graphics card. Sam's face comes back when it is done.")
+        status = face_call(lambda: services.face.start(settings))
+        services.audit.record("face_started")
+        return status
+
+    @route("POST", "/api/face/stop")
+    def face_stop(body: dict, query: dict) -> Any:
+        services.face.stop()
+        services.audit.record("face_stopped")
+        return services.face.status()
+
+    @route("GET", "/api/face/still")
+    def face_still(body: dict, query: dict) -> Any:
+        still = services.face.still
+        if not still:
+            raise ApiError(409, "Sam's face is not ready yet.")
+        return RawResponse(still, "image/jpeg")
+
+    @route("GET", "/api/face/idle")
+    def face_idle(body: dict, query: dict) -> Any:
+        frames = list(services.face.idle)
+        return RawResponse(b"".join(struct.pack("<I", len(jpg)) + jpg for jpg in frames), "application/octet-stream")
+
+    @route("POST", "/api/face/begin")
+    def face_begin(body: dict, query: dict) -> Any:
+        return {"session": face_call(services.face.begin)}
+
+    @route("POST", "/api/face/end")
+    def face_end(body: dict, query: dict) -> Any:
+        session = face_session(body, query)
+        pieces = body.get("pieces")
+        if pieces is not None and (not isinstance(pieces, int) or isinstance(pieces, bool) or not 0 <= pieces <= 10000):
+            raise ApiError(400, "pieces must be a whole number.")
+        face_call(lambda: services.face.end(session, pieces))
+        return {"ok": True}
+
+    @route("POST", "/api/face/cancel")
+    def face_cancel(body: dict, query: dict) -> Any:
+        session = face_session(body, query) if body.get("session") else ""
+        face_call(lambda: services.face.cancel(session))
+        return {"ok": True}
+
+    @route("POST", "/api/face/clock")
+    def face_clock(body: dict, query: dict) -> Any:
+        session = face_session(body, query)
+        try:
+            seconds = float(body.get("t", 0))
+        except (TypeError, ValueError) as error:
+            raise ApiError(400, "t must be a number.") from error
+        if not math.isfinite(seconds) or seconds < 0:
+            raise ApiError(400, "t must be a number.")
+        face_call(lambda: services.face.clock(session, seconds))
+        return {"ok": True}
+
+    @route("GET", "/api/face/frames")
+    def face_frames(body: dict, query: dict) -> Any:
+        session = face_session({}, query)
+        try:
+            after = int((query.get("after") or ["-1"])[0])
+        except ValueError as error:
+            raise ApiError(400, "after must be a whole number.") from error
+        data, info = face_call(lambda: services.face.frames(session, after))
+        return RawResponse(data, "application/octet-stream", {
+            "X-Face-Done": "1" if info["done"] else "0", "X-Face-Total": str(info["total"]), "X-Face-Planned": str(info["planned"])})
 
     @route("GET", "/api/tests")
     def tests_overview(body: dict, query: dict) -> Any:
@@ -756,11 +878,25 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
                 if not KOKORO_NAME.match(name):
                     raise ApiError(400, "Kokoro voice names look like 'af_heart'.")
                 settings["voice_kokoro_voice"] = name
+        face = body.get("face")
+        if face is not None and (not isinstance(face, dict) or not isinstance(face.get("session"), str) or not isinstance(face.get("seq"), int)):
+            raise ApiError(400, "face must be {session, seq}.")
         try:
             audio = services.tts.synthesize(str(body.get("text") or ""), settings)
         except VoiceError as error:
+            if face:
+                services.face.skip(face["session"], face["seq"])
             raise ApiError(400, str(error)) from error
-        return RawResponse(audio, "audio/wav")
+        if not face:
+            return RawResponse(audio, "audio/wav")
+        # Sam's face: pad the sound to whole video frames and hand it to her, in order.
+        # If her face can't take it, the voice still plays.
+        try:
+            padded, start, frames = services.face.feed(face["session"], face["seq"], audio)
+        except FaceError:
+            services.face.skip(face["session"], face["seq"])
+            return RawResponse(audio, "audio/wav")
+        return RawResponse(padded, "audio/wav", {"X-Face-Start": str(start), "X-Face-Frames": str(frames)})
 
     @route("GET", "/api/jobs")
     def list_jobs(body: dict, query: dict) -> Any:
@@ -787,10 +923,12 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
         def log_message(self, format: str, *args: Any) -> None:  # keep the console quiet
             return
 
-        def _send(self, status: int, payload: bytes, content_type: str) -> None:
+        def _send(self, status: int, payload: bytes, content_type: str, extra: dict[str, str] | None = None) -> None:
             self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(payload)))
+            for name, value in (extra or {}).items():
+                self.send_header(name, value)
             for name, value in SECURITY_HEADERS.items():
                 self.send_header(name, value)
             self.end_headers()
@@ -862,7 +1000,7 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
                     try:
                         answer = function(body, query, **match.groupdict())
                         if isinstance(answer, RawResponse):
-                            self._send(HTTPStatus.OK, answer.payload, answer.content_type)
+                            self._send(HTTPStatus.OK, answer.payload, answer.content_type, answer.headers)
                         else:
                             self._json(HTTPStatus.OK, answer)
                     except ApiError as error:
@@ -909,5 +1047,6 @@ class AppServer:
         self._thread.start()
 
     def stop(self) -> None:
+        self.services.face.stop()
         self.httpd.shutdown()
         self.httpd.server_close()

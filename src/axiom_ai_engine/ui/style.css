@@ -212,6 +212,12 @@ dialog { box-shadow: var(--shadow); }
 .add-plugin label:not(.check) { display: flex; flex-direction: column; gap: 4px; margin: 8px 0; }
 .add-plugin label.check { margin: 4px 0; }
 
+/* Avatar: a small badge in the top bar; "big" floats it over the top right of the chat. */
+.main { position: relative; }
+.avatar { flex: 0 0 auto; width: 48px; height: 48px; min-height: 0; padding: 0; border: 0; border-radius: 50%; background: #0B1620; box-shadow: 0 0 0 1px var(--line); }
+.avatar canvas { display: block; width: 100%; height: 100%; border-radius: 50%; }
+.avatar.big { position: absolute; top: 84px; right: 22px; width: 240px; height: 240px; z-index: 2; box-shadow: 0 0 0 1px var(--line), var(--shadow); }
+@media (max-width: 1100px) { .avatar.big { width: 150px; height: 150px; } }
 /* Conversation mode problems: big enough to notice from across the room. */
 .convo-alert { margin: 6px 16px 0; padding: 8px 12px; border-radius: 8px; border: 1px solid var(--bad); color: var(--bad); background: color-mix(in srgb, var(--bad) 10%, transparent); font-weight: 600; }
 
@@ -220,6 +226,45 @@ dialog { box-shadow: var(--shadow); }
 .tests-list summary { cursor: pointer; }
 .test-answer { white-space: pre-wrap; max-height: 16rem; overflow: auto; font-size: 0.8rem; }
 
+/* ---- Sam: live face panel (right column) and conversation stage ---------------------
+   Only active with body.sam-on, so the layout is unchanged when the live face is off. */
+.sam-panel { display: none; }
+body.sam-on .shell { grid-template-columns: 270px 1fr 340px; }
+body.sam-on .sam-panel { display: flex; flex-direction: column; min-height: 0; background: #050B14; color: #E6F1FA; border-left: 1px solid var(--line); }
+body.sam-on .topbar { flex-wrap: wrap; }
+.sam-face { position: relative; aspect-ratio: 9 / 10; overflow: hidden; background: #050B14; }
+.sam-face canvas, .stage-face canvas { width: 100%; height: 100%; object-fit: cover; object-position: center top; display: block; }
+.sam-face::after { content: ""; position: absolute; inset: auto 0 0 0; height: 28%; background: linear-gradient(to bottom, rgba(5,11,20,0), #050B14); pointer-events: none; }
+.sam-cap { flex: 1; overflow-y: auto; padding: 4px 18px 12px; }
+.sam-label { display: block; font-size: var(--fs-1); letter-spacing: .08em; text-transform: uppercase; color: #7FA9C9; margin-top: 10px; }
+.sam-cap p { margin: 4px 0 0; font-size: var(--fs-3); line-height: 1.45; }
+.sam-cap .sam-next { color: #8C9DAD; }
+.sam-bar { margin-top: auto; padding: 12px 16px 16px; border-top: 1px solid rgba(124,195,238,.18); display: flex; flex-direction: column; gap: 10px; }
+.sam-who { display: flex; align-items: center; gap: 8px; }
+.sam-who strong { font-size: var(--fs-4); }
+.sam-state { font-size: var(--fs-2); color: #8C9DAD; }
+.sam-state[data-sam-state="error"] { color: #FF9F8A; }
+body.sam-speaking .sam-state { color: #7CC3EE; }
+.sam-wave { display: inline-flex; gap: 3px; align-items: center; height: 18px; margin-left: auto; }
+.sam-wave i { width: 3px; height: 4px; border-radius: 2px; background: #7CC3EE; opacity: .5; }
+body.sam-speaking .sam-wave i { animation: sam-wave 0.9s ease-in-out infinite; opacity: 1; }
+.sam-wave i:nth-child(2n) { animation-delay: -.3s; } .sam-wave i:nth-child(3n) { animation-delay: -.6s; }
+@keyframes sam-wave { 0%, 100% { height: 4px; } 50% { height: 16px; } }
+@media (prefers-reduced-motion: reduce) { body.sam-speaking .sam-wave i { animation: none; height: 10px; } }
+.sam-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.sam-panel .ghost { color: #E6F1FA; border-color: rgba(124,195,238,.35); background: transparent; }
+mark.saying { background: var(--accent-soft); color: inherit; border-radius: 3px; padding: 0 1px; }
+
+/* Conversation mode with the live face: Sam big over the chat. */
+.convo-stage { position: absolute; inset: 0; z-index: 2; display: flex; flex-direction: column; align-items: center; background: radial-gradient(ellipse at 50% 30%, #0B1C2E 0%, #050B14 70%); color: #E6F1FA; padding: 18px 22px 22px; }
+.convo-stage[hidden] { display: none; }
+.stage-face { width: min(62vh, 92%); aspect-ratio: 9 / 10; -webkit-mask-image: radial-gradient(ellipse 60% 62% at 50% 42%, #000 60%, transparent 100%); mask-image: radial-gradient(ellipse 60% 62% at 50% 42%, #000 60%, transparent 100%); }
+.stage-cap { max-width: 760px; text-align: center; margin-top: 8px; min-height: 5.5em; }
+.stage-cap .now { font-size: var(--fs-5); line-height: 1.4; margin: 0; }
+.stage-cap .next { color: #8C9DAD; margin: 8px 0 0; }
+.stage-bar { margin-top: auto; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; justify-content: center; }
+.convo-stage .ghost { color: #E6F1FA; border-color: rgba(124,195,238,.35); background: transparent; }
+body.stage-on .sam-face { visibility: hidden; }
 /* chat menu (right-click or ⋯), sections, pinned, archived, unread, undo toast */
 .side-list li > button.more { opacity: 0; }
 .side-list li:hover > button.more, .side-list li:focus-within > button.more, .side-list li > button.more[aria-expanded="true"] { opacity: 1; }

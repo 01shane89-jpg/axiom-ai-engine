@@ -72,12 +72,13 @@ def test_full_turn_through_the_api(app, workspace):
     services.engine.external_url = "http://127.0.0.1:9"
     conversation = json.loads(request(server, "POST", "/api/conversations", {})[1])
     run_id = json.loads(request(server, "POST", f"/api/conversations/{conversation['id']}/messages", {"text": "fix add"})[1])["run_id"]
-    done = False
-    for _ in range(50):
-        result = json.loads(request(server, "GET", f"/api/runs/{run_id}/events?after=0&wait=1")[1])
-        if result["done"]:
-            done = True
-            break
+    # Wait by the clock, not by a count of requests: with after=0 the server answers at
+    # once while there are events, so a slow test machine ran out of tries mid-turn.
+    done, deadline = False, time.monotonic() + 30
+    while not done and time.monotonic() < deadline:
+        done = json.loads(request(server, "GET", f"/api/runs/{run_id}/events?after=0&wait=1")[1])["done"]
+        if not done:
+            time.sleep(0.05)
     assert done
     time.sleep(0.2)
     changes = json.loads(request(server, "GET", f"/api/runs/{run_id}/changes")[1])["changes"]

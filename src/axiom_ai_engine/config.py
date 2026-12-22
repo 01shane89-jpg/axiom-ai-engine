@@ -50,6 +50,11 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # Load the chat model when the app opens, so chat and conversation mode answer at once.
     "engine_autostart": True,
     "memory_vault": "",
+    # Sam's live face: a folder on this computer with the face runtime (Ditto, its model
+    # files and her picture), for example C:\\AXIOM\\avatar-ditto. Nothing of it is in this
+    # repository. Off by default: it needs about 1.3 GB of graphics memory.
+    "avatar_face": False,
+    "avatar_face_runtime": "",
     # A note in the memory vault with standing rules: how the person wants work done.
     # Its text goes into the lead's instructions on every turn. Empty = no rules note.
     "rules_note": "Sam Rules.md",
@@ -176,6 +181,17 @@ def validate_settings(value: dict[str, Any]) -> dict[str, Any]:
         raise SettingsError("auto_context must be true or false.")
     if not isinstance(result["engine_autostart"], bool):
         raise SettingsError("engine_autostart must be true or false.")
+    if not isinstance(result["avatar_face"], bool):
+        raise SettingsError("avatar_face must be true or false.")
+    runtime = str(result.get("avatar_face_runtime") or "").strip().strip('"')
+    if len(runtime) > 1024 or "\x00" in runtime:
+        raise SettingsError("avatar_face_runtime is not a valid path.")
+    if runtime:
+        folder = Path(runtime).expanduser()
+        if not folder.is_absolute() or not folder.is_dir():
+            raise SettingsError("The face runtime must be the full path of a folder that exists (for example C:\\AXIOM\\avatar-ditto).")
+        runtime = str(folder)
+    result["avatar_face_runtime"] = runtime
     vault = str(result.get("memory_vault") or "").strip().strip('"')
     if len(vault) > 1024 or "\x00" in vault:
         raise SettingsError("memory_vault is not a valid path.")
