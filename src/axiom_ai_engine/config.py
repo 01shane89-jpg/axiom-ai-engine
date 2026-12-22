@@ -73,6 +73,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # repository. Off by default: it needs about 1.3 GB of graphics memory.
     "avatar_face": False,
     "avatar_face_runtime": "",
+    # How much her face shows the mood of what she says (0 = today's calm face, 1 = full).
+    "avatar_face_moods": 0.5,
     # A note in the memory vault with standing rules: how the person wants work done.
     # Its text goes into the lead's instructions on every turn. Empty = no rules note.
     "rules_note": "Sam Rules.md",
@@ -238,6 +240,13 @@ def validate_settings(value: dict[str, Any]) -> dict[str, Any]:
             raise SettingsError("The face runtime must be the full path of a folder that exists (for example C:\\AXIOM\\avatar-ditto).")
         runtime = str(folder)
     result["avatar_face_runtime"] = runtime
+    try:
+        moods = float(result.get("avatar_face_moods", 0.5))
+    except (TypeError, ValueError):
+        raise SettingsError("avatar_face_moods must be a number from 0 to 1.") from None
+    if not 0 <= moods <= 1:
+        raise SettingsError("avatar_face_moods must be a number from 0 to 1.")
+    result["avatar_face_moods"] = moods
     vault = str(result.get("memory_vault") or "").strip().strip('"')
     if len(vault) > 1024 or "\x00" in vault:
         raise SettingsError("memory_vault is not a valid path.")
