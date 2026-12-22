@@ -999,7 +999,13 @@ async function saveModelKey(key) {
     $("settings-error").textContent = "";
   } catch (error) { $("settings-error").textContent = error.message; }
 }
-$("model-key-save").addEventListener("click", () => saveModelKey($("model-key").value));
+// One button saves both: the address (with the rest of Settings) and, if typed, the key.
+$("model-key-save").addEventListener("click", async () => {
+  if (!(await saveSettings())) return;
+  if ($("model-key").value) await saveModelKey($("model-key").value);
+  renderRemoteStatus();
+  if (!$("settings-error").textContent) flashSaved();
+});
 $("model-key-clear").addEventListener("click", () => saveModelKey(""));
 $("external-model-load").addEventListener("click", async () => {
   try {
@@ -1056,6 +1062,21 @@ async function saveSettings() {
     renderSpeakToggle();
     return true;
   } catch (error) { $("settings-error").textContent = error.message; return false; }
+}
+// Enter in a Settings box saves (a plain form would press Close, the first button, and lose the change).
+$("settings-form").addEventListener("keydown", async (event) => {
+  if (event.key !== "Enter" || event.isComposing || event.shiftKey) return;
+  const field = event.target;
+  if (!(field instanceof HTMLInputElement) || ["checkbox", "radio", "button", "submit"].includes(field.type)) return;
+  event.preventDefault();
+  if (field.id.startsWith("guard")) return;  // PIN boxes: their own buttons, never a Settings save
+  if (field.id === "model-path") { $("model-add").click(); return; }
+  if (field.id === "model-key" || field.id === "remote_model_url" || field.id === "remote_model_name") { $("model-key-save").click(); return; }
+  if (await saveSettings()) flashSaved();
+});
+function flashSaved() {
+  $("settings-saved").textContent = "Saved.";
+  setTimeout(() => { $("settings-saved").textContent = ""; }, 2500);
 }
 $("settings-save").addEventListener("click", async (event) => {
   event.preventDefault();

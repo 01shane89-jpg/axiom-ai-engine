@@ -151,6 +151,12 @@ label.choice { flex-direction: row; align-items: baseline; gap: 8px; color: var(
 .error { color: var(--bad); min-height: 1em; margin: 6px 0; }
 dialog textarea { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; color: var(--text); resize: vertical; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+/* Settings is long: keep Save in view at the bottom while scrolling. */
+#settings-dialog .dialog-actions { position: sticky; bottom: -20px; background: var(--panel); border-top: 1px solid var(--line); padding: 10px 0 12px; margin-bottom: -20px; z-index: 2; align-items: center; }
+#settings-dialog .dialog-actions .error { margin: 0 auto 0 0; }
+#settings-dialog .dialog-actions .error:empty { display: none; }
+.saved-note { color: var(--good, var(--muted)); font-size: var(--fs-2); margin: 0 auto 0 0; }
+.saved-note:empty { display: none; }
 .changes ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
 
 /* ---- voice ---- */
