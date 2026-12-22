@@ -154,6 +154,8 @@ class Services:
         self.model_key = ModelKey(home)
         self.engine.key = self.model_key.get
         self.remote = RemoteModel(self.settings.load, self.model_key)
+        self.remote.on_check = self._remote_checked
+        self.parked_for_remote = False  # this computer's model was unloaded for the other's
         self.stt = SpeechToText(home)
         self.tts = TextToSpeech(home)
         self.arbiter = GpuArbiter(self._yield_gpu, self.engine.resume_after_gpu)
@@ -182,7 +184,7 @@ class Services:
         computer's own if it stops answering), otherwise this computer's."""
 
         def local() -> Any:
-            if self.engine.status()["state"] != "ready":
+            if self.engine.status()["state"] != "ready" and not self._reload_after_remote(wait=True):
                 return None
             return self.client_factory(self.engine.base_url, self.engine.model_name or "local", settings)
 
@@ -190,6 +192,39 @@ class Services:
             primary = self.client_factory(self.remote.url, self.remote.model or "local", settings)
             return FallbackClient(primary, local, self.remote.mark_down)
         return self.client_factory(self.engine.base_url, self.engine.model_name or "local", settings)
+
+    def _remote_checked(self, state: str) -> None:
+        """Free this computer's graphics card while the other computer answers, and load
+        this computer's model again when that one is away."""
+        settings = self.settings.load()
+        if state == "up":
+            busy = any(not run.done for run in list(self.runs.values())) or self.evals.busy()
+            if (settings.get("remote_frees_gpu") and self.engine.mode == "managed" and not busy
+                    and self.engine.status()["state"] in ("starting", "ready")):
+                self.engine.stop()
+                self.parked_for_remote = True
+                self.audit.record("engine_parked_for_remote")
+        elif self.parked_for_remote:
+            self._reload_after_remote()
+
+    def _reload_after_remote(self, *, wait: bool = False, timeout: float = 180) -> bool:
+        """Load this computer's own model again after it was unloaded for the other one.
+        With wait, returns once it is ready (True) or failed (False)."""
+        if not self.parked_for_remote and self.engine.status()["state"] not in ("starting",):
+            return self.engine.status()["state"] == "ready"
+        if self.parked_for_remote:
+            self.parked_for_remote = False
+            self.engine.start(self.settings.load())
+            self.audit.record("engine_reloaded_after_remote")
+        if not wait:
+            return False
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            state = self.engine.status()["state"]
+            if state in ("ready", "failed", "stopped", "paused"):
+                return state == "ready"
+            time.sleep(0.25)
+        return False
 
     def chat_ready(self) -> bool:
         return self.remote.up() or self.engine.status()["state"] == "ready"

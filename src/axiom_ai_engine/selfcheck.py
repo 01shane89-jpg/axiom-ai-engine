@@ -1,6 +1,6 @@
 """Sam checks herself, and gets better at her own playbooks, without being asked.
 
-Once a day, after a set hour and only while the computer is idle, she:
+Once a day, in the three hours from a set hour, and only while the computer is idle, she:
   1. checks her health (model, settings, voice, memory vault, skills, tests, disk), then
   2. runs her test set and compares the score with her last check, and then
   3. (if allowed) tries ONE improved version of ONE of the person's own playbooks.
@@ -51,6 +51,7 @@ def _protected(line: str) -> bool:
 
 RETRY_DAYS = 7          # don't try the same playbook again for a week
 KEEP_REPORTS = 60
+WINDOW_HOURS = 3        # the daily check may start only in these hours after self_check_hour
 MIN_TESTS = 2           # a playbook needs at least this many tests to be tuned against
 
 IMPROVE_PROMPT = """You improve one playbook: the instructions an assistant follows for one kind of task.
@@ -331,8 +332,9 @@ class SelfCheck:
             return "off"
         if self.busy():
             return "running"
-        if self.clock().astimezone().hour < int(settings.get("self_check_hour", 3)):
-            return "too early"
+        start = int(settings.get("self_check_hour", 3))
+        if (self.clock().astimezone().hour - start) % 24 >= WINDOW_HOURS:
+            return f"waits for {start}:00 to {(start + WINDOW_HOURS) % 24}:00"
         if self.ran_today():
             return "done today"
         return self.hooks.can_run()
