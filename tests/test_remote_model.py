@@ -19,15 +19,15 @@ from conftest import ScriptedClient, answer
 from test_server import request
 from axiom_ai_engine.server import AppServer
 
-NITRO = "http://192.168.0.23:8080"
+NITRO = "http://192.168.1.50:8080"
 SECRET = "k3y-never-shown-0123456789"
 
 
 @pytest.mark.parametrize("url, ok", [
     (NITRO, True), ("http://100.101.1.2:8080", True), ("http://10.0.0.5:80", True), ("http://172.16.1.1:9", True),
-    ("http://8.8.8.8:80", False), ("http://nitro:8080", False), ("https://192.168.0.23:8080", False),
-    ("http://192.168.0.23", False), ("http://127.0.0.1:80", False), ("http://u:p@192.168.0.2:8", False),
-    ("http://192.168.0.23:8080/v1", False), ("http://169.254.1.1:80", False), ("http://172.32.0.1:80", False),
+    ("http://8.8.8.8:80", False), ("http://nitro:8080", False), ("https://192.168.1.50:8080", False),
+    ("http://192.168.1.50", False), ("http://127.0.0.1:80", False), ("http://u:p@192.168.0.2:8", False),
+    ("http://192.168.1.50:8080/v1", False), ("http://169.254.1.1:80", False), ("http://172.32.0.1:80", False),
     ("http://192.0.2.1:80", False), ("http://[fd00::1]:80", False),
 ])
 def test_only_a_numeric_private_address_with_a_port(url, ok):
