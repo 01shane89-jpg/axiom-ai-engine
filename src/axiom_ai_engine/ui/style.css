@@ -134,7 +134,7 @@ dialog.wide-dialog { width: min(760px, 96vw); }
 dialog::backdrop { background: var(--scrim); }
 dialog h2 { margin: 0 0 12px; font-size: var(--fs-5); }
 dialog label { display: flex; flex-direction: column; gap: 4px; margin: 10px 0; font-size: var(--fs-2); color: var(--muted); }
-dialog input[type=text], dialog input[type=number], dialog select { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; color: var(--text); min-height: 34px; }
+dialog input[type=text], dialog input[type=password], dialog input[type=number], dialog select { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; color: var(--text); min-height: 34px; }
 .row { display: flex; gap: 8px; }
 .row input { flex: 1; }
 fieldset { border: 1px solid var(--line); border-radius: 10px; margin: 12px 0; padding: 8px 12px; }
@@ -330,3 +330,6 @@ body.list-closed .tool[aria-pressed="true"] { background: none; color: var(--mut
 body.locked .rail [data-view="folders"], body.locked .rail [data-view="jobs"], body.locked #open-memory, body.locked #open-extensions,
 body.locked #open-voices, body.locked #open-activity, body.locked #model-picker, body.locked #engine-toggle, body.locked #rename-chat,
 body.locked #chat-project, body.locked #add-project, body.locked .project-list, body.locked .chat-meta { display: none !important; }
+.claude-messages { display: flex; flex-direction: column; gap: 14px; max-height: 60vh; overflow: auto; }
+.claude-messages article { display: flex; flex-direction: column; gap: 6px; }
+.claude-messages .user-msg, .claude-messages .final { max-width: 100%; }
