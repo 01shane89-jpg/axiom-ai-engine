@@ -116,7 +116,8 @@ It needs the `assist` extra (`setup.cmd` installs it).
 ## Send a message to Claude
 
 Off until you set it up in Settings > Messages to Claude. Say "ask Claude ..." and the assistant
-shows you the exact words; nothing goes until you press **Send to Claude**, every time.
+shows you the exact words; nothing goes until you press **Send to Claude**, every time. If an answer
+ever claims a message was sent when it wasn't, the app adds a correction.
 
 - It needs the address and token of a scheduled task with an API trigger in your own Claude account
   (claude.ai/code/routines). The token can start that one task and can't read anything. It is kept in

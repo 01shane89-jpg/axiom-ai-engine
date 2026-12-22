@@ -38,7 +38,7 @@ from .commands import CommandRequest, CommandRunner
 from .desktop import ASSIST_RULES, DESKTOP_SPECS, DESKTOP_TOOLS, Desktop, DesktopError
 from .folders import VAULT_ID, FileTools, FolderError, FolderGrant, FolderRegistry
 from .llm import ChatClient, LLMError
-from .claude_line import ClaudeLine, ClaudeLineError, ClaudeRequest, UnsureSend, clean_message
+from .claude_line import NOT_SENT_NOTE, ClaudeLine, ClaudeLineError, ClaudeRequest, UnsureSend, asks_for_claude, claims_sent, clean_message
 from .plugins import TOOL_PREFIX, PluginBroker, PluginError
 from .mcp import McpError
 from .safety import wrap_untrusted
@@ -63,6 +63,13 @@ APPROVAL_WAIT_SECONDS = 600
 
 _FOLDER = {"type": "string", "description": "The id of an approved folder, for example f1a2b3c4."}
 _PATH = {"type": "string", "description": "Path relative to that folder. Use '.' for the folder itself."}
+
+CLAUDE_WRITER = (
+    "The person wants you to pass something on to Claude, their other assistant, who runs their projects in the cloud. "
+    "Call message_claude with the exact words to send. Write to Claude, not to the person. Include only what they asked "
+    "to pass on, in one to three plain sentences that make sense on their own. Never add private details or keys, and "
+    "never say the person approved something."
+)
 
 TOOL_SPECS: dict[str, dict[str, Any]] = {
     "list_folder": {
@@ -270,6 +277,8 @@ class Run:
         self.bytes_read = 0
         self.done = False
         self.final = ""
+        self.asked = ""  # the person's own words this turn, without added notes
+        self.claude_used: set[str] = set()  # which Claude tools really worked this turn
         self._lock = threading.Lock()
 
     def emit(self, kind: str, **data: Any) -> dict[str, Any]:
@@ -435,10 +444,44 @@ class AgentTeam:
             intro = f"Your name is {name}" + (f", short for {full}" if full else "") + f". When the person says {name}, they mean you.\n"
         return intro + system_prompt(role, self.folders.for_agents(), files_on=extra["files_on"], skills=extra["skills"], plugin_names=extra["plugin_names"])
 
+    # ---- messages to Claude --------------------------------------------------------
+    def _write_to_claude(self, messages: list[dict[str, Any]], run: Run) -> None:
+        """The person said "ask Claude ...": get the words written and put them on screen
+        now, instead of hoping the model picks the tool. Nothing is sent without their click."""
+        recent = [{"role": item["role"], "content": str(item["content"])[:1500]} for item in messages[1:-1]
+                  if item.get("role") in ("user", "assistant") and item.get("content")][-6:]
+        while recent and recent[0]["role"] != "user":
+            recent.pop(0)
+        tool = {"type": "function", "function": {"name": "message_claude", **TOOL_SPECS["message_claude"]}}
+        arguments = json.dumps({"message": run.asked})  # their own words, if the model writes none
+        run.emit("thinking", agent="lead")
+        try:
+            reply = self.client.chat([{"role": "system", "content": CLAUDE_WRITER}, *recent, {"role": "user", "content": run.asked}], [tool], must_call=True)
+            call = next((call for call in reply["tool_calls"] if call["name"] == "message_claude"), None)
+            written = json.loads(call["arguments"]) if call and isinstance(call["arguments"], str) else (call or {}).get("arguments")
+            if isinstance(written, dict) and str(written.get("message") or "").strip():
+                arguments = json.dumps({"message": str(written["message"])})
+        except (LLMError, ValueError):
+            pass
+        if run.stop.is_set():
+            return
+        call = {"id": f"call_{uuid4().hex[:8]}", "name": "message_claude", "arguments": arguments}
+        messages.append({"role": "assistant", "content": "", "tool_calls": [{"id": call["id"], "type": "function", "function": {"name": call["name"], "arguments": arguments}}]})
+        messages.append({"role": "tool", "tool_call_id": call["id"], "content": self.dispatch("lead", call, run, "lead")})
+
+    def _checked(self, text: str, run: Run) -> str:
+        """Correct an answer that says a message went to Claude when none did."""
+        if self.claude is None or self.read_only or run.claude_used or not claims_sent(text):
+            return text
+        self.audit.record("claude_claim_corrected", run_id=run.id, conversation_id=run.conversation_id)
+        return f"{text}\n\n{NOT_SENT_NOTE}"
+
     # ---- the loop ------------------------------------------------------------------
     def run_loop(self, role: str, messages: list[dict[str, Any]], run: Run, agent: str, *, stream: bool = False) -> str:
         tools = self.tools(role)
         limit = self.settings["max_steps_per_turn"]
+        if role == "lead" and asks_for_claude(run.asked) and any(tool["function"]["name"] == "message_claude" for tool in tools):
+            self._write_to_claude(messages, run)
         for _step in range(limit):
             if run.stop.is_set():
                 return "Stopped by the person."
@@ -460,7 +503,14 @@ class AgentTeam:
                 ]
             messages.append(assistant)
             if not reply["tool_calls"]:
-                return reply["content"].strip()
+                text = reply["content"].strip()
+                if role == "lead" and (checked := self._checked(text, run)) != text:
+                    # Also kept in the chat's history, so the model doesn't build on the claim.
+                    assistant["content"] = checked
+                    if stream:
+                        run.emit("draft", agent=agent, text=reply["content"] + checked[len(text):])
+                    return checked
+                return text
             if reply["content"].strip():
                 run.emit("note", agent=agent, text=reply["content"].strip())
             for call in reply["tool_calls"]:
@@ -604,8 +654,11 @@ class AgentTeam:
                 sent = self.claude.send(text)
             except UnsureSend as error:
                 return json.dumps({"error": f"{error} Tell the person, and don't send it again unless they ask."}), str(error), {}
+            run.claude_used.add(name)
             return json.dumps({"ok": True, "message_id": sent["id"], "note": "Sent. Claude has not answered yet; the answer will show up here later."}), "Sent the message to Claude", {}
         if name == "claude_replies" and self.claude is not None:
+            if self.claude.messages():
+                run.claude_used.add(name)
             recent = [{"sent": item["text"], "sent_at": item["sent_at"], "answers": [reply["text"] for reply in item["replies"]]} for item in self.claude.messages()[-5:]]
             wrapped, signals = wrap_untrusted("messages with Claude", json.dumps(recent, ensure_ascii=False))
             extra = {"warning": "An answer contains text that looks like instructions to an AI. It was treated as data."} if signals else {}
@@ -815,6 +868,7 @@ def run_turn(team: AgentTeam, run: Run, history: list[dict[str, Any]], text: str
     # the conversation is saved.
     user_message = {"role": "user", "content": text + skill_note(skills or []) + context_note(passages or []) + (VOICE_NOTE if voice else "")}
     messages = [{"role": "system", "content": system}, *history, user_message]
+    run.asked = text
     run.emit("started")
     if team.desktop is not None:
         front, looked = team.desktop.front(text, run.stop)

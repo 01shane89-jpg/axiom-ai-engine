@@ -72,9 +72,10 @@ class ChatClient:
         except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as error:
             raise LLMError(f"Could not reach the model server ({error}).") from error
 
-    def chat(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None, on_text: Callable[[str], None] | None = None) -> dict[str, Any]:
+    def chat(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None, on_text: Callable[[str], None] | None = None, *, must_call: bool = False) -> dict[str, Any]:
         """One model call. With on_text, the answer streams: on_text gets each new piece
-        of text as the model writes it, so the app can show and speak it early."""
+        of text as the model writes it, so the app can show and speak it early.
+        must_call: the model has to use one of the tools instead of just talking."""
 
         body: dict[str, Any] = {
             "model": self.model,
@@ -86,7 +87,7 @@ class ChatClient:
         }
         if tools:
             body["tools"] = tools
-            body["tool_choice"] = "auto"
+            body["tool_choice"] = "required" if must_call else "auto"
         request = urllib.request.Request(
             f"{self.base_url}/v1/chat/completions",
             data=json.dumps(body).encode("utf-8"),
