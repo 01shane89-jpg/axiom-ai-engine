@@ -544,7 +544,8 @@ INDONESIAN_WORDS = set(
     "yang dan ini itu dengan untuk tidak ada saya anda kamu akan dari pada juga sudah bisa apa kami kita "
     "mereka karena atau tetapi tapi sangat lebih harus belum sedang terima kasih selamat pagi siang sore malam "
     "bagaimana berapa siapa mengapa kenapa dia aku adalah oleh dalam seperti hari bukan sekarang nanti boleh "
-    "mau ingin sini sana tahu baik banyak sedikit semua jadi lagi saja hanya masih punya buat sama".split()
+    "mau ingin sini sana tahu baik banyak sedikit semua jadi lagi saja hanya masih punya buat sama "
+    "bagus betul benar salam lanjut coba silakan maaf tolong cerita ceritakan jelaskan sekali hebat pintar".split()
 )
 
 
@@ -638,6 +639,19 @@ def looks_indonesian(text: str) -> bool:
     return hits >= 2 and hits / len(words) >= 0.2 or (len(words) <= 3 and hits >= 1 and hits == len(words))
 
 
+def speak_indonesian(text: str, language: str | None = None) -> bool:
+    """Whether the Indonesian voice reads this line. In an Indonesian chat a line needs at least one
+    Indonesian word and must not read as English: labels like "**Held:**", "1." or "Practice
+    estimate: 1+ to 2." went to the Indonesian voice on the laptop. Markdown marks are not words."""
+    plain = re.sub(r"[*_#>`~]+", " ", str(text or ""))
+    if looks_indonesian(plain):
+        return True
+    if language != "id" or looks_english(plain):
+        return False
+    words = re.findall(r"[a-zA-Z]+", plain.lower())
+    return any(word in INDONESIAN_WORDS for word in words)
+
+
 class TextToSpeech:
     """Makes WAV audio from text with Piper, Kokoro or your own voice. "system" voices
     play in the window."""
@@ -688,7 +702,7 @@ class TextToSpeech:
         mode = settings.get("voice_tts")
         speed = float(settings.get("voice_speed") or 1.0)
         indonesian = str(settings.get("voice_indonesian_model") or "")
-        if indonesian and mode != "off" and (looks_indonesian(text) or (language == "id" and not looks_english(text))):
+        if indonesian and mode != "off" and speak_indonesian(text, language):
             # Indonesian is read by its own Piper voice, whatever the main voice is. It runs
             # in Python, so no piper.exe is needed (and Piper 1.5 voices work).
             return self._piper_onnx(Path(indonesian), text, speed)

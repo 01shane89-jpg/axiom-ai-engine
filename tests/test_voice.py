@@ -300,3 +300,13 @@ def test_transcribe_route_hears_a_short_unsure_clip_in_the_chats_language(app, m
     assert services.spoken_language["c1"] == "id" and services.turn_language["c1"] == "id"
     status, data, _ = call(server, "POST", "/api/voice/transcribe?conversation=c1", make_wav(), kind="audio/wav")
     assert json.loads(data)["text"] == "Ya!" and asked == [None, None, "id"] and services.turn_language["c1"] == "id"
+
+
+def test_feedback_labels_keep_the_main_voice_in_an_indonesian_chat():
+    from axiom_ai_engine.voice import speak_indonesian
+
+    for line in ["**Practice Estimate:** 1+ to 2.", "**Held:**", "**Broke down:**", "1.", "- You said:", "The mock test is over."]:
+        assert not speak_indonesian(line, "id"), line
+    for line in ["Apa buktinya?", "Bagus!", "Baik, terima kasih.", "Silakan coba dalam bahasa Indonesia.", "Tesnya sudah cukup."]:
+        assert speak_indonesian(line, "id"), line
+    assert not speak_indonesian("Held:", None) and speak_indonesian("Saya pergi ke pantai dengan teman saya.", None)
