@@ -325,12 +325,28 @@ class WindowsBackend:
     def bring_to_front(self, window: Window) -> None:
         if self.user32.IsIconic(window.handle):
             self.auto.ShowWindow(window.handle, 9)
-        control = self.auto.ControlFromHandle(window.handle)
-        if hasattr(control, "SetActive"):
-            control.SetActive(0.1)
+        in_front = lambda: int(self.user32.GetForegroundWindow() or 0) == window.handle  # noqa: E731
         self.auto.SetForegroundWindow(window.handle)
-        if not wait_until(lambda: int(self.user32.GetForegroundWindow() or 0) == window.handle, 2):
-            raise DesktopError("Windows didn't let me bring that window to the front. Ask the person to click on it.")
+        if wait_until(in_front, 0.3):
+            return
+        # Windows only lets the program that had the last input change the front window.
+        # A mouse "move" of nothing counts, and changes nothing else.
+        self.auto.mouse_event(0x0001, 0, 0, 0, 0)
+        self.auto.SetForegroundWindow(window.handle)
+        if wait_until(in_front, 0.5):
+            return
+        # Otherwise share the front window's input queue for a moment.
+        ours = self.kernel32.GetCurrentThreadId()
+        theirs = self.user32.GetWindowThreadProcessId(self.user32.GetForegroundWindow(), None)
+        joined = bool(theirs and theirs != ours and self.user32.AttachThreadInput(ours, theirs, True))
+        try:
+            self.auto.BringWindowToTop(window.handle)
+            self.auto.SetForegroundWindow(window.handle)
+        finally:
+            if joined:
+                self.user32.AttachThreadInput(ours, theirs, False)
+        if not wait_until(in_front, 1):
+            raise DesktopError("Windows didn't let me bring that window to the front. If it has buttons for this, use press on them; otherwise ask the person to click on it.")
 
     def _safe_focus(self, window: Window) -> None:
         focused = self.focused(window)

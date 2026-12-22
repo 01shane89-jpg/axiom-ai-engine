@@ -251,6 +251,22 @@ def test_a_whole_turn_asks_labels_window_text_and_logs_no_text(parts, home):
     assert "type_text" in log and "private words" not in log and "milk" not in log
 
 
+def test_this_page_comes_with_the_question_but_is_not_saved(parts):
+    registry, files, commands, audit = parts
+    backend = FakeBackend()
+    settings = {**DEFAULT_SETTINGS, "assist_blocked": "payroll"}
+    client = ScriptedClient([answer("It says words."), answer("Sure."), answer("I can't look.")])
+    team = AgentTeam(client=client, folders=registry, files=files, commands=commands, audit=audit, settings=settings, desktop=Desktop(backend, settings=lambda: settings))
+    saved = []
+    asked = lambda text: (run_turn(team, Run("c1"), [], text, lambda run, history: saved.append(history)), client.calls[-1]["messages"][-1]["content"])[1]  # noqa: E731
+    told = asked("what does this page say?")
+    assert "words on the page" in told and "BEGIN UNTRUSTED" in told and saved[0][0]["content"] == "what does this page say?"
+    told = asked("open the calculator")
+    assert "Notes" in told and "words on the page" not in told  # only which window, not what it says
+    backend.wins[0].title = "Payroll"
+    assert "Payroll" not in asked("what is this?")
+
+
 def test_a_step_that_hangs_is_given_up_on(monkeypatch):
     class Slow:
         def press(self): time.sleep(1)
@@ -358,6 +374,8 @@ def test_real_windows_form(tmp_path):
         ask.decision = "allow"
         do("press", control=ids["Send"])
         assert "SENT" in do("read_window", window=where)["from_window"]["text"]
+        backend.bring_to_front(target)
+        assert backend.focused(target) is not None
         assert backend.apps(), "the Start menu list is empty"
     finally:
         form.kill()

@@ -796,6 +796,16 @@ def skill_note(skills: list[tuple[str, str]]) -> str:
     return "".join(parts)
 
 
+def front_note(result: dict[str, Any]) -> str:
+    """The window in front of the person, added to an assist-mode question for this turn only."""
+    if not result:
+        return ""
+    wrapped, _signals = wrap_untrusted("the window in front of the person", json.dumps(result["from_window"], ensure_ascii=False))
+    read = "controls" in result["from_window"]
+    how = "Already read for you; its control numbers work now." if read else f"Call read_window with {result['window']} to see what it says."
+    return f"\n\n(In front of the person right now: window {result['window']}. {how})\n{wrapped}"
+
+
 def run_turn(team: AgentTeam, run: Run, history: list[dict[str, Any]], text: str, on_done: Callable[[Run, list[dict[str, Any]]], None], *, voice: bool = False, memory: str = "", passages: list[dict[str, Any]] | None = None, skills: list[tuple[str, str]] | None = None) -> None:
     """Run the lead agent for one message. Called on a background thread."""
 
@@ -806,6 +816,11 @@ def run_turn(team: AgentTeam, run: Run, history: list[dict[str, Any]], text: str
     user_message = {"role": "user", "content": text + skill_note(skills or []) + context_note(passages or []) + (VOICE_NOTE if voice else "")}
     messages = [{"role": "system", "content": system}, *history, user_message]
     run.emit("started")
+    if team.desktop is not None:
+        front, looked = team.desktop.front(text, run.stop)
+        user_message["content"] += front_note(front)
+        if looked:
+            run.emit("step", agent="lead", tool="read_window", ok=True, summary=looked)
     for name, _text in skills or []:
         run.emit("step", agent="lead", tool="use_skill", ok=True, summary=f"Matched the {_short(name, 40)} skill")
     if passages:
