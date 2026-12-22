@@ -74,9 +74,10 @@ def test_read_budget_is_enforced(parts, workspace):
     grant = registry.add(str(workspace), "read")
     client = ScriptedClient([tool_call("read_file", call_id=str(i), folder_id=grant.id, path="big.txt") for i in range(3)] + [answer("ok")])
     run = Run("c000000000000")
-    _finish(make_team(parts, client, max_bytes_read_per_turn=150_000), run)
+    # one read is capped at a quarter of the model's memory (16k tokens -> 14,336 bytes)
+    _finish(make_team(parts, client, max_bytes_read_per_turn=30_000), run)
     oks = [event["ok"] for event in run.events if event["type"] == "step"]
-    assert oks == [True, False, False]
+    assert oks == [True, True, False]
 
 
 def test_delegation_gives_helper_a_fresh_context_and_returns_report(parts, workspace):
@@ -181,3 +182,91 @@ def test_parallel_explorers_run_side_by_side(parts, workspace):
     _finish(make_team(parts, client, parallel_agents=2), run)
     assert run.final == "combined"
     assert sum(event["type"] == "helper_finished" for event in run.events) == 2
+
+
+def test_one_read_never_fills_the_models_memory(parts, workspace):
+    registry, *_ = parts
+    (workspace / "huge.html").write_text("<p>line</p>\n" * 100_000, encoding="utf-8")
+    grant = registry.add(str(workspace), "read")
+    client = ScriptedClient([tool_call("read_file", folder_id=grant.id, path="huge.html", start_line=500), answer("ok")])
+    run = Run("c000000000000")
+    _finish(make_team(parts, client, context_size=8192), run)
+    result = json.loads(next(m for m in client.calls[1]["messages"] if m.get("role") == "tool")["content"])
+    assert result["bytes_read"] <= 8192 * 0.25 * 3.5
+    assert result["first_line"] == 500 and result["next_line"] == result["last_line"] + 1 and result["more"]
+
+
+def test_trimming_never_drops_the_persons_message(parts):
+    """A chat template refuses a conversation with no user message ("No user query found in messages")."""
+    from conftest import make_team as _make
+    team = _make(parts, ScriptedClient([]), context_size=4096, max_output_tokens=512)
+    messages = [{"role": "system", "content": "rules"}, {"role": "user", "content": "old question"}, {"role": "assistant", "content": "old answer " * 50},
+                {"role": "user", "content": "fix the bug"}]
+    for i in range(12):
+        messages.append({"role": "assistant", "content": "step " * 360, "tool_calls": [{"id": str(i), "type": "function", "function": {"name": "read_file", "arguments": "{}"}}]})
+        messages.append({"role": "tool", "tool_call_id": str(i), "content": "x" * 250})
+    team._trim(messages)
+    roles = [m["role"] for m in messages]
+    assert roles[0] == "system" and roles[1] == "user" and messages[1]["content"] == "fix the bug"
+    assert roles[2] == "assistant"  # steps go whole: never a tool result without its call
+    assert roles[-1] == "tool"
+    total = sum(len(str(m.get("content") or "")) + len(json.dumps(m.get("tool_calls") or [])) for m in messages)
+    assert total <= int(4096 * 0.7 * 3.5) - 512 * 4 or len(messages) - 2 <= 4
+
+
+def test_non_latin_files_are_read_in_smaller_parts_and_not_escaped(parts, workspace):
+    registry, *_ = parts
+    (workspace / "ru.txt").write_text("ВСУ заявили о наступлении\n" * 4000, encoding="utf-8")
+    grant = registry.add(str(workspace), "read")
+    client = ScriptedClient([tool_call("read_file", folder_id=grant.id, path="ru.txt"), answer("ok")])
+    _finish(make_team(parts, client, context_size=8192), Run("c000000000000"))
+    content = next(m for m in client.calls[1]["messages"] if m.get("role") == "tool")["content"]
+    assert "\\u04" not in content and "ВСУ" in content  # sent as text, not \u escapes (six times the tokens)
+    text = json.loads(content)["content"]
+    cyrillic = sum(1 for ch in text if ord(ch) > 0x24F)
+    assert cyrillic <= 8192 * 0.25 * 3.5 / 3.5  # about a quarter of the memory, counting one token per letter
+
+
+def test_a_cut_off_tool_call_never_poisons_the_chat(parts, workspace):
+    # A long write_file that runs out of answer room is not valid JSON; the model server then refuses every
+    # later request that carries it (seen on the laptop: three turns in a row failed with a 500).
+    registry, *_ = parts
+    grant = registry.add(str(workspace), "code")
+    cut = '{"folder_id": "' + grant.id + '", "path": "fill.json", "content": "' + "x" * 3000
+    client = ScriptedClient([
+        {"content": "", "tool_calls": [{"id": "1", "name": "write_file", "arguments": cut}], "usage": {}},
+        answer("ok"),
+    ])
+    run = Run("c000000000000")
+    _finish(make_team(parts, client), run)
+    sent = client.calls[1]["messages"]
+    calls = [c for m in sent for c in (m.get("tool_calls") or [])]
+    assert calls and all(json.loads(c["function"]["arguments"]) == {} for c in calls)
+    told = next(m for m in sent if m.get("role") == "tool")["content"]
+    assert "cut off" in told and "edit_file" in told
+    assert not (workspace / "fill.json").exists()
+
+
+def test_a_broken_call_saved_in_an_old_chat_is_mended(parts):
+    client = ScriptedClient([answer("ok")])
+    history = [{"role": "user", "content": "hi"},
+               {"role": "assistant", "content": "", "tool_calls": [{"id": "1", "type": "function", "function": {"name": "write_file", "arguments": '{"path": "a'}}]},
+               {"role": "tool", "tool_call_id": "1", "content": "error"}]
+    run = Run("c000000000000")
+    run_turn(make_team(parts, client), run, history, "again", lambda finished, saved: None)
+    sent = client.calls[0]["messages"]
+    assert [json.loads(c["function"]["arguments"]) for m in sent for c in (m.get("tool_calls") or [])] == [{}]
+
+
+def test_each_model_call_records_where_the_time_went_without_words(parts, home):
+    reply = answer("PRIVATE-ANSWER-WORDS here")
+    reply["timings"] = {"prompt_n": 812, "cache_n": 4100, "prompt_ms": 640.4, "predicted_n": 37, "predicted_ms": 900.2}
+    client = ScriptedClient([reply])
+    run = Run("c000000000000")
+    run_turn(make_team(parts, client), run, [], "PRIVATE-QUESTION", lambda *_: None, voice=True)
+    rows = [json.loads(line) for line in (home / "audit.jsonl").read_text(encoding="utf-8").splitlines()]
+    call = next(row for row in rows if row.get("event") == "model_call" or row.get("action") == "model_call" or "model_call" in json.dumps(row))
+    assert call["prompt_tokens"] == 812 and call["cached_tokens"] == 4100 and call["prompt_ms"] == 640 and call["answer_tokens"] == 37
+    assert call["first_text_ms"] is not None and call["tool_calls"] == 0
+    log = (home / "audit.jsonl").read_text(encoding="utf-8")
+    assert "PRIVATE-ANSWER-WORDS" not in log and "PRIVATE-QUESTION" not in log

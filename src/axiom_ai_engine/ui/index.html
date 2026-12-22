@@ -108,6 +108,7 @@
   </main>
   <aside class="sam-panel" aria-label="Sam">
     <div class="sam-face"><canvas data-sam-face role="img" aria-label="Sam's face"></canvas></div>
+    <canvas class="sam-rain" data-sam-rain aria-hidden="true" hidden></canvas>
     <div class="sam-cap" hidden>
       <span class="sam-label">Now saying</span><p data-sam-now></p>
       <span class="sam-label">Next</span><p class="sam-next" data-sam-next></p>
@@ -321,11 +322,11 @@
     </section>
     <section class="card" id="avatar-card">
       <h3>Avatar</h3>
-      <p class="hint">A picture of a face looking straight ahead. It stays on this computer. Without one, the engine shows the signal ring.</p>
+      <p class="hint">A picture of a face looking straight ahead. It stays on this computer. Without one, the engine shows the particle swarm.</p>
       <label>Picture (PNG, JPEG or WebP)
         <span class="row"><input id="avatar-path" type="text" placeholder="C:\Users\you\Pictures\avatar.png"><button type="button" class="ghost" data-pick="avatar-path">Browse…</button></span>
       </label>
-      <span class="row end"><button id="avatar-remove" type="button" class="ghost">Use the signal ring</button><button id="avatar-use" type="button" class="ghost">Use this picture</button></span>
+      <span class="row end"><button id="avatar-remove" type="button" class="ghost">Use the particle swarm</button><button id="avatar-use" type="button" class="ghost">Use this picture</button></span>
       <p id="avatar-error" class="error" role="alert"></p>
       <h3>Live face</h3>
       <p class="hint">Sam's face moves with her voice, made on this computer by the face runtime (a folder with Ditto, its model files and her picture). It uses about 1.3 GB of graphics memory, and makes the chat a little slower while she talks.</p>

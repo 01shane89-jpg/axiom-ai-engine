@@ -81,8 +81,8 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
         "parameters": {"type": "object", "properties": {"folder_id": _FOLDER, "path": _PATH}, "required": ["folder_id"]},
     },
     "read_file": {
-        "description": "Read a text file. Long files come in parts: use offset to read the next part.",
-        "parameters": {"type": "object", "properties": {"folder_id": _FOLDER, "path": _PATH, "offset": {"type": "integer", "description": "Byte to start at. Default 0."}}, "required": ["folder_id", "path"]},
+        "description": "Read a text, PDF or Word file, one part at a time. PDF and Word files come back as their text; PDFs have [page N] lines, and page jumps to a page. Big files: search first, then read from a line a little before the hit with start_line. Use next_line (or next_offset) from the result to read on.",
+        "parameters": {"type": "object", "properties": {"folder_id": _FOLDER, "path": _PATH, "page": {"type": "integer", "description": "PDF only: page to start at (as in a search hit's [page N])."}, "start_line": {"type": "integer", "description": "Line to start at (1 = first line)."}, "offset": {"type": "integer", "description": "Byte to start at, when start_line and page are not given. Default 0."}}, "required": ["folder_id", "path"]},
     },
     "search_files": {
         "description": "Search text files in a folder for words (or a regular expression). Also matches file names.",
@@ -349,6 +349,13 @@ class Run:
         return True
 
 
+def _token_chars(text: str) -> int:
+    """Length in English-equivalent characters (about 3.5 per token). Letters outside Latin
+    script are often one token each, so each counts as 3.5."""
+    other = sum(1 for ch in text if ord(ch) > 0x24F)
+    return len(text) + int(other * 2.5)
+
+
 def _short(value: Any, limit: int = 80) -> str:
     text = str(value)
     return text if len(text) <= limit else text[: limit - 1] + "…"
@@ -356,6 +363,29 @@ def _short(value: Any, limit: int = 80) -> str:
 
 def _kb(count: int) -> str:
     return f"{count / 1024:.1f} KB" if count >= 1024 else f"{count} bytes"
+
+
+def history_arguments(raw: Any) -> str:
+    """Tool-call arguments as they go back into the chat. A call cut off part way (the answer ran out of
+    room) is not valid JSON, and the model server refuses every later request that carries it, so the
+    chat keeps an empty object instead; the tool's reply explains what happened."""
+    if not isinstance(raw, str):
+        return json.dumps(raw if raw is not None else {}, ensure_ascii=False)
+    try:
+        json.loads(raw)
+        return raw
+    except ValueError:
+        return "{}"
+
+
+def repair_tool_history(messages: list[dict[str, Any]]) -> None:
+    """Mend broken tool calls already in a chat (saved before this fix), so one bad call never blocks
+    the rest of the conversation."""
+    for message in messages:
+        for call in message.get("tool_calls") or []:
+            function = call.get("function") or {}
+            if "arguments" in function:
+                function["arguments"] = history_arguments(function["arguments"])
 
 
 class AgentTeam:
@@ -404,9 +434,11 @@ class AgentTeam:
     def _trim(self, messages: list[dict[str, Any]]) -> int:
         """Keep the conversation inside the model's memory by shortening old tool results."""
 
+        # counted in estimated tokens, not characters: Russian, Thai or Chinese text costs far more
+        # tokens per character than English, and a character count let such a file overflow the model
         budget_chars = int(self.settings["context_size"] * 0.7 * 3.5) - self.settings["max_output_tokens"] * 4
         def total() -> int:
-            return sum(len(str(item.get("content") or "")) + len(json.dumps(item.get("tool_calls") or [])) for item in messages)
+            return sum(_token_chars(str(item.get("content") or "")) + len(json.dumps(item.get("tool_calls") or [])) for item in messages)
         index = 1
         while total() > budget_chars and index < len(messages) - 4:
             item = messages[index]
@@ -417,14 +449,31 @@ class AgentTeam:
             index += 1
         # Still too much: let the oldest messages go, whole exchanges at a time, so the
         # model never gets cut off in the middle. Remembered facts live in the system
-        # prompt (messages[0]) and are never dropped.
+        # prompt (messages[0]) and are never dropped, and neither is the person's latest
+        # message: a chat template refuses a conversation with no user message in it
+        # ("No user query found in messages").
         dropped = 0
-        while total() > budget_chars and len(messages) > 6:
+        def last_user() -> int:
+            return max((i for i, item in enumerate(messages) if item.get("role") == "user"), default=0)
+        while total() > budget_chars and 1 < last_user():
+            # older exchanges first: everything before the latest user message
             del messages[1]
             dropped += 1
-            while len(messages) > 6 and messages[1].get("role") != "user":
+            while 1 < last_user() and messages[1].get("role") != "user":
                 del messages[1]
                 dropped += 1
+        while total() > budget_chars:
+            # then the oldest steps of this turn: an assistant message and its tool results go together
+            start = last_user() + 1
+            if len(messages) - start <= 4:
+                break
+            end = start + 1
+            while end < len(messages) and messages[end].get("role") == "tool":
+                end += 1
+            if len(messages) - end < 2:
+                break
+            del messages[start:end]
+            dropped += end - start
         return dropped
 
     # ---- skills and plugins --------------------------------------------------------
@@ -528,17 +577,26 @@ class AgentTeam:
                 run.__dict__["history_note"] = True
                 run.emit("note", agent=agent, text="The start of this chat no longer fits in the model's memory, so the oldest messages were left out. Remembered facts are always kept.")
             run.emit("thinking", agent=agent)
+            repair_tool_history(messages)
             client = self._client(run)
+            asked_at, first = time.monotonic(), []
             if stream:
                 draft = DraftStream(run, agent)
-                reply = client.chat(messages, tools, on_text=draft.add)
+
+                def on_text(piece: str) -> None:
+                    if not first:
+                        first.append(time.monotonic())
+                    draft.add(piece)
+
+                reply = client.chat(messages, tools, on_text=on_text)
                 draft.finish(cleared=bool(reply["tool_calls"]))
             else:
                 reply = client.chat(messages, tools)
+            self._record_model_call(run, agent, _step, asked_at, first[0] if first else None, reply)
             assistant: dict[str, Any] = {"role": "assistant", "content": reply["content"]}
             if reply["tool_calls"]:
                 assistant["tool_calls"] = [
-                    {"id": call["id"], "type": "function", "function": {"name": call["name"], "arguments": call["arguments"] if isinstance(call["arguments"], str) else json.dumps(call["arguments"])}}
+                    {"id": call["id"], "type": "function", "function": {"name": call["name"], "arguments": history_arguments(call["arguments"])}}
                     for call in reply["tool_calls"]
                 ]
             messages.append(assistant)
@@ -572,7 +630,11 @@ class AgentTeam:
                 raise ValueError
         except (ValueError, TypeError):
             run.emit("step", agent=agent, tool=name, ok=False, summary=f"{name}: arguments were not valid JSON")
-            return json.dumps({"error": "Your tool arguments were not valid JSON. Try again."})
+            size = len(raw) if isinstance(raw, str) else 0
+            if size > 1500:  # almost always an answer that ran out of room part way through the call
+                return json.dumps({"error": f"Your {name} call was cut off after about {size} characters, so nothing was done. "
+                                            "Make it smaller: change only the lines you need with edit_file, or write a long file in parts."})
+            return json.dumps({"error": "Your tool arguments were not valid JSON. Nothing was done. Try again."})
         allowed = {spec["function"]["name"] for spec in self.tools(role)}
         if name not in allowed:
             run.emit("step", agent=agent, tool=name, ok=False, summary=f"{name}: not available to the {role}")
@@ -584,6 +646,8 @@ class AgentTeam:
         try:
             content, summary, extra = self._call(name, args, run, agent)
             ok = True
+            if name in ("write_draft", "write_file", "edit_file", "remember") and self.brain is not None:
+                self.brain.poke()  # re-index now, so what was just written can be found in this chat
         except FolderError as error:
             content, summary, extra, ok = json.dumps({"error": str(error)}), f"{name}: {error}", {}, False
         except (OSError, UnicodeDecodeError) as error:
@@ -600,6 +664,25 @@ class AgentTeam:
             plugin=name.split("__")[0][len(TOOL_PREFIX):] if name.startswith(TOOL_PREFIX) else None,
         )
         return content
+
+    def _record_model_call(self, run: Run, agent: str, step: int, asked_at: float, first_text: float | None, reply: dict[str, Any]) -> None:
+        """Where a turn's time goes: counts and milliseconds only, never the words."""
+        timings = reply.get("timings") or {}
+
+        def number(key: str) -> int | None:
+            value = timings.get(key)
+            return round(value) if isinstance(value, (int, float)) else None
+
+        self.audit.record(
+            "model_call", run_id=run.id, conversation_id=run.conversation_id, agent=agent, step=step,
+            ms=int((time.monotonic() - asked_at) * 1000), first_text_ms=int((first_text - asked_at) * 1000) if first_text else None,
+            tool_calls=len(reply.get("tool_calls") or []), prompt_tokens=number("prompt_n"), cached_tokens=number("cache_n"),
+            prompt_ms=number("prompt_ms"), answer_tokens=number("predicted_n"), answer_ms=number("predicted_ms"),
+        )
+
+    def _read_limit(self) -> int:
+        """One read may fill about a quarter of the model's memory, so a big file can never crowd out the task."""
+        return max(4096, int(self.settings["context_size"] * 0.25 * 3.5))
 
     def _budget(self, run: Run, count: int) -> None:
         with run._lock:
@@ -624,57 +707,68 @@ class AgentTeam:
             return json.dumps({"passages": wrapped, "count": len(hits)}), f"Searched the file brain for “{_short(args.get('query'), 40)}” ({len(hits)} passages{': ' + where if where else ''})", extra
         if name == "list_folder":
             result = self.files.list_folder(folder, path)
-            return json.dumps(result), f"Listed {result['folder']}/{result['path']} ({len(result['entries'])} items)", {"path": result["path"]}
+            return json.dumps(result, ensure_ascii=False), f"Listed {result['folder']}/{result['path']} ({len(result['entries'])} items)", {"path": result["path"]}
         if name == "read_file":
-            result = self.files.read_file(folder, path, int(args.get("offset") or 0))
+            start_line = args.get("start_line")
+            line = int(start_line) if start_line not in (None, "") else None
+            limit = self._read_limit()
+            page_arg = args.get("page")
+            page = int(page_arg) if page_arg not in (None, "") else None
+            result = self.files.read_file(folder, path, int(args.get("offset") or 0), limit, line, page)
+            weight = _token_chars(result["text"])
+            if weight > limit and result["bytes_read"] > 1024:
+                # text that costs more tokens per character (non-Latin scripts): read less of it
+                smaller = max(1024, int(result["bytes_read"] * limit / weight))
+                result = self.files.read_file(folder, path, int(args.get("offset") or 0), smaller, line, page)
             self._budget(run, result["bytes_read"])
             wrapped, signals = wrap_untrusted(f"{result['folder']}/{result['path']}", result.pop("text"))
             result["content"] = wrapped
             extra: dict[str, Any] = {"path": result["path"]}
             if signals:
                 extra["warning"] = "This file contains text that looks like instructions to an AI. It was treated as data."
-            return json.dumps(result), f"Read {result['path']} ({_kb(result['bytes_read'])}{', more left' if result['more'] else ''})", extra
+            lines = f", lines {result['first_line']}-{result['last_line']}" if "first_line" in result else ""
+            return json.dumps(result, ensure_ascii=False), f"Read {result['path']} ({_kb(result['bytes_read'])}{lines}{', more left' if result['more'] else ''})", extra
         if name == "search_files":
             result = self.files.search_files(folder, str(args.get("query") or ""), path, str(args.get("glob") or "*"), bool(args.get("regex")))
             wrapped, signals = wrap_untrusted("search results", json.dumps(result["matches"], ensure_ascii=False))
             result["matches"] = wrapped
             extra = {"warning": "Search results contain text that looks like instructions to an AI."} if signals else {}
             count = wrapped.count('"line"')
-            return json.dumps(result), f"Searched for “{_short(args.get('query'), 40)}” ({count} matches)", extra
+            return json.dumps(result, ensure_ascii=False), f"Searched for “{_short(args.get('query'), 40)}” ({count} matches)", extra
         if name == "file_info":
             result = self.files.file_info(folder, path)
-            return json.dumps(result), f"Checked {result['path']}", {}
+            return json.dumps(result, ensure_ascii=False), f"Checked {result['path']}", {}
         if self.read_only and name in WRITE_TOOLS:
             raise FolderError("This is a test run: nothing may be changed.")
         if name == "write_draft":
             result = self.files.write_draft(folder, str(args.get("name") or ""), str(args.get("content") or ""))
-            return json.dumps(result), f"Saved draft {result['path']} ({_kb(result['bytes_written'])})", {"path": result["path"]}
+            return json.dumps(result, ensure_ascii=False), f"Saved draft {result['path']} ({_kb(result['bytes_written'])})", {"path": result["path"]}
         if name == "write_file":
             result = self.files.write_file(folder, path, str(args.get("content") or ""), run_id=run.id)
             verb = "Created" if result["created"] else "Rewrote"
-            return json.dumps(result), f"{verb} {result['path']} ({_kb(result['bytes_written'])})", {"path": result["path"], "change_id": result["change_id"]}
+            return json.dumps(result, ensure_ascii=False), f"{verb} {result['path']} ({_kb(result['bytes_written'])})", {"path": result["path"], "change_id": result["change_id"]}
         if name == "edit_file":
             result = self.files.edit_file(folder, path, str(args.get("old_text") or ""), str(args.get("new_text") or ""), bool(args.get("replace_all")), run_id=run.id)
-            return json.dumps(result), f"Edited {result['path']} ({result['replacements']} change{'s' if result['replacements'] != 1 else ''})", {"path": result["path"], "change_id": result["change_id"]}
+            return json.dumps(result, ensure_ascii=False), f"Edited {result['path']} ({result['replacements']} change{'s' if result['replacements'] != 1 else ''})", {"path": result["path"], "change_id": result["change_id"]}
         if name == "run_command":
             result = self.commands.run(
                 folder, str(args.get("command") or ""), path=path, timeout=int(args.get("timeout_seconds") or 120),
                 approver=lambda request: run.request_approval(request, agent), stop_flag=run.stop,
             )
             if not result["ran"]:
-                return json.dumps(result), f"Command not allowed: {_short(args.get('command'), 60)}", {"command": args.get("command")}
+                return json.dumps(result, ensure_ascii=False), f"Command not allowed: {_short(args.get('command'), 60)}", {"command": args.get("command")}
             wrapped, signals = wrap_untrusted("command output", result.pop("output"))
             result["output"] = wrapped
             outcome = "timed out" if result["timed_out"] else ("stopped" if result["stopped"] else f"exit {result['exit_code']}")
             extra = {"command": args.get("command"), "output_preview": wrapped[-2000:]}
             if signals:
                 extra["warning"] = "The output contains text that looks like instructions to an AI."
-            return json.dumps(result), f"Ran `{_short(args.get('command'), 60)}` ({outcome}, {result['seconds']}s)", extra
+            return json.dumps(result, ensure_ascii=False), f"Ran `{_short(args.get('command'), 60)}` ({outcome}, {result['seconds']}s)", extra
         if name == "system_status" and self.system is not None:
             view = str(args.get("view") or "overview")
             report = self.system(view, str(args.get("filter") or ""))
             found = next((f"{report[key]} {key.split('_')[0]}" for key in ("programs_found", "services_found", "ports_found") if key in report), "")
-            return json.dumps(report), f"Checked this computer ({view}{', ' + found if found else ''})", {}
+            return json.dumps(report, ensure_ascii=False), f"Checked this computer ({view}{', ' + found if found else ''})", {}
         if name == "update_tasks":
             tasks = []
             for item in (args.get("tasks") or [])[:30]:
@@ -946,9 +1040,12 @@ def run_turn(team: AgentTeam, run: Run, history: list[dict[str, Any]], text: str
         run.final = f"Something went wrong inside the app ({error.__class__.__name__}). Your files were not changed by this error."
         run.emit("error", text=run.final)
     finally:
-        with run._cond:
-            run.done = True
-            run._cond.notify_all()
-        run.emit("done")
         user_message["content"] = text
-        on_done(run, messages[1:])
+        try:
+            # Saved before "done": the next message may come at once and needs this one's chat on disk.
+            on_done(run, messages[1:])
+        finally:
+            with run._cond:
+                run.done = True
+                run._cond.notify_all()
+            run.emit("done")

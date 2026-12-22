@@ -289,7 +289,15 @@ function askName({ title, label = "Name", value = "", save = "Save", text = "", 
   });
 }
 $("name-form").addEventListener("submit", (event) => {
+  // "Type a name first" only ever stops Create/Save: Cancel must always close the dialog.
+  if (event.submitter && event.submitter.value === "cancel") return;
   if (!$("name-label").hidden && !$("name-input").value.trim()) { event.preventDefault(); $("name-error").textContent = "Type a name first."; }
+});
+// A click on the dimmed area outside the box closes it, like Cancel (Esc already does).
+$("name-dialog").addEventListener("click", (event) => {
+  const box = $("name-dialog").getBoundingClientRect();
+  const outside = event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom;
+  if (event.target === $("name-dialog") && outside) { $("name-dialog").returnValue = "cancel"; $("name-dialog").close(); }
 });
 
 // ---- projects: named groups of chats ------------------------------------------------

@@ -1,12 +1,13 @@
 // The engine's face. With a portrait chosen in Settings it brings that picture to life
 // (breathing, blinks, a mouth that opens with the voice, light that rises and pulses);
-// without one it draws the "Signal ring": a bright core inside a dial whose edge moves like a
-// sound wave. It shows one of five states, which the app reads every frame:
+// without one it draws the "Particle swarm": hundreds of small lights holding a sphere,
+// which ripple with the voice. While Sam's face is waking up, ones and zeros stream
+// across it until she appears. It shows one of five states, which the app reads every frame:
 //   off       engine stopped (dim, still)
 //   idle      ready (slow breathing)
-//   listening microphone open (ticks draw in, core brightens)
-//   thinking  working on an answer (arcs sweep round)
-//   speaking  reading an answer out (the ring follows the real voice)
+//   listening microphone open (the sphere tightens)
+//   thinking  working on an answer (it spins faster)
+//   speaking  reading an answer out (the lights ripple with the real voice)
 // Drawn on a 2D canvas, no 3D and no graphics-card work worth measuring. It draws at a
 // lower frame rate when nothing is happening, stops while the window is hidden, and
 // shows still pictures when Windows asks for reduced motion.
@@ -27,7 +28,7 @@ const AxiomAvatar = (() => {
   const view = {
     canvas: null, ctx: null, readMode: () => "idle", label: null,
     level: Object.fromEntries(MODES.map((mode) => [mode, mode === "off" ? 1 : 0])),
-    amp: 0, raf: 0, last: 0, drawnAt: 0, mode: "off", spin: 0,
+    amp: 0, raf: 0, last: 0, drawnAt: 0, mode: "off", spin: 0, waking: 0,
     pic: null, voice: null, audioCtx: null, analyser: null, samples: null, routed: new WeakSet(), liveAudio: null,
   };
   const reduceQuery = window.matchMedia ? window.matchMedia("(prefers-reduced-motion: reduce)") : null;
@@ -64,74 +65,110 @@ const AxiomAvatar = (() => {
     ctx.fill();
   }
 
-  // Draws one frame on a 600 x 600 grid; the canvas is scaled to fit.
-  function paint(ctx, t, L, a) {
+  // Ones and zeros streaming down, drawn while Sam is waking up (here and over her face
+  // in the Sam panel) until she appears. Columns fall at their own speeds; the digit at
+  // the front of each column is brightest. alpha fades the whole effect in or out.
+  function binary(ctx, w, h, t, alpha, across = 18) {
+    if (alpha <= 0.01) return;
+    const cell = Math.max(8, Math.round(w / across));
+    const cols = Math.ceil(w / cell), rows = Math.ceil(h / cell) + 1;
+    ctx.save();
+    ctx.font = `600 ${Math.round(cell * 0.9)}px "IBM Plex Mono", ui-monospace, monospace`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "top";
+    for (let col = 0; col < cols; col += 1) {
+      const seed = Math.abs(Math.sin(col * 12.9898) * 43758.5453) % 1;
+      const speed = 4 + seed * 7;                       // rows per second
+      const length = 6 + Math.floor(seed * 10);         // digits in the trail
+      const span = rows + length;
+      const head = (t * speed + seed * span) % span;
+      for (let k = 0; k < length; k += 1) {
+        const row = Math.floor(head) - k;
+        if (row < 0 || row >= rows) continue;
+        const fade = 1 - k / length;
+        const digit = Math.abs(Math.sin((col + 1) * 78.233 + row * 37.719 + Math.floor(t * 6 + seed * 9) * 3.1)) % 1 < 0.5 ? "0" : "1";
+        ctx.fillStyle = k === 0 ? `rgba(232,245,253,${alpha})` : `rgba(${SKY},${alpha * fade * 0.85})`;
+        ctx.fillText(digit, col * cell + cell / 2, row * cell);
+      }
+    }
+    ctx.restore();
+  }
+
+  // Draws one frame on a 600 x 600 grid; the canvas is scaled to fit. The "Particle
+  // swarm": hundreds of small lights holding a sphere. It breathes when idle, tightens up
+  // to listen, spins faster to think and ripples outward with each word.
+  const SWARM = (() => {
+    const golden = Math.PI * (3 - Math.sqrt(5));
+    const out = [];
+    for (let i = 0; i < 420; i += 1) {
+      const y = 1 - (i / 419) * 2, r = Math.sqrt(1 - y * y), angle = golden * i;
+      const seed = Math.abs(Math.sin(i * 91.7) * 43758.5453) % 1;
+      out.push({ b: [Math.cos(angle) * r, y, Math.sin(angle) * r], p: seed * 6.283, s: 0.6 + ((seed * 7) % 1) * 0.8 });
+    }
+    return out;
+  })();
+  function project(p, ry, rx) {
+    let [x, y, z] = p;
+    const c = Math.cos(ry), s = Math.sin(ry);
+    [x, z] = [x * c - z * s, x * s + z * c];
+    const c2 = Math.cos(rx), s2 = Math.sin(rx);
+    [y, z] = [y * c2 - z * s2, y * s2 + z * c2];
+    return [x, y, z];
+  }
+  function paint(ctx, t, L, a, waking) {
     const c = 300;
     const live = 1 - L.off * 0.65;
-    ctx.fillStyle = "#0B1620";
+    ctx.save();
     ctx.beginPath();
     ctx.arc(c, c, 300, 0, Math.PI * 2);
-    ctx.fill();
-    glow(ctx, c, c, 280, (0.08 + 0.1 * L.listening + 0.15 * a * L.speaking) * live);
-
-    ctx.lineWidth = 3;
-    ctx.strokeStyle = `rgba(${SKY},${0.25 * live})`;
-    ctx.beginPath();
-    ctx.arc(c, c, 250, 0, Math.PI * 2);
-    ctx.stroke();
-    for (let i = 0; i < 48; i += 1) {
-      const angle = (i / 48) * Math.PI * 2 - view.spin * 0.15 * L.listening;
-      const long = i % 4 === 0;
-      const inner = 250 - (long ? 26 : 13) - 16 * L.listening * (0.5 + 0.5 * Math.sin(t * 4 - i * 0.6));
-      ctx.strokeStyle = `rgba(${SKY},${(long ? 0.75 : 0.4) * live})`;
-      ctx.lineWidth = long ? 5 : 3;
-      ctx.beginPath();
-      ctx.moveTo(c + Math.cos(angle) * 250, c + Math.sin(angle) * 250);
-      ctx.lineTo(c + Math.cos(angle) * inner, c + Math.sin(angle) * inner);
-      ctx.stroke();
-    }
-
-    if (L.thinking > 0.02) {
-      ctx.lineCap = "round";
-      ctx.lineWidth = 12;
-      for (let k = 0; k < 3; k += 1) {
-        const start = view.spin * (1.6 + k * 0.5) + k * 2;
-        ctx.strokeStyle = `rgba(${PALE},${L.thinking * (0.9 - k * 0.28)})`;
-        ctx.beginPath();
-        ctx.arc(c, c, 205 - k * 26, start, start + 1.1);
-        ctx.stroke();
-      }
-      ctx.lineCap = "butt";
-    }
-
-    ctx.beginPath();
-    for (let i = 0; i <= 120; i += 1) {
-      const angle = (i / 120) * Math.PI * 2;
-      const wave = Math.sin(angle * 6 + t * 5) * 0.5 + Math.sin(angle * 11 - t * 7) * 0.35 + Math.sin(angle * 3 + t * 2) * 0.3;
-      const r = 150 + 5 * Math.sin(t * 1.4) * L.idle + wave * 40 * a * L.speaking + 8 * L.listening * Math.sin(angle * 4 + t * 3);
-      const x = c + Math.cos(angle) * r;
-      const y = c + Math.sin(angle) * r;
-      if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y);
-    }
-    ctx.closePath();
-    ctx.fillStyle = `rgba(29,90,134,${0.3 * live})`;
-    ctx.fill();
-    ctx.strokeStyle = `rgba(${SKY},${live})`;
-    ctx.lineWidth = 6;
-    ctx.stroke();
-
-    glow(ctx, c, c, 80 + 40 * a * L.speaking, (0.5 + 0.3 * L.listening) * live);
+    ctx.clip();
     ctx.fillStyle = "#0B1620";
-    ctx.beginPath();
-    ctx.arc(c, c, 38, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = `rgba(${PALE},${live})`;
+    ctx.fillRect(0, 0, 600, 600);
+    const shown = Math.min(1, (1 - waking) * 2.5);
+    if (waking < 0.995) {
+      ctx.globalAlpha = Math.max(shown, 0.6);
+      glow(ctx, c, c, 260, (0.08 + 0.1 * L.listening + 0.15 * a * L.speaking) * live);
+      ctx.globalCompositeOperation = "lighter";
+      const R = 190 - 34 * L.listening;
+      const tiltX = 0.3 + 0.4 * Math.sin(t * 0.3) * (1 - L.off);
+      // Coming out of waking up, each light starts as a falling digit and flies to its
+      // place on the sphere (eased), so the ones and zeros gather into her.
+      const fly = waking > 0.01 ? 1 - Math.pow(waking, 2) : 1;
+      if (fly < 1) {
+        ctx.font = '600 30px "IBM Plex Mono", ui-monospace, monospace';
+        ctx.textAlign = "center"; ctx.textBaseline = "middle";
+      }
+      for (const q of SWARM) {
+        const p = project(q.b, view.spin * q.s, tiltX);
+        const n = Math.sin(q.p + t * 2) * 0.06 * L.idle + Math.sin(q.p * 3 + t * 9) * 0.22 * a * L.speaking + Math.sin(q.p + t * 4) * 0.12 * L.thinking;
+        const k = R * (1 + n * (1 - L.off));
+        const z = (p[2] + 1) / 2;
+        let x = c + p[0] * k, y = c + p[1] * k;
+        const color = `${Math.round(124 + 100 * z)},${Math.round(195 + 50 * z)},247`;
+        if (fly < 1) {
+          const sx = 40 + (q.p / 6.283) * 520, sy = ((q.s * 997 + t * 120) % 640) - 20;
+          x = sx + (x - sx) * fly; y = sy + (y - sy) * fly;
+          if (fly < 0.85) {
+            ctx.fillStyle = `rgba(${color},${0.9 * live})`;
+            ctx.fillText(q.s > 1 ? "1" : "0", x, y);
+            continue;
+          }
+        }
+        ctx.fillStyle = `rgba(${color},${(0.4 + 0.6 * z) * live})`;
+        ctx.beginPath();
+        ctx.arc(x, y, 3 + 3.5 * z, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalCompositeOperation = "source-over";
+      glow(ctx, c, c, 60 + 50 * a * L.speaking, 0.55 * live);
+      ctx.globalAlpha = 1;
+    }
+    binary(ctx, 600, 600, t, Math.min(1, waking * 1.6 - 0.6), 9);  // bigger digits: the icon is small
+    // A thin edge keeps the round icon shape.
+    ctx.strokeStyle = `rgba(${SKY},${0.3 * live})`;
     ctx.lineWidth = 6;
-    ctx.stroke();
-    ctx.fillStyle = `rgba(232,245,253,${live})`;
-    ctx.beginPath();
-    ctx.arc(c, c, 13 + 8 * a * L.speaking + 5 * L.listening, 0, Math.PI * 2);
-    ctx.fill();
+    ctx.beginPath(); ctx.arc(c, c, 296, 0, Math.PI * 2); ctx.stroke();
+    ctx.restore();
   }
 
 
@@ -277,7 +314,8 @@ const AxiomAvatar = (() => {
       view.canvas.dataset.mode = mode;
     }
     const still = reduced();
-    const busy = mode !== "idle" && mode !== "off";
+    const wakingNow = typeof AxiomSam !== "undefined" && AxiomSam.waking();
+    const busy = (mode !== "idle" && mode !== "off") || wakingNow || view.waking > 0.01;
     // About 30 frames a second when nothing is happening, full speed otherwise.
     if (!still && !busy && now - view.drawnAt < 33) { schedule(); return; }
     const t = still ? 1.2 : now / 1000;
@@ -289,13 +327,14 @@ const AxiomAvatar = (() => {
     const target = heard ? heard.amp : 0;
     view.amp += (target - view.amp) * Math.min(1, dt * 18);
     view.spin += dt * (0.4 + 1.6 * view.level.thinking + 0.5 * view.level.listening);
+    view.waking += ((wakingNow ? 1 : 0) - view.waking) * Math.min(1, dt * 3);
     const { ctx, canvas } = view;
     if (view.pic) {
       paintPhoto(ctx, canvas.width, canvas.getBoundingClientRect().width < 100, t, view.level, view.amp);
     } else {
       ctx.setTransform(canvas.width / 600, 0, 0, canvas.height / 600, 0, 0);
       ctx.clearRect(0, 0, 600, 600);
-      paint(ctx, t, view.level, view.amp);
+      paint(ctx, t, view.level, view.amp, still ? 0 : view.waking);
     }
     schedule();
   }
@@ -341,7 +380,7 @@ const AxiomAvatar = (() => {
       restart();
     },
     // Follow the loudness of an answer being played. The audio keeps playing normally if
-    // this can't be done (then the ring moves to a made-up rhythm instead).
+    // this can't be done (then the swarm moves to a made-up rhythm instead).
     async follow(audio) {
       if (!audio || !window.AudioContext) return;
       view.liveAudio = audio;
@@ -364,7 +403,7 @@ const AxiomAvatar = (() => {
         // Measuring is optional; playback is not affected.
       }
     },
-    // Use a portrait (a data: URL) instead of the signal ring; null goes back to the ring.
+    // Use a portrait (a data: URL) instead of the swarm; null goes back to the swarm.
     async setPicture(url) {
       view.pic = await loadPicture(url);
       if (view.canvas) restart();
@@ -373,5 +412,6 @@ const AxiomAvatar = (() => {
     // A one-off expression (pleased, concerned...). Sam's live face takes it from here.
     react(name) { if (typeof AxiomSam !== "undefined") AxiomSam.react(name); },
     modes: MODES,
+    binary,
   };
 })();

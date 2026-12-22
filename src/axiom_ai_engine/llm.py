@@ -123,6 +123,7 @@ class ChatClient:
             "content": content,
             "tool_calls": _tool_calls(message.get("tool_calls") or []),
             "usage": payload.get("usage") or {},
+            "timings": payload.get("timings") if isinstance(payload.get("timings"), dict) else {},
         }
 
 
@@ -158,6 +159,7 @@ def _read_stream(response: Any, on_text: Callable[[str], None]) -> dict[str, Any
     content: list[str] = []
     calls: dict[int, dict[str, Any]] = {}
     usage: dict[str, Any] = {}
+    timings: dict[str, Any] = {}  # llama-server's own: prompt tokens read, from cache, and how long each part took
     finish = None
     total = 0
     for raw_line in response:
@@ -179,6 +181,7 @@ def _read_stream(response: Any, on_text: Callable[[str], None]) -> dict[str, Any
         if isinstance(chunk.get("error"), dict):
             raise LLMError(f"The model server reported: {str(chunk['error'].get('message') or 'an error')[:300]}")
         usage = chunk.get("usage") or usage
+        timings = chunk.get("timings") if isinstance(chunk.get("timings"), dict) else timings
         for choice in chunk.get("choices") or []:
             finish = choice.get("finish_reason") or finish
             delta = choice.get("delta") or {}
@@ -194,4 +197,4 @@ def _read_stream(response: Any, on_text: Callable[[str], None]) -> dict[str, Any
                 function = part.get("function") or {}
                 slot["function"]["name"] += str(function.get("name") or "")
                 slot["function"]["arguments"] += str(function.get("arguments") or "")
-    return {"content": "".join(content), "tool_calls": _tool_calls([calls[key] for key in sorted(calls)]), "usage": usage, "finish_reason": finish}
+    return {"content": "".join(content), "tool_calls": _tool_calls([calls[key] for key in sorted(calls)]), "usage": usage, "timings": timings, "finish_reason": finish}

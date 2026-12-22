@@ -19,6 +19,7 @@ from __future__ import annotations
 import io
 import json
 import re
+import unicodedata
 import secrets
 import struct
 import subprocess
@@ -55,8 +56,39 @@ _URL = re.compile(r"https?://\S+")
 _PATHLIKE = re.compile(r"(?:[A-Za-z]:)?(?:[\\/][\w.\-]+){3,}")
 
 
+_ARROWS = re.compile(r"\s*(?:->|=>|<-|[\u2190-\u21ff\u27f0-\u27ff\u2900-\u297f\u2b00-\u2bff])\s*")
+_INVISIBLE = re.compile(r"[\u200b-\u200f\u2060\ufe00-\ufe0f\u20e3]|[\U000e0020-\U000e007f]|[\U0001f3fb-\U0001f3ff]")
+_WORD_SLASH = re.compile(r"(?<=[A-Za-z])\s*/\s*(?=[A-Za-z])")
+_READ_ALOUD = re.compile(r"[*#^_\\`|{}<>\[\]]")
+_KEEP_SYMBOLS = {"\u00b0"}  # degrees reads well; currency signs are not symbols here
+
+
+def _drop_symbols(text: str) -> str:
+    """Drop emoji and stray symbols the voices would otherwise read out ("smiling face with
+    smiling eyes", "asterisk", "slash", "hash", "tilde")."""
+
+    text = _INVISIBLE.sub("", text)
+    text = _ARROWS.sub(", ", text)
+    text = "".join(" " if unicodedata.category(ch) in ("So", "Sk", "Cs", "Co") and ch not in _KEEP_SYMBOLS else ch for ch in text)
+    text = re.sub(r"\band\s*/\s*or\b", "and or", text, flags=re.IGNORECASE)
+    text = _WORD_SLASH.sub(" or ", text)
+    text = re.sub(r"~\s*(?=\d)", "about ", text)
+    text = text.replace("~", " ")
+    text = _READ_ALOUD.sub(" ", text)
+    text = re.sub(r"(?<!\w)'+|'+(?!\w)", "", text)  # stray single quotes, not it's/don't
+    text = re.sub(r"\s+-{2,}\s+", ", ", text)
+    text = re.sub(r"\s*(?:\u2026|\.{3,})\s*", ", ", text)  # a trailing-off pause, not a full stop
+    text = re.sub(r"(?<!\d)/|/(?!\d)", " ", text)  # a slash left over, unless in 24/7 or 1/2
+    text = re.sub(r"[\u2022\u00b7\u25aa\u25e6\u2023\u2043]", " ", text)  # bullets
+    text = re.sub(r"([!?.,;:])\1+", r"\1", text)  # "!!" -> one mark
+    text = re.sub(r"[ \t]*,(?:[ \t]*,)+", ",", text)
+    text = re.sub(r",\s*([.!?])", r"\1", text)
+    return re.sub(r"[ \t]{2,}", " ", text)
+
+
 def clean_for_speech(text: str) -> str:
-    """Turn an answer into something worth hearing: no code, links or markdown symbols."""
+    """Turn an answer into something worth hearing: no code, links, markdown, emoji or
+    symbols that would be read out as words."""
 
     text = str(text or "")
     text = _CODE_BLOCK.sub(" I've put the code on screen. ", text)
@@ -73,7 +105,7 @@ def clean_for_speech(text: str) -> str:
             continue  # table divider rows
         line = line.replace("|", ", ")
         line = re.sub(r"(\*\*|__|\*|_|~~)(?=\S)(.+?)(?<=\S)\1", r"\2", line)
-        line = line.strip()
+        line = _drop_symbols(line).strip(" ,")
         if line:
             line = line[0].upper() + line[1:]
             if not re.search(r"[.!?:;,]$", line):
