@@ -616,15 +616,18 @@ class Services:
             answer, how = safe_reply(client, history, text, name=(settings.get("assistant_name") or "Sam"), danger_text=self.guard.danger_text())
             run.final = answer
             run.emit("final", text=answer)
-            with run._cond:
-                run.done = True
-                run._cond.notify_all()
-            run.emit("done")
             turn = {"run_id": run.id, "user": text, "final": answer, "events": [], "safe": how}
             new_history = [*history, {"role": "user", "content": text}, {"role": "assistant", "content": answer}]
-            self.conversations.save_turn(conversation_id, turn, _compact_history(new_history))
-            # Only how the answer was made goes in the log, never the words.
-            self.audit.record("turn_finished", run_id=run.id, conversation_id=conversation_id, safe=how)
+            try:
+                # Saved before "done": the next message may come at once and needs this one.
+                self.conversations.save_turn(conversation_id, turn, _compact_history(new_history))
+                # Only how the answer was made goes in the log, never the words.
+                self.audit.record("turn_finished", run_id=run.id, conversation_id=conversation_id, safe=how)
+            finally:
+                with run._cond:
+                    run.done = True
+                    run._cond.notify_all()
+                run.emit("done")
 
         threading.Thread(target=work, name="safe-turn", daemon=True).start()
         return run
