@@ -439,8 +439,12 @@ class AgentTeam:
         budget_chars = int(self.settings["context_size"] * 0.7 * 3.5) - self.settings["max_output_tokens"] * 4
         def total() -> int:
             return sum(_token_chars(str(item.get("content") or "")) + len(json.dumps(item.get("tool_calls") or [])) for item in messages)
+        # Shortening an old message makes llama-server re-read everything after it (its prompt cache
+        # only keeps an unchanged start). Once over budget, shorten down to 3/4 of it in one go, so
+        # this happens once in a long turn rather than on every step (measured: 3 steps in a row).
+        target = budget_chars if total() <= budget_chars else budget_chars * 3 // 4
         index = 1
-        while total() > budget_chars and index < len(messages) - 4:
+        while total() > target and index < len(messages) - 4:
             item = messages[index]
             if item.get("role") == "tool" and len(str(item.get("content") or "")) > 300:
                 item["content"] = "[Older tool result removed to save memory. Run the tool again if you need it.]"
@@ -573,17 +577,28 @@ class AgentTeam:
             run.emit("thinking", agent=agent)
             repair_tool_history(messages)
             client = self._client(run)
-            # The last step has no tools: the model answers with what it found instead of the turn
-            # ending on "I reached my limit". The reminder goes to this call only, not the history.
-            last = limit > 1 and _step == limit - 1
-            asked = messages + [{"role": "user", "content": LAST_STEP_NOTE}] if last else messages
-            step_tools = [] if last else tools
+            # Near the end of the turn the model is told how many steps are left, and on the last step
+            # that it must answer now, instead of the turn ending on "I reached my limit". The note goes
+            # to this call only, never the history, and sits at the very end, with the same tools as
+            # every other step: the prompt keeps the same start, so the model server's cache still holds.
+            left = limit - _step
+            last = limit > 1 and left == 1
+            note = LAST_STEP_NOTE if last else (STEPS_LEFT_NOTE.format(left=left) if limit >= 8 and left <= 4 else "")
+            asked = messages + [{"role": "user", "content": note}] if note else messages
             if stream:
                 draft = DraftStream(run, agent)
-                reply = client.chat(asked, step_tools, on_text=draft.add)
+                reply = client.chat(asked, tools, on_text=draft.add)
                 draft.finish(cleared=bool(reply["tool_calls"]))
             else:
-                reply = client.chat(asked, step_tools)
+                reply = client.chat(asked, tools)
+            if last and reply["tool_calls"] and tools:
+                # It asked for a tool anyway: ask once more with no tools, so it has to answer.
+                if stream:
+                    draft = DraftStream(run, agent)
+                    reply = client.chat(asked, [], on_text=draft.add)
+                    draft.finish(cleared=False)
+                else:
+                    reply = client.chat(asked, [])
             assistant: dict[str, Any] = {"role": "assistant", "content": reply["content"]}
             if reply["tool_calls"]:
                 assistant["tool_calls"] = [
@@ -894,6 +909,10 @@ class DraftStream:
             return
         self._send(time.monotonic())
 
+
+STEPS_LEFT_NOTE = (
+    "({left} steps left for this message. If you already have enough, stop searching and write the answer now.)"
+)
 
 LAST_STEP_NOTE = (
     "(This is your last step for this message: no more tools. Answer now from what you have already found, "

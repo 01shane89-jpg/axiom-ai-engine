@@ -65,7 +65,7 @@ def test_step_limit_ends_the_turn(parts, workspace):
     client = ScriptedClient([tool_call("list_folder", call_id=str(i), folder_id=grant.id) for i in range(10)])
     run = Run("c000000000000")
     _finish(make_team(parts, client, max_steps_per_turn=3), run)
-    assert "limit" in run.final and len(client.calls) == 3
+    assert "limit" in run.final and len(client.calls) == 4 and client.calls[-1]["tools"] == []
 
 
 def test_read_budget_is_enforced(parts, workspace):
@@ -265,5 +265,42 @@ def test_last_step_answers_without_tools_instead_of_giving_up(parts, workspace):
     run = Run("c000000000000")
     history = _finish(make_team(parts, client, max_steps_per_turn=3), run)
     assert run.final == "Here is what I found so far."
-    assert client.calls[-1]["tools"] == [] and "last step" in client.calls[-1]["messages"][-1]["content"]
+    last = client.calls[-1]
+    assert last["tools"] == client.calls[0]["tools"] and "last step" in last["messages"][-1]["content"]
     assert not any("last step" in str(item.get("content")) for item in history)
+
+
+def test_last_step_tool_call_is_asked_again_without_tools(parts, workspace):
+    registry, *_ = parts
+    grant = registry.add(str(workspace), "read")
+    client = ScriptedClient([tool_call("list_folder", call_id=str(i), folder_id=grant.id) for i in range(3)] + [answer("Done, from what I found.")])
+    run = Run("c000000000000")
+    _finish(make_team(parts, client, max_steps_per_turn=3), run)
+    assert run.final == "Done, from what I found." and client.calls[-1]["tools"] == []
+
+
+def test_steps_left_note_near_the_end_only(parts, workspace):
+    registry, *_ = parts
+    grant = registry.add(str(workspace), "read")
+    client = ScriptedClient([tool_call("list_folder", call_id=str(i), folder_id=grant.id) for i in range(7)] + [answer("ok")])
+    run = Run("c000000000000")
+    history = _finish(make_team(parts, client, max_steps_per_turn=8), run)
+    notes = [call["messages"][-1]["content"] for call in client.calls]
+    assert "steps left" not in notes[3] and "4 steps left" in notes[4] and "2 steps left" in notes[6]
+    assert not any("steps left" in str(item.get("content")) for item in history)
+
+
+def test_trimming_shortens_well_below_budget_in_one_go(parts):
+    *_, = parts
+    team = make_team(parts, ScriptedClient([]), context_size=2048, max_output_tokens=64)
+    messages = [{"role": "system", "content": "s"}, {"role": "user", "content": "q"}]
+    for i in range(12):
+        messages += [{"role": "assistant", "content": "", "tool_calls": [{"id": str(i), "type": "function", "function": {"name": "x", "arguments": "{}"}}]},
+                     {"role": "tool", "tool_call_id": str(i), "content": "w" * 900}]
+    team._trim(messages)
+    shortened = sum("removed" in str(m.get("content")) for m in messages)
+    team._trim(messages)
+    messages += [{"role": "assistant", "content": "a"}, {"role": "tool", "tool_call_id": "z", "content": "w" * 400}]
+    before = [m["content"] for m in messages]
+    team._trim(messages)
+    assert shortened >= 1 and [m["content"] for m in messages] == before
