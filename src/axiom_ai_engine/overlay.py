@@ -26,6 +26,7 @@ RIPPLE_FRAMES = 9
 RIPPLE_SECONDS = 0.45
 BREATH_SECONDS = 2.6
 ARROW = ((0, 0), (0, 21.5), (5.2, 17), (9, 25.2), (13, 23.4), (9.2, 15.4), (16, 15))
+QUIET_SECONDS = 300.0  # with no step for this long it goes away by itself; the next step brings it back
 MAX_WAIT = 0.8  # the most a step is ever held up for the pointer to arrive
 
 
@@ -154,7 +155,9 @@ class Overlay:
 
     def show(self) -> None:
         with self._lock:
-            if self._orders is None:
+            if self._orders is not None:
+                self._orders.put(("still here",))
+            else:
                 self._orders = queue.SimpleQueue()
                 threading.Thread(target=self._draw, args=(self._orders, self._name()), name="overlay", daemon=True).start()
 
@@ -180,10 +183,11 @@ class Overlay:
             screen = self._screen()
             self._run(screen, orders, name or "Sam")
         except Exception:  # noqa: BLE001  - no picture this time; her work goes on
+            pass
+        finally:
             with self._lock:
                 if self._orders is orders:
                     self._orders = None
-        finally:
             while not orders.empty():
                 order = orders.get()
                 if order[0] == "point":
@@ -193,7 +197,7 @@ class Overlay:
 
     def _run(self, screen: Any, orders: queue.SimpleQueue[tuple[Any, ...]], name: str) -> None:
         moves = screen.animated()
-        began = time.monotonic()
+        began = last = time.monotonic()
         screen.frame(None)
         at: tuple[int, int] | None = None
         while True:
@@ -204,9 +208,14 @@ class Overlay:
             try:
                 order = orders.get(timeout=0.06 if moves else 0.25)
             except queue.Empty:
+                if now - last > QUIET_SECONDS:
+                    return
                 continue
+            last = now
             if order[0] == "hide":
                 return
+            if order[0] != "point":
+                continue
             _, x, y, click, covered, arrived = order
             screen.frame((x, y))
             label = f"{name}, working behind this window" if covered else name

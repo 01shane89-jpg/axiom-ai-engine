@@ -768,5 +768,7 @@ def test_real_windows_form(tmp_path):
         backend.bring_to_front(target)
         assert backend.focused(target) is not None
         assert backend.apps(), "the Start menu list is empty"
+        desktop.finish("c1")
+        time.sleep(0.5)  # the glow is gone before the next test looks
     finally:
         form.kill()

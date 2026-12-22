@@ -103,6 +103,20 @@ def test_no_animation_when_windows_has_it_off():
     assert [step[1:4] for step in screen.log if step[0] == "pointer"] == [((300, 200), "Sam", 0)]
 
 
+def test_a_forgotten_glow_goes_away_by_itself_and_comes_back(monkeypatch):
+    monkeypatch.setattr("axiom_ai_engine.overlay.QUIET_SECONDS", 0.2)
+    screens = []
+    overlay = Overlay(lambda: "Sam", lambda: screens.append(FakeScreen()) or screens[-1])
+    overlay.show()
+    for _ in range(100):
+        if screens and screens[0].closed.is_set() and overlay._orders is None:
+            break
+        time.sleep(0.03)
+    overlay.point(5, 5)
+    assert len(screens) == 2 and not screens[1].closed.is_set()
+    overlay.hide()
+
+
 def test_a_screen_that_fails_holds_nothing_up():
     def broken(): raise OSError("no screen")
     overlay = Overlay(lambda: "Sam", broken)
