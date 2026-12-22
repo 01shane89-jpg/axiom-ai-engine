@@ -148,6 +148,15 @@ def test_naming_a_window_takes_more_than_one_shared_word():
     assert names_window("open word and fix it", doc) and not names_window("what does the word epoch mean", doc)
 
 
+def test_text_only_goes_into_boxes():
+    backend, ask, _, do = make()
+    ids = numbers(do("read_window")[0])
+    # A space typed on this button would press it without a yes.
+    with pytest.raises(DesktopError, match="not a box"):
+        do("type_text", control=ids["Delete note"], text="hello there")
+    assert ask.asked == [] and backend.done == []
+
+
 def test_a_control_number_is_not_typed_as_a_number():
     backend, _, _, do = make()
     ids = numbers(do("read_window")[0])

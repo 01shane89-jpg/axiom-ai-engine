@@ -13,7 +13,7 @@ import time
 from ctypes import wintypes
 from typing import Any
 
-from .desktop import BROWSERS, DIGITS, TERMINAL_NAME, Control, DesktopError, Window, wait_until
+from .desktop import BROWSERS, DIGITS, TAKES_TEXT, TERMINAL_NAME, Control, DesktopError, Window, wait_until
 
 KINDS = {
     50000: "button", 50002: "checkbox", 50003: "drop-down", 50004: "box", 50005: "link", 50007: "list item", 50011: "menu item",
@@ -291,6 +291,9 @@ class WindowsBackend:
         control.ref.SetFocus()
         time.sleep(0.1)
         self._safe_focus(window)
+        focused = self.focused(window)
+        if focused is not None and focused.kind and focused.kind not in TAKES_TEXT:
+            raise DesktopError("The cursor didn't go into that box, so I did not type.")
         self.auto.SendKeys("{Ctrl}a" if replace else "{Ctrl}{End}", 0, 0.05)
         # Enter would send the message in a chat box, so a new line is Shift+Enter outside Word.
         new_line = "{Enter}" if window.app in ("winword.exe", "notepad.exe") else "{Shift}{Enter}"
