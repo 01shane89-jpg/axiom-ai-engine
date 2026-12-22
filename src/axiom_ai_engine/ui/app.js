@@ -64,9 +64,9 @@ async function refresh() {
 function chatRow(chat) {
   const classes = [chat.id === state.conversationId ? "active" : "", chat.unread ? "unread" : ""].filter(Boolean).join(" ");
   const item = el("button", { class: "item", type: "button", title: chat.title, "data-chat": chat.id, onclick: () => openConversation(chat.id) },
-    chat.unread ? el("span", { class: "unread-dot", "aria-hidden": "true" }) : null,
+    chat.working ? el("span", { class: "working-spin", "aria-hidden": "true" }) : chat.unread ? el("span", { class: "unread-dot", "aria-hidden": "true" }) : null,
     el("span", { class: "item-title", text: chat.title }),
-    chat.unread ? el("span", { class: "sr-only", text: " (unread)" }) : null);
+    chat.working ? el("span", { class: "sr-only", text: " (writing an answer)" }) : chat.unread ? el("span", { class: "sr-only", text: " (unread)" }) : null);
   item.addEventListener("keydown", (event) => chatKey(event, chat, item));
   const more = el("button", { class: "icon more", type: "button", text: "⋯", title: "More", "aria-haspopup": "menu", "aria-label": `More for chat ${chat.title}` });
   more.addEventListener("click", (event) => { event.stopPropagation(); const box = more.getBoundingClientRect(); openChatMenu(chat, box.left, box.bottom + 4, more); });
@@ -75,12 +75,30 @@ function chatRow(chat) {
   return row;
 }
 
-// Chats in the Chats list, grouped by section: chats with no section first, then each
-// section under its own label.
+// When a chat was last used, in words: Today, Yesterday, Previous 7 days, Older.
+function dateGroup(updatedAt, now = new Date()) {
+  const when = new Date(updatedAt);
+  if (Number.isNaN(when.getTime())) return "Older";
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const day = 86400000;
+  if (when.getTime() >= startOfToday) return "Today";
+  if (when.getTime() >= startOfToday - day) return "Yesterday";
+  if (when.getTime() >= startOfToday - 7 * day) return "Previous 7 days";
+  return "Older";
+}
+
+// Chats in the Chats list: chats with no section grouped by when they were last used
+// (newest first), then each section under its own label.
 function sectionedRows(chats) {
   const plain = chats.filter((chat) => !chat.section);
   const names = [...new Set(chats.map((chat) => chat.section).filter(Boolean))].sort((a, b) => a.localeCompare(b));
-  const rows = plain.map(chatRow);
+  const rows = [];
+  let group = null;
+  for (const chat of plain) {
+    const label = dateGroup(chat.updated_at);
+    if (label !== group) { rows.push(el("li", { class: "section-label date", text: label })); group = label; }
+    rows.push(chatRow(chat));
+  }
   for (const name of names) {
     rows.push(el("li", { class: "section-label", text: name }));
     rows.push(...chats.filter((chat) => chat.section === name).map(chatRow));
@@ -126,6 +144,9 @@ function renderSidebar() {
   $("archived-box").hidden = !archived.length;
   $("archived-count").textContent = String(archived.length);
   $("archived-list").replaceChildren(...archived.map(chatRow));
+  $("rail-unread").hidden = !state.data.conversations.some((chat) => (chat.unread || chat.working) && !chat.archived);
+  renderSearch();
+  watchWorking();
   renderChatHead();
   const folders = $("folder-list");
   folders.replaceChildren();
@@ -839,7 +860,8 @@ function renderJobs(jobs) {
   const list = $("job-list");
   list.replaceChildren();
   const shown = (jobs || []).slice(0, 8);
-  $("jobs-heading").hidden = !shown.length;
+  $("rail-jobs").hidden = !shown.some((job) => job.state === "queued" || job.state === "running");
+  if (!shown.length) list.append(el("li", { class: "hint", text: "No jobs right now." }));
   for (const job of shown) {
     const pct = Math.round((job.progress || 0) * 100);
     const words = { queued: "Waiting", running: `${job.stage} · ${pct}%`, complete: "Done", failed: `Failed: ${job.error}`, cancelled: "Cancelled" };
@@ -1792,18 +1814,23 @@ $("avatar").addEventListener("click", () => setAvatarBig(!$("avatar").classList.
 try { setAvatarBig(localStorage.getItem("axiom-avatar-big") === "1"); } catch (error) { setAvatarBig(false); }
 AxiomAvatar.mount($("avatar-canvas"), avatarMode);
 
+// Sam's picture also stands at the top of the tool rail (the logo until one is chosen).
+async function setAvatarPicture(url) {
+  $("rail-sam").querySelector("img").src = url || "/logo.png";
+  await AxiomAvatar.setPicture(url);
+}
 async function loadAvatarPicture() {
-  try { const result = await api("GET", "/api/avatar"); await AxiomAvatar.setPicture(result.picture); } catch (error) { /* the ring stays */ }
+  try { const result = await api("GET", "/api/avatar"); await setAvatarPicture(result.picture); } catch (error) { /* the ring stays */ }
 }
 
 $("avatar-use").addEventListener("click", async () => {
   $("avatar-error").textContent = "";
-  try { const result = await api("POST", "/api/avatar", { path: $("avatar-path").value }); await AxiomAvatar.setPicture(result.picture); $("avatar-path").value = ""; }
+  try { const result = await api("POST", "/api/avatar", { path: $("avatar-path").value }); await setAvatarPicture(result.picture); $("avatar-path").value = ""; }
   catch (error) { $("avatar-error").textContent = error.message; }
 });
 $("avatar-remove").addEventListener("click", async () => {
   $("avatar-error").textContent = "";
-  try { await api("DELETE", "/api/avatar"); await AxiomAvatar.setPicture(null); } catch (error) { $("avatar-error").textContent = error.message; }
+  try { await api("DELETE", "/api/avatar"); await setAvatarPicture(null); } catch (error) { $("avatar-error").textContent = error.message; }
 });
 loadAvatarPicture();
 
@@ -1843,6 +1870,63 @@ $("face-save").addEventListener("click", async () => {
 });
 $("open-settings").addEventListener("click", fillFaceSettings);
 AxiomSam.mount();
+// ---- tool rail, chat search and shortcuts ------------------------------------------
+// The rail on the far left switches the list column between Chats, Folders and Jobs, and
+// opens the other tools. Clicking the view that is already showing hides or shows the
+// list (Ctrl+B too), so the chat can have the whole width.
+function showView(view) {
+  const sidebar = $("sidebar");
+  if (sidebar.dataset.view === view && !document.body.classList.contains("list-closed")) { setListClosed(true); return; }
+  setListClosed(false);
+  sidebar.dataset.view = view;
+  for (const pane of sidebar.querySelectorAll(".side-pane")) pane.hidden = pane.dataset.pane !== view;
+  for (const button of document.querySelectorAll(".rail [data-view]")) button.setAttribute("aria-pressed", String(button.dataset.view === view));
+  if (view === "jobs") pollJobs();
+}
+function setListClosed(closed) {
+  document.body.classList.toggle("list-closed", closed);
+  try { localStorage.setItem("axiom-list-closed", closed ? "1" : "0"); } catch (error) { /* not saved */ }
+}
+for (const button of document.querySelectorAll(".rail [data-view]")) button.addEventListener("click", () => showView(button.dataset.view));
+try { setListClosed(localStorage.getItem("axiom-list-closed") === "1"); } catch (error) { setListClosed(false); }
+
+// The Sam button shows or hides her live face. With the face off it says where to turn it on.
+$("rail-sam").addEventListener("click", () => {
+  if (document.body.classList.contains("sam-on")) $("sam-hide").click();
+  else if (!$("sam-show").hidden) $("sam-show").click();
+  else showToast("Sam's live face is off. Turn it on in Settings, under Avatar.", "Open Settings", () => $("open-settings").click());
+});
+
+// Search finds chats by title, including archived ones, and shows them in one list.
+function renderSearch() {
+  const words = $("chat-search").value.trim().toLowerCase();
+  $("search-list").hidden = !words;
+  $("browse-lists").hidden = Boolean(words);
+  if (!words) return;
+  const found = state.data.conversations.filter((chat) => chat.title.toLowerCase().includes(words));
+  $("search-list").replaceChildren(...(found.length ? found.map(chatRow) : [el("li", { class: "hint", text: "No chats match." })]));
+}
+$("chat-search").addEventListener("input", () => { if (state.data) renderSearch(); });
+$("chat-search").addEventListener("keydown", (event) => {
+  if (event.key === "Escape") { $("chat-search").value = ""; renderSearch(); $("input").focus(); }
+  if (event.key === "Enter") { const first = $("search-list").querySelector("button.item"); if (first) first.click(); }
+});
+
+// Ctrl+N new chat, Ctrl+K search chats, Ctrl+B hide or show the list.
+document.addEventListener("keydown", (event) => {
+  if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || document.querySelector("dialog[open]")) return;
+  const key = event.key.toLowerCase();
+  if (key === "n") { event.preventDefault(); $("new-chat").click(); }
+  else if (key === "k") { event.preventDefault(); if ($("sidebar").dataset.view !== "chats" || document.body.classList.contains("list-closed")) showView("chats"); $("chat-search").focus(); $("chat-search").select(); }
+  else if (key === "b") { event.preventDefault(); setListClosed(!document.body.classList.contains("list-closed")); }
+});
+
+// While any chat is writing an answer, keep the list's spinners and unread dots current.
+function watchWorking() {
+  clearTimeout(state.workingTimer);
+  if (state.data?.conversations?.some((chat) => chat.working)) state.workingTimer = setTimeout(() => refresh().catch(() => {}), 3000);
+}
+
 // A chat opened in its own window arrives as #chat=<id>.
 function chatFromHash() {
   const match = /^#chat=(c[0-9a-f]{12})$/.exec(location.hash);
