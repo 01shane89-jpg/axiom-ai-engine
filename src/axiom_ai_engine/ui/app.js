@@ -914,6 +914,7 @@ function fillSettings() {
   $("external-model").value = settings.external_model || "";
   $("remote_model_url").value = settings.remote_model_url || "";
   $("remote_model_name").value = settings.remote_model_name || "";
+  $("remote_frees_gpu").checked = settings.remote_frees_gpu !== false;
   $("model-key").value = "";
   renderRemoteStatus();
   for (const name of NUMBER_FIELDS) $(name).value = settings[name];
@@ -1032,6 +1033,7 @@ async function saveSettings() {
     external_model: $("external-model").value,
     remote_model_url: $("remote_model_url").value,
     remote_model_name: $("remote_model_name").value,
+    remote_frees_gpu: $("remote_frees_gpu").checked,
     active_model_id: chosen ? chosen.value : state.data.settings.active_model_id,
   };
   for (const name of NUMBER_FIELDS) body[name] = Number($(name).value);
@@ -1078,7 +1080,7 @@ async function renderSelfCheck() {
     if (last.error) line += `. ${last.error}`;
     line += ".";
   }
-  if (!running && data.due && !["off", "done today", "too early"].includes(data.due)) line += ` Waiting: ${data.due}.`;
+  if (!running && data.due && !["off", "done today"].includes(data.due) && !String(data.due).startsWith("waits for")) line += ` Waiting: ${data.due}.`;
   $("selfcheck-status").textContent = line;
   const list = $("selfcheck-list");
   list.replaceChildren();

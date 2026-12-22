@@ -31,6 +31,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # is kept in its own file (Settings > Chat model on another computer), never here.
     "remote_model_url": "",
     "remote_model_name": "",
+    # While the other computer answers, unload this computer's own chat model to free its
+    # graphics card (for the face and hearing). It reloads by itself when that one is away.
+    "remote_frees_gpu": True,
     "theme": "light",  # light | gray | dark, the same three as OSAP
     # The assistant's own name (empty = no name). Used in chat and told to the model.
     "assistant_name": "Sam",
@@ -57,7 +60,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "engine_autostart": True,
     # Sam checks herself once a day while the computer is idle: her health, then her tests.
     "self_check": False,
-    "self_check_hour": 3,  # local hour (0-23) after which the day's check may start
+    "self_check_hour": 3,  # local hour (0-23): the day's check may start in the 3 hours from then
     # After a check, she may try one better version of one of YOUR playbooks and keeps it
     # only if it clearly scores better (undo in Settings). App code never changes itself.
     "self_improve": True,
@@ -212,7 +215,7 @@ def validate_settings(value: dict[str, Any]) -> dict[str, Any]:
         raise SettingsError("auto_context must be true or false.")
     if not isinstance(result["engine_autostart"], bool):
         raise SettingsError("engine_autostart must be true or false.")
-    for key in ("self_check", "self_improve"):
+    for key in ("self_check", "self_improve", "remote_frees_gpu"):
         if not isinstance(result[key], bool):
             raise SettingsError(f"{key} must be true or false.")
     if not isinstance(result["avatar_face"], bool):
