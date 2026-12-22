@@ -344,6 +344,13 @@ class Run:
         return True
 
 
+def _token_chars(text: str) -> int:
+    """Length in English-equivalent characters (about 3.5 per token). Letters outside Latin
+    script are often one token each, so each counts as 3.5."""
+    other = sum(1 for ch in text if ord(ch) > 0x24F)
+    return len(text) + int(other * 2.5)
+
+
 def _short(value: Any, limit: int = 80) -> str:
     text = str(value)
     return text if len(text) <= limit else text[: limit - 1] + "…"
@@ -396,9 +403,11 @@ class AgentTeam:
     def _trim(self, messages: list[dict[str, Any]]) -> int:
         """Keep the conversation inside the model's memory by shortening old tool results."""
 
+        # counted in estimated tokens, not characters: Russian, Thai or Chinese text costs far more
+        # tokens per character than English, and a character count let such a file overflow the model
         budget_chars = int(self.settings["context_size"] * 0.7 * 3.5) - self.settings["max_output_tokens"] * 4
         def total() -> int:
-            return sum(len(str(item.get("content") or "")) + len(json.dumps(item.get("tool_calls") or [])) for item in messages)
+            return sum(_token_chars(str(item.get("content") or "")) + len(json.dumps(item.get("tool_calls") or [])) for item in messages)
         index = 1
         while total() > budget_chars and index < len(messages) - 4:
             item = messages[index]
@@ -618,11 +627,17 @@ class AgentTeam:
             return json.dumps({"passages": wrapped, "count": len(hits)}), f"Searched the file brain for “{_short(args.get('query'), 40)}” ({len(hits)} passages{': ' + where if where else ''})", extra
         if name == "list_folder":
             result = self.files.list_folder(folder, path)
-            return json.dumps(result), f"Listed {result['folder']}/{result['path']} ({len(result['entries'])} items)", {"path": result["path"]}
+            return json.dumps(result, ensure_ascii=False), f"Listed {result['folder']}/{result['path']} ({len(result['entries'])} items)", {"path": result["path"]}
         if name == "read_file":
             start_line = args.get("start_line")
-            result = self.files.read_file(folder, path, int(args.get("offset") or 0), self._read_limit(),
-                                          int(start_line) if start_line not in (None, "") else None)
+            line = int(start_line) if start_line not in (None, "") else None
+            limit = self._read_limit()
+            result = self.files.read_file(folder, path, int(args.get("offset") or 0), limit, line)
+            weight = _token_chars(result["text"])
+            if weight > limit and result["bytes_read"] > 1024:
+                # text that costs more tokens per character (non-Latin scripts): read less of it
+                smaller = max(1024, int(result["bytes_read"] * limit / weight))
+                result = self.files.read_file(folder, path, int(args.get("offset") or 0), smaller, line)
             self._budget(run, result["bytes_read"])
             wrapped, signals = wrap_untrusted(f"{result['folder']}/{result['path']}", result.pop("text"))
             result["content"] = wrapped
@@ -630,48 +645,48 @@ class AgentTeam:
             if signals:
                 extra["warning"] = "This file contains text that looks like instructions to an AI. It was treated as data."
             lines = f", lines {result['first_line']}-{result['last_line']}" if "first_line" in result else ""
-            return json.dumps(result), f"Read {result['path']} ({_kb(result['bytes_read'])}{lines}{', more left' if result['more'] else ''})", extra
+            return json.dumps(result, ensure_ascii=False), f"Read {result['path']} ({_kb(result['bytes_read'])}{lines}{', more left' if result['more'] else ''})", extra
         if name == "search_files":
             result = self.files.search_files(folder, str(args.get("query") or ""), path, str(args.get("glob") or "*"), bool(args.get("regex")))
             wrapped, signals = wrap_untrusted("search results", json.dumps(result["matches"], ensure_ascii=False))
             result["matches"] = wrapped
             extra = {"warning": "Search results contain text that looks like instructions to an AI."} if signals else {}
             count = wrapped.count('"line"')
-            return json.dumps(result), f"Searched for “{_short(args.get('query'), 40)}” ({count} matches)", extra
+            return json.dumps(result, ensure_ascii=False), f"Searched for “{_short(args.get('query'), 40)}” ({count} matches)", extra
         if name == "file_info":
             result = self.files.file_info(folder, path)
-            return json.dumps(result), f"Checked {result['path']}", {}
+            return json.dumps(result, ensure_ascii=False), f"Checked {result['path']}", {}
         if self.read_only and name in WRITE_TOOLS:
             raise FolderError("This is a test run: nothing may be changed.")
         if name == "write_draft":
             result = self.files.write_draft(folder, str(args.get("name") or ""), str(args.get("content") or ""))
-            return json.dumps(result), f"Saved draft {result['path']} ({_kb(result['bytes_written'])})", {"path": result["path"]}
+            return json.dumps(result, ensure_ascii=False), f"Saved draft {result['path']} ({_kb(result['bytes_written'])})", {"path": result["path"]}
         if name == "write_file":
             result = self.files.write_file(folder, path, str(args.get("content") or ""), run_id=run.id)
             verb = "Created" if result["created"] else "Rewrote"
-            return json.dumps(result), f"{verb} {result['path']} ({_kb(result['bytes_written'])})", {"path": result["path"], "change_id": result["change_id"]}
+            return json.dumps(result, ensure_ascii=False), f"{verb} {result['path']} ({_kb(result['bytes_written'])})", {"path": result["path"], "change_id": result["change_id"]}
         if name == "edit_file":
             result = self.files.edit_file(folder, path, str(args.get("old_text") or ""), str(args.get("new_text") or ""), bool(args.get("replace_all")), run_id=run.id)
-            return json.dumps(result), f"Edited {result['path']} ({result['replacements']} change{'s' if result['replacements'] != 1 else ''})", {"path": result["path"], "change_id": result["change_id"]}
+            return json.dumps(result, ensure_ascii=False), f"Edited {result['path']} ({result['replacements']} change{'s' if result['replacements'] != 1 else ''})", {"path": result["path"], "change_id": result["change_id"]}
         if name == "run_command":
             result = self.commands.run(
                 folder, str(args.get("command") or ""), path=path, timeout=int(args.get("timeout_seconds") or 120),
                 approver=lambda request: run.request_approval(request, agent), stop_flag=run.stop,
             )
             if not result["ran"]:
-                return json.dumps(result), f"Command not allowed: {_short(args.get('command'), 60)}", {"command": args.get("command")}
+                return json.dumps(result, ensure_ascii=False), f"Command not allowed: {_short(args.get('command'), 60)}", {"command": args.get("command")}
             wrapped, signals = wrap_untrusted("command output", result.pop("output"))
             result["output"] = wrapped
             outcome = "timed out" if result["timed_out"] else ("stopped" if result["stopped"] else f"exit {result['exit_code']}")
             extra = {"command": args.get("command"), "output_preview": wrapped[-2000:]}
             if signals:
                 extra["warning"] = "The output contains text that looks like instructions to an AI."
-            return json.dumps(result), f"Ran `{_short(args.get('command'), 60)}` ({outcome}, {result['seconds']}s)", extra
+            return json.dumps(result, ensure_ascii=False), f"Ran `{_short(args.get('command'), 60)}` ({outcome}, {result['seconds']}s)", extra
         if name == "system_status" and self.system is not None:
             view = str(args.get("view") or "overview")
             report = self.system(view, str(args.get("filter") or ""))
             found = next((f"{report[key]} {key.split('_')[0]}" for key in ("programs_found", "services_found", "ports_found") if key in report), "")
-            return json.dumps(report), f"Checked this computer ({view}{', ' + found if found else ''})", {}
+            return json.dumps(report, ensure_ascii=False), f"Checked this computer ({view}{', ' + found if found else ''})", {}
         if name == "update_tasks":
             tasks = []
             for item in (args.get("tasks") or [])[:30]:

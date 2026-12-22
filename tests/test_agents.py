@@ -212,3 +212,16 @@ def test_trimming_never_drops_the_persons_message(parts):
     assert roles[-1] == "tool"
     total = sum(len(str(m.get("content") or "")) + len(json.dumps(m.get("tool_calls") or [])) for m in messages)
     assert total <= int(4096 * 0.7 * 3.5) - 512 * 4 or len(messages) - 2 <= 4
+
+
+def test_non_latin_files_are_read_in_smaller_parts_and_not_escaped(parts, workspace):
+    registry, *_ = parts
+    (workspace / "ru.txt").write_text("ВСУ заявили о наступлении\n" * 4000, encoding="utf-8")
+    grant = registry.add(str(workspace), "read")
+    client = ScriptedClient([tool_call("read_file", folder_id=grant.id, path="ru.txt"), answer("ok")])
+    _finish(make_team(parts, client, context_size=8192), Run("c000000000000"))
+    content = next(m for m in client.calls[1]["messages"] if m.get("role") == "tool")["content"]
+    assert "\\u04" not in content and "ВСУ" in content  # sent as text, not \u escapes (six times the tokens)
+    text = json.loads(content)["content"]
+    cyrillic = sum(1 for ch in text if ord(ch) > 0x24F)
+    assert cyrillic <= 8192 * 0.25 * 3.5 / 3.5  # about a quarter of the memory, counting one token per letter
