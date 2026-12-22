@@ -158,7 +158,7 @@ class _Broken:
     def __init__(self, stream_first=False):
         self.stream_first = stream_first
 
-    def chat(self, messages, tools=None, on_text=None):
+    def chat(self, messages, tools=None, on_text=None, **options):
         if self.stream_first and on_text:
             on_text("Hel")
         raise LLMError("connection reset")
@@ -245,3 +245,74 @@ def test_model_key_route_is_owner_only_in_safe_mode(remote_app):
     assert request(server, "POST", "/api/model-key", {"key": SECRET})[0] == 423
     state = json.loads(request(server, "GET", "/api/state")[1])
     assert state["remote_model"]["url"] == "" and "model_key_set" not in state
+
+
+def test_this_computers_model_is_unloaded_while_the_other_answers_and_reloaded_after(home):
+    services = Services(home, client_factory=lambda url, model, settings: ScriptedClient([answer("x")]))
+    services.remote.stop()
+    calls = []
+    services.engine.mode, services.engine.state = "managed", "ready"
+    services.engine.stop = lambda: (calls.append("stop"), setattr(services.engine, "state", "stopped"))  # type: ignore[method-assign]
+
+    def fake_start(settings, wait=False):
+        calls.append("start")
+        services.engine.state = "ready"
+        return services.engine.status()
+
+    services.engine.start = fake_start  # type: ignore[method-assign]
+    services.remote.url, services.remote.model = NITRO, "qwen3.5-9b"
+    services.remote._set("up", "")
+    assert calls == ["stop"] and services.parked_for_remote
+    services.remote._set("up", "")  # still up: nothing more happens
+    assert calls == ["stop"]
+    services.remote._set("down", "away")
+    assert calls == ["stop", "start"] and not services.parked_for_remote
+    assert services.engine.state == "ready"
+
+
+def test_not_unloaded_mid_answer_or_when_switched_off(home):
+    services = Services(home, client_factory=lambda url, model, settings: ScriptedClient([answer("x")]))
+    services.remote.stop()
+    calls = []
+    services.engine.mode, services.engine.state = "managed", "ready"
+    services.engine.stop = lambda: calls.append("stop")  # type: ignore[method-assign]
+    from axiom_ai_engine.agents import Run
+
+    busy = Run("c1")
+    services.runs[busy.id] = busy
+    services.remote._set("up", "")
+    assert calls == []  # an answer is being written with this computer's model
+    busy.done = True
+    services.settings.update({**services.settings.load(), "remote_frees_gpu": False})
+    services.remote._set("up", "")
+    assert calls == []
+    services.settings.update({**services.settings.load(), "remote_frees_gpu": True})
+    services.remote._set("up", "")
+    assert calls == ["stop"]
+
+
+def test_a_drop_mid_call_waits_for_this_computer_to_reload(home):
+    from axiom_ai_engine.llm import LLMError
+
+    class Dropping:
+        model = "remote"
+
+        def chat(self, messages, tools=None, on_text=None):
+            raise LLMError("reset")
+
+    local = ScriptedClient([answer("answered here after the reload")])
+    services = Services(home, client_factory=lambda url, model, settings: Dropping() if url == NITRO else local)
+    services.remote.stop()
+    services.engine.mode, services.engine.state = "managed", "stopped"
+    services.parked_for_remote = True
+    services.remote.url, services.remote.model, services.remote.state = NITRO, "m", "up"
+
+    def fake_start(settings, wait=False):
+        services.engine.state = "starting"
+        threading.Timer(0.3, lambda: setattr(services.engine, "state", "ready")).start()
+        return services.engine.status()
+
+    services.engine.start = fake_start  # type: ignore[method-assign]
+    services.engine.status = lambda: {"state": services.engine.state, "error": "", "mode": "managed", "model": "", "url": ""}  # type: ignore[method-assign]
+    client = services.model_client(services.settings.load())
+    assert client.chat([{"role": "user", "content": "hi"}])["content"] == "answered here after the reload"

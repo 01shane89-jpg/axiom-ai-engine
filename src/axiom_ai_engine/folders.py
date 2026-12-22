@@ -15,6 +15,7 @@ Rules that hold for every tool:
 from __future__ import annotations
 
 import fnmatch
+import io
 import json
 import os
 import re
@@ -26,6 +27,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Callable
 from uuid import uuid4
 
+from . import doctext
 from .fileio import atomic_write_bytes, atomic_write_json, is_link_or_junction
 from .safety import envelope_lines
 
@@ -228,21 +230,67 @@ class FileTools:
             entries.append(entry)
         return {"folder": grant.label, "path": _display(root, target), "entries": entries, "truncated": truncated}
 
-    def read_file(self, folder_id: str, path: str, offset: int = 0, max_bytes: int = MAX_READ_BYTES) -> dict[str, Any]:
+    def read_file(self, folder_id: str, path: str, offset: int = 0, max_bytes: int = MAX_READ_BYTES, start_line: int | None = None,
+                  page: int | None = None) -> dict[str, Any]:
+        """Read part of a text file: from a byte offset, or from a line number (1 = first line).
+        PDF and Word files are read as their extracted text (with [page N] lines in PDFs); page jumps to a PDF page."""
         grant, root = self._grant(folder_id)
         target = resolve_inside(root, path)
         if not target.is_file():
             raise FolderError("That file does not exist.")
-        size = target.stat().st_size
+        document = target.suffix.lower() in doctext.DOC_EXTENSIONS
+        if document:
+            text = _document_text(target)
+            if text is None:
+                hint = " (PDF reading needs the optional 'documents' extra: pypdf)" if target.suffix.lower() == ".pdf" and not doctext.pdf_available() else ""
+                raise FolderError(f"That document's text can't be read (scanned, damaged, too big or too slow){hint}.")
+            body = text.encode("utf-8")
+            if page is not None:
+                marker = re.search(rf"^\[page {int(page)}\]", text, re.M)
+                if not marker:
+                    raise FolderError(f"That document has no page {int(page)} with text.")
+                start_line = text.count("\n", 0, marker.start()) + 1
+            opener: Callable[[], Any] = lambda: io.BytesIO(body)  # noqa: E731
+            size = len(body)
+        else:
+            if page is not None:
+                raise FolderError("page is only for PDF and Word files; use start_line.")
+            opener = lambda: target.open("rb")  # noqa: E731
+            size = target.stat().st_size
         offset = max(0, int(offset))
         max_bytes = max(1, min(int(max_bytes), MAX_READ_BYTES))
-        with target.open("rb") as stream:
+        first_line: int | None = None
+        with opener() as stream:
             head = stream.read(8192)
-            if _looks_binary(head):
+            if not document and _looks_binary(head):
                 raise FolderError("That file is binary (not text). It can't be read as text.")
+            if start_line is not None:
+                # walk to the line in pieces so a big file is never held whole
+                first_line = max(1, int(start_line))
+                stream.seek(0)
+                line, offset = 1, 0
+                while line < first_line:
+                    chunk = stream.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    position = 0
+                    while line < first_line:
+                        found = chunk.find(b"\n", position)
+                        if found < 0:
+                            break
+                        line += 1
+                        position = found + 1
+                    offset += position if line == first_line else len(chunk)
+                if line < first_line:
+                    raise FolderError(f"That file has only {line} lines.")
             stream.seek(offset)
             data = stream.read(max_bytes)
-        return {
+        if start_line is not None and offset + len(data) < size:
+            # end on a whole line, so the next part starts cleanly
+            cut = data.rfind(b"\n")
+            if cut > 0:
+                data = data[:cut + 1]
+        result: dict[str, Any] = {
             "folder": grant.label,
             "path": _display(root, target),
             "bytes_total": size,
@@ -251,6 +299,16 @@ class FileTools:
             "more": offset + len(data) < size,
             "text": data.decode("utf-8", errors="replace"),
         }
+        if document:
+            result["extracted_text"] = True  # sizes and offsets count the extracted text, not the file's bytes
+        if result["more"]:
+            result["next_offset"] = offset + len(data)
+        if first_line is not None:
+            last_line = first_line + data.count(b"\n") - (1 if data.endswith(b"\n") else 0)
+            result["first_line"], result["last_line"] = first_line, last_line
+            if result["more"]:
+                result["next_line"] = last_line + 1
+        return result
 
     def search_files(self, folder_id: str, query: str, path: str = ".", glob: str = "*", regex: bool = False) -> dict[str, Any]:
         grant, root = self._grant(folder_id)
@@ -455,3 +513,22 @@ class FileTools:
         record["undone"] = datetime.now(timezone.utc).isoformat()
         atomic_write_json(record_path, record)
         return {"folder": grant.label, "path": record["path"], "restored": bool(record.get("existed"))}
+
+
+_DOC_CACHE: dict[tuple[str, int, int], str | None] = {}
+_DOC_CACHE_LOCK = threading.Lock()
+
+
+def _document_text(target: Path) -> str | None:
+    """Extracted text of a PDF or Word file, kept for the last few files so reading on page by page doesn't re-parse."""
+    stat = target.stat()
+    key = (str(target), stat.st_size, int(stat.st_mtime_ns))
+    with _DOC_CACHE_LOCK:
+        if key in _DOC_CACHE:
+            return _DOC_CACHE[key]
+    text = doctext.extract(target)
+    with _DOC_CACHE_LOCK:
+        while len(_DOC_CACHE) >= 4:
+            _DOC_CACHE.pop(next(iter(_DOC_CACHE)))
+        _DOC_CACHE[key] = text
+    return text

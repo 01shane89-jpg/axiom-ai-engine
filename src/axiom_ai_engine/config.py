@@ -31,6 +31,12 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # is kept in its own file (Settings > Chat model on another computer), never here.
     "remote_model_url": "",
     "remote_model_name": "",
+    # While the other computer answers, unload this computer's own chat model to free its
+    # graphics card (for the face and hearing). It reloads by itself when that one is away.
+    "remote_frees_gpu": True,
+    # Keep personal choices (voice, names, how she answers) the same on every computer that
+    # runs Sam, through a small file in the memory vault. Never keys, addresses or paths.
+    "share_preferences": True,
     "theme": "light",  # light | gray | dark, the same three as OSAP
     # The assistant's own name (empty = no name). Used in chat and told to the model.
     "assistant_name": "Sam",
@@ -57,7 +63,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "engine_autostart": True,
     # Sam checks herself once a day while the computer is idle: her health, then her tests.
     "self_check": False,
-    "self_check_hour": 3,  # local hour (0-23) after which the day's check may start
+    "self_check_hour": 3,  # local hour (0-23): the day's check may start in the 3 hours from then
     # After a check, she may try one better version of one of YOUR playbooks and keeps it
     # only if it clearly scores better (undo in Settings). App code never changes itself.
     "self_improve": True,
@@ -114,6 +120,22 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "voice_fast_stt": True,
     # Conversation mode: talking over a spoken answer stops it and listens to you.
     "voice_barge_in": True,
+    # ---- assist mode: the small window beside your work (see desktop.py) ----
+    "assist_side": "right",  # right | left
+    # "risky": ask before sending, deleting, buying, installing and the like.
+    # "every": ask before each click and each bit of typing.
+    "assist_autonomy": "risky",
+    # Windows and websites to stay out of: words in a title, program name or web
+    # address, separated by commas or new lines.
+    "assist_blocked": "",
+    # High-risk website endings and addresses (like .example or bad.example), the same way.
+    # Assist mode never opens these, follows a link to them or works in a window showing one.
+    "assist_risky_sites": "",
+    # One website she uses with her own sign-in, in a browser window of her own, like
+    # app.example.com. She then stays out of the person's own windows on that site.
+    "assist_own_site": "",
+    # Only act on what is said after her name (or right after she answered).
+    "assist_need_name": True,
 }
 
 VOICE_PATH_KEYS = ("voice_stt_path", "voice_stt_model", "voice_piper_path", "voice_piper_model", "voice_indonesian_model", "voice_kokoro_model", "voice_kokoro_voices", "voice_voicea_python", "voice_voicea_folder")
@@ -206,7 +228,7 @@ def validate_settings(value: dict[str, Any]) -> dict[str, Any]:
         raise SettingsError("auto_context must be true or false.")
     if not isinstance(result["engine_autostart"], bool):
         raise SettingsError("engine_autostart must be true or false.")
-    for key in ("self_check", "self_improve"):
+    for key in ("self_check", "self_improve", "remote_frees_gpu", "share_preferences"):
         if not isinstance(result[key], bool):
             raise SettingsError(f"{key} must be true or false.")
     if not isinstance(result["avatar_face"], bool):
@@ -256,6 +278,22 @@ def validate_settings(value: dict[str, Any]) -> dict[str, Any]:
         raise SettingsError("The app icon must be the full path to a .ico file.")
     result["app_icon"] = icon
     _validate_voice(result)
+    if result["assist_side"] not in ("left", "right"):
+        raise SettingsError("The assist window goes on the left or the right.")
+    if result["assist_autonomy"] not in ("risky", "every"):
+        raise SettingsError("Assist mode asks before risky steps or before every step.")
+    if not isinstance(result["assist_need_name"], bool):
+        raise SettingsError("assist_need_name must be true or false.")
+    result["assist_blocked"] = str(result["assist_blocked"] or "").strip()
+    if len(result["assist_blocked"]) > 4000:
+        raise SettingsError("The keep-out list is too long.")
+    result["assist_risky_sites"] = str(result["assist_risky_sites"] or "").strip()
+    if len(result["assist_risky_sites"]) > 4000:
+        raise SettingsError("The high-risk website list is too long.")
+    site = re.sub(r"^https?://", "", str(result["assist_own_site"] or "").strip().lower()).rstrip("/")
+    if site and not re.fullmatch(r"(?=.{4,253}$)([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9]", site):
+        raise SettingsError("Give her own website as a plain address, like app.example.com.")
+    result["assist_own_site"] = site
     return result
 
 

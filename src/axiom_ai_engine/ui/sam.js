@@ -19,9 +19,11 @@ const AxiomSam = (() => {
     starting: null, source: "idle", fadeFrom: null, fadeAt: 0,
     // For checking smoothness: frames drawn while she talks, and how many of those had
     // to repeat an older frame because the right one had not arrived yet.
-    stats: { speaking: 0, held: 0, worstLag: 0 },
+    stats: { speaking: 0, held: 0, worstLag: 0, stalls: 0, stalledMs: 0 },
+    stalled: null,  // { audio, since } while her voice waits for her face to catch up
   };
   const FADE_MS = 220;
+  const REVEAL_MS = 2400;  // the ones and zeros gather into her face, then turn into her
 
   async function call(method, path, body) {
     const response = await fetch(path, { method, headers: { "X-Axiom-Token": TOKEN, ...(body ? { "Content-Type": "application/json" } : {}) }, body: body ? JSON.stringify(body) : undefined });
@@ -44,6 +46,8 @@ const AxiomSam = (() => {
     document.body.classList.toggle("sam-on", view.enabled && !view.hidden);
     $("sam-show").hidden = !(view.enabled && view.hidden);
     if (!view.enabled) { setState("off", ""); return; }
+    // Turned off from her panel: leave the graphics card free until turned on again.
+    if (view.hidden) { setState("off", ""); return; }
     if (status.state === "off" || (status.state === "error" && !view.starting)) {
       if (status.state === "error") setState("error", status.error);
       if (status.state === "off") await start();
@@ -56,7 +60,12 @@ const AxiomSam = (() => {
   async function start() {
     if (view.starting) return view.starting;
     setState("loading", "");
-    view.starting = call("POST", "/api/face/start").then(() => { view.starting = null; setTimeout(refresh, 1500); })
+    view.starting = call("POST", "/api/face/start").then(() => {
+      view.starting = null;
+      // Turned off while she was starting: stop her again.
+      if (view.hidden) return call("POST", "/api/face/stop").catch(() => {});
+      setTimeout(refresh, 1500);
+    })
       .catch((error) => { view.starting = null; setState("error", error.message); });
     return view.starting;
   }
@@ -74,12 +83,16 @@ const AxiomSam = (() => {
       }
       view.idle = await Promise.all(idle);
       for (const canvas of view.canvases) { canvas.width = view.size[0]; canvas.height = view.size[1]; delete canvas.dataset.base; }
+      view.readyAt = performance.now();
+      view.faceCells = null;
       setState("ready", "");
       loop();
     } catch (error) { setState("error", error.message); }
   }
 
   function setState(state, error) {
+    if (state === "loading" && view.state !== "loading") { view.readyAt = 0; loop(); }
+    if (state === "off" || state === "error") for (const rain of document.querySelectorAll("canvas[data-sam-rain]")) rain.hidden = true;
     view.state = state;
     view.error = error;
     const words = { off: "Face off", loading: "Waking up…", ready: "Ready", error: "Face unavailable" };
@@ -97,7 +110,7 @@ const AxiomSam = (() => {
     if (!live()) return null;
     try {
       const { session } = await (await call("POST", "/api/face/begin")).json();
-      view.session = session; view.frames.clear(); view.after = -1; view.done = false; view.seq = 0;
+      view.session = session; view.frames.clear(); view.after = -1; view.done = false; view.seq = 0; view.planned = 0;
       poll(session);
       return session;
     } catch (error) { return null; }
@@ -112,6 +125,13 @@ const AxiomSam = (() => {
 
   // Call as soon as the last piece of sound has been asked for: her face holds back the
   // end of a reply until it knows nothing follows. Safe to call more than once.
+  // How well voice and face kept together in this reply, for the face-sync log.
+  function report(session) {
+    const stats = { ...view.stats };
+    view.stats = { speaking: 0, held: 0, worstLag: 0, stalls: 0, stalledMs: 0 };
+    if (stats.speaking) call("POST", "/api/face/report", { session, ...stats, stalledMs: Math.round(stats.stalledMs) }).catch(() => {});
+  }
+
   function endReply(session) {
     if (!session || session !== view.session || view.ended === session) return;
     view.ended = session;
@@ -120,6 +140,8 @@ const AxiomSam = (() => {
 
   function cancel() {
     const session = view.session;
+    if (session) report(session);
+    view.stalled = null;
     view.session = ""; view.audio = null; view.frames.clear();
     setMode("idle");
     caption("", "");
@@ -142,6 +164,7 @@ const AxiomSam = (() => {
         }
         for (const [index, bitmap] of await Promise.all(decoded)) if (session === view.session) view.frames.set(index, bitmap);
         view.done = response.headers.get("X-Face-Done") === "1";
+        view.planned = Number(response.headers.get("X-Face-Planned")) || 0;
         if (!decoded.length) await new Promise((resolve) => setTimeout(resolve, 80));
       }
     } catch (error) { /* the voice keeps playing; she holds her last frame */ }
@@ -150,10 +173,10 @@ const AxiomSam = (() => {
 
   // Before a piece plays: wait (briefly) until her first frames for it are ready, so the
   // sound never starts ahead of her mouth.
-  async function ready(faceStart, waitMs = 4000) {
+  async function ready(faceStart, waitMs = 2000) {
     if (faceStart == null || !view.session) return;
     const until = performance.now() + waitMs;
-    while (view.session && view.after < faceStart + 4 && performance.now() < until) await new Promise((resolve) => setTimeout(resolve, 40));
+    while (view.session && !view.done && view.after < faceStart + CAUGHT_UP && performance.now() < until) await new Promise((resolve) => setTimeout(resolve, 40));
   }
 
   function follow(audio, faceStart) {
@@ -170,9 +193,50 @@ const AxiomSam = (() => {
   }
 
   // ---- drawing --------------------------------------------------------------------
-  function current() {
+  // Keep her voice and face together: if the face falls behind the sound (the graphics
+  // card is busy, e.g. while the chat model is still writing), pause the voice for a
+  // moment and go on once a little video is ready again, rather than let the lips drift.
+  const BEHIND = 3, CAUGHT_UP = 20;  // frames: pause when 3 behind, go on with 0.8 s ready
+  // Her face holds back about 3 s of video until it hears more sound (or the end of the
+  // reply). Near the end of the sound sent so far, a missing frame means "waiting for the
+  // next sentence", not "slow": pausing the voice then would wait forever. And never hold
+  // her voice longer than MAX_STALL_MS, whatever the reason.
+  const HOLD_BACK = 80, MAX_STALL_MS = 2500;
+  function waitingForSound(index) {
+    return view.ended !== view.session && index + HOLD_BACK > view.planned;
+  }
+  function newestAt(index) {
+    for (let i = index; i >= Math.max(0, index - 40); i -= 1) if (view.frames.has(i)) return i;
+    return -1;
+  }
+  function keepInSync() {
     const audio = view.audio;
-    if (audio && !audio.paused && view.session) {
+    if (!audio || !view.session || audio.ended) { view.stalled = null; return; }
+    const index = view.start + Math.floor(audio.currentTime * FPS);
+    if (view.stalled) {
+      if (view.stalled.audio !== audio) { view.stalled = null; return; }
+      const enough = view.after >= index + CAUGHT_UP || view.done || waitingForSound(index + CAUGHT_UP);
+      if (enough || performance.now() - view.stalled.since > MAX_STALL_MS) {
+        // After giving up on a stall, let the voice run a while before pausing again.
+        if (!enough) view.noStallUntil = performance.now() + 2000;
+        view.stats.stalledMs += performance.now() - view.stalled.since;
+        view.stalled = null;
+        audio.play().catch(() => {});
+      }
+      return;
+    }
+    if (!audio.paused && view.after < index - BEHIND && !view.done && !waitingForSound(index)
+        && performance.now() > (view.noStallUntil || 0)) {
+      audio.pause();
+      view.stalled = { audio, since: performance.now() };
+      view.stats.stalls += 1;
+    }
+  }
+
+  function current() {
+    keepInSync();
+    const audio = view.audio;
+    if (audio && (!audio.paused || view.stalled) && view.session) {
       const index = view.start + Math.floor(audio.currentTime * FPS);
       const now = performance.now();
       if (now - view.clockAt > 250) {
@@ -182,7 +246,8 @@ const AxiomSam = (() => {
       view.source = "speech";
       view.stats.speaking += 1;
       // The newest frame at or before where the sound is.
-      for (let i = index; i >= Math.max(0, index - 12); i -= 1) if (view.frames.has(i)) {
+      const i = newestAt(index);
+      if (i >= 0) {
         if (i !== index) { view.stats.held += 1; view.stats.worstLag = Math.max(view.stats.worstLag, index - i); }
         for (const old of view.frames.keys()) if (old < i - 60) view.frames.delete(old);
         return view.frames.get(i);
@@ -198,11 +263,112 @@ const AxiomSam = (() => {
     return view.idle[step < n ? step : 2 * n - 2 - step];
   }
 
+  // While her face is waking up, ones and zeros stream down her panel (a canvas laid over
+  // it). When she is ready they gather into her face: each digit stops on its spot and takes
+  // the colour of her picture underneath, so her face shows up made of ones and zeros,
+  // then the digits turn into the picture one by one. progress: null while waking,
+  // 0..1 while she materializes, done after 1.
+  function waking() { return view.enabled && !view.hidden && (view.state === "loading" || Boolean(view.starting)); }
+  const ACROSS = 44;  // digits across the panel
+  function seeded(n) { return Math.abs(Math.sin(n * 12.9898) * 43758.5453) % 1; }
+  function drawRain(progress) {
+    const rains = document.querySelectorAll("canvas[data-sam-rain]");
+    if (!rains.length) return;
+    const done = progress !== null && progress >= 1;
+    for (const rain of rains) {
+      if (done) { if (!rain.hidden) { rain.hidden = true; rain.width = rain.height = 0; } continue; }
+      rain.hidden = false;
+      if (rain.getClientRects().length === 0) continue;
+      const bar = rain.parentElement.querySelector(".sam-bar");
+      if (bar) rain.style.height = `${rain.parentElement.clientHeight - bar.offsetHeight}px`;
+      const box = rain.getBoundingClientRect(), ratio = window.devicePixelRatio || 1;
+      const w = Math.round(box.width * ratio), h = Math.round(box.height * ratio);
+      if (rain.width !== w || rain.height !== h) { rain.width = w; rain.height = h; rain.dataset.made = ""; }
+      const ctx = rain.getContext("2d");
+      const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
+      const t = calm ? 0 : performance.now() / 1000;
+      if (progress === null) {
+        ctx.fillStyle = "#050B14";
+        ctx.fillRect(0, 0, w, h);
+        if (typeof AxiomAvatar !== "undefined") AxiomAvatar.binary(ctx, w, h, t, 1, ACROSS);
+        continue;
+      }
+      if (calm) { rain.hidden = true; continue; }  // reduced motion: she just appears
+      materialize(rain, ctx, w, h, progress, t);
+    }
+  }
+
+  // Her picture as one colour per digit cell, matching how the face canvas shows it
+  // (object-fit: cover, top aligned).
+  function sampleFace(rain, cell, cols, rows) {
+    const face = rain.parentElement.querySelector("canvas[data-sam-face]");
+    if (!face || !view.still) return null;
+    const ratio = rain.width / rain.getBoundingClientRect().width;
+    const fb = face.getBoundingClientRect(), rb = rain.getBoundingClientRect();
+    const fx = (fb.left - rb.left) * ratio, fy = (fb.top - rb.top) * ratio, fw = fb.width * ratio, fh = fb.height * ratio;
+    const iw = view.still.width, ih = view.still.height, scale = Math.max(fw / iw, fh / ih);
+    const ix = fx + (fw - iw * scale) / 2;
+    const small = document.createElement("canvas");
+    small.width = cols; small.height = rows;
+    const sctx = small.getContext("2d");
+    sctx.fillStyle = "#050B14";
+    sctx.fillRect(0, 0, cols, rows);
+    sctx.drawImage(view.still, ix / cell, fy / cell, (iw * scale) / cell, (ih * scale) / cell);
+    // Darken towards the bottom of the face box, as the panel's fade does.
+    const fade = sctx.createLinearGradient(0, (fy + fh * 0.72) / cell, 0, (fy + fh) / cell);
+    fade.addColorStop(0, "rgba(5,11,20,0)"); fade.addColorStop(1, "rgba(5,11,20,1)");
+    sctx.fillStyle = fade; sctx.fillRect(0, (fy + fh * 0.72) / cell, cols, rows);
+    try { return sctx.getImageData(0, 0, cols, rows).data; } catch (error) { return null; }
+  }
+
+  function materialize(rain, ctx, w, h, progress, t) {
+    const cell = Math.max(8, Math.round(w / ACROSS));
+    const cols = Math.ceil(w / cell), rows = Math.ceil(h / cell);
+    if (rain.dataset.made !== "1" || !view.faceCells) {
+      view.faceCells = sampleFace(rain, cell, cols, rows);
+      rain.dataset.made = "1";
+    }
+    const pixels = view.faceCells;
+    ctx.clearRect(0, 0, w, h);
+    ctx.font = `600 ${Math.round(cell * 0.95)}px "IBM Plex Mono", ui-monospace, monospace`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "top";
+    const gather = Math.min(1, progress / 0.4);          // rain -> digits in her colours
+    const turn = Math.max(0, (progress - 0.35) / 0.65);   // digits -> her picture
+    // The falling rain fades out as the digits settle.
+    if (gather < 1 && typeof AxiomAvatar !== "undefined") {
+      ctx.fillStyle = `rgba(5,11,20,${1 - gather})`;
+      ctx.fillRect(0, 0, w, h);
+      AxiomAvatar.binary(ctx, w, h, t, 1 - gather, ACROSS);
+    }
+    for (let row = 0; row < rows; row += 1) {
+      for (let col = 0; col < cols; col += 1) {
+        const n = row * cols + col, k = n * 4;
+        // Each cell turns into the picture at its own moment, roughly top to bottom.
+        const when = 0.75 * seeded(n + 7) + 0.25 * (row / rows);
+        if (turn > when) continue;  // this spot is her picture now
+        const r = pixels ? pixels[k] : 5, g = pixels ? pixels[k + 1] : 11, b = pixels ? pixels[k + 2] : 20;
+        const light = (r + g + b) / 765;
+        ctx.fillStyle = `rgba(5,11,20,${gather})`;
+        ctx.fillRect(col * cell, row * cell, cell, cell);
+        if (light < 0.05) continue;
+        // Brighter digits where she is brighter, so her face reads in the numbers.
+        const lift = 1.35 + 0.6 * (1 - light);
+        ctx.fillStyle = `rgba(${Math.min(255, r * lift)},${Math.min(255, g * lift)},${Math.min(255, b * lift)},${gather * Math.min(1, 0.35 + light * 1.6)})`;
+        const flick = Math.floor(t * 8 + seeded(n) * 10);
+        ctx.fillText(seeded(n * 3 + flick) < 0.5 ? "0" : "1", col * cell + cell / 2, row * cell);
+      }
+    }
+  }
+
   function loop() {
     cancelAnimationFrame(view.raf);
     const draw = () => {
       view.raf = requestAnimationFrame(draw);
-      if (document.hidden || view.state !== "ready" || !view.still) return;
+      if (document.hidden) return;
+      if (waking()) { drawRain(null); return; }
+      if (view.state !== "ready" || !view.still) return;
+      drawRain((performance.now() - view.readyAt) / REVEAL_MS);
       const before = view.source;
       const frame = current();
       // Switching between her quiet loop and speech: fade over a few frames, no jump.
@@ -219,6 +385,7 @@ const AxiomSam = (() => {
           if (view.lastShown) ctx.drawImage(view.lastShown, x0, y0, x1 - x0, y1 - y0);
           if (view.fadeFrom) { ctx.globalAlpha = fade; ctx.drawImage(view.fadeFrom, x0, y0, x1 - x0, y1 - y0); ctx.globalAlpha = 1; }
         } catch (error) { ctx.globalAlpha = 1; view.fadeFrom = null; }
+
       }
     };
     view.raf = requestAnimationFrame(draw);
@@ -238,7 +405,7 @@ const AxiomSam = (() => {
     for (const mark of document.querySelectorAll("mark.saying")) mark.replaceWith(...mark.childNodes);
     const words = String(text || "").trim().slice(0, 60);
     if (words.length < 8) return;
-    const answers = document.querySelectorAll("#messages .answer:not([hidden])");
+    const answers = document.querySelectorAll("#messages .final, #messages .answer:not([hidden])");
     const last = answers[answers.length - 1];
     if (!last) return;
     const walker = document.createTreeWalker(last, NodeFilter.SHOW_TEXT);
@@ -258,7 +425,12 @@ const AxiomSam = (() => {
   function hide(hidden) {
     view.hidden = hidden;
     try { localStorage.setItem("axiom-sam-hidden", hidden ? "1" : "0"); } catch (error) { /* not saved */ }
-    if (hidden) cancel();
+    if (hidden) {
+      cancel();
+      setState("off", "");
+      // Stop her face process so its graphics memory is free; chat and voice don't need it.
+      call("POST", "/api/face/stop").catch(() => { /* already off */ });
+    }
     document.body.classList.toggle("sam-on", view.enabled && !hidden);
     $("sam-show").hidden = !(view.enabled && hidden);
   }
@@ -276,5 +448,5 @@ const AxiomSam = (() => {
     refresh();
   }
 
-  return { stats: () => ({ ...view.stats }), mount, refresh, beginReply, nextPiece, endReply, cancel, ready, follow, caption, setMode, react, live, hide };
+  return { waking, stats: () => ({ ...view.stats }), report: () => view.session && report(view.session), mount, refresh, beginReply, nextPiece, endReply, cancel, ready, follow, caption, setMode, react, live, hide };
 })();

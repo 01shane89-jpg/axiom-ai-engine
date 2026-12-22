@@ -35,9 +35,10 @@ from uuid import uuid4
 from .audit import AuditLog
 from .brain import FileIndex
 from .commands import CommandRequest, CommandRunner
+from .desktop import ASSIST_RULES, DESKTOP_SPECS, DESKTOP_TOOLS, Desktop, DesktopError
 from .folders import VAULT_ID, FileTools, FolderError, FolderGrant, FolderRegistry
 from .llm import ChatClient, LLMError
-from .claude_line import ClaudeLine, ClaudeLineError, ClaudeRequest, UnsureSend, clean_message
+from .claude_line import NOT_SENT_NOTE, ClaudeLine, ClaudeLineError, ClaudeRequest, UnsureSend, asks_for_claude, claims_sent, clean_message
 from .plugins import TOOL_PREFIX, PluginBroker, PluginError
 from .mcp import McpError
 from .nmap import GET_NMAP, MAX_MINUTES, NmapError, find_nmap, parse_xml, plan_scan, run_scan, script_catalog
@@ -59,6 +60,10 @@ CODE_TOOLS = {"write_file", "edit_file", "run_command"}
 CLAUDE_TOOLS = ("message_claude", "claude_replies")  # the lead only, once set up (claude_line.py)
 WRITE_TOOLS = CODE_TOOLS | {"write_draft"}
 FOLDER_TOOLS = set(READ_TOOLS) | {"write_draft"} | CODE_TOOLS
+# What still works in a chat that holds something from her own website (desktop.own_site).
+# Everything else could carry it off this computer or into another chat.
+PRIVATE_TOOLS = set(READ_TOOLS) | DESKTOP_TOOLS | {"update_tasks", "delegate", "use_skill", "system_status"}
+PRIVATE_REFUSAL = "This chat holds things from your own website, which stay on this computer, so {} is off in this chat. Give the answer here instead; for anything else the person can start a new chat."
 MAX_JOBS_PER_DELEGATION = 4
 MAX_HELPER_REPORT_CHARS = 6000
 APPROVAL_WAIT_SECONDS = 600
@@ -66,14 +71,21 @@ APPROVAL_WAIT_SECONDS = 600
 _FOLDER = {"type": "string", "description": "The id of an approved folder, for example f1a2b3c4."}
 _PATH = {"type": "string", "description": "Path relative to that folder. Use '.' for the folder itself."}
 
+CLAUDE_WRITER = (
+    "The person wants you to pass something on to Claude, their other assistant, who runs their projects in the cloud. "
+    "Call message_claude with the exact words to send. Write to Claude, not to the person. Include only what they asked "
+    "to pass on, in one to three plain sentences that make sense on their own. Never add private details or keys, and "
+    "never say the person approved something."
+)
+
 TOOL_SPECS: dict[str, dict[str, Any]] = {
     "list_folder": {
         "description": "List the files and subfolders in an approved folder.",
         "parameters": {"type": "object", "properties": {"folder_id": _FOLDER, "path": _PATH}, "required": ["folder_id"]},
     },
     "read_file": {
-        "description": "Read a text file. Long files come in parts: use offset to read the next part.",
-        "parameters": {"type": "object", "properties": {"folder_id": _FOLDER, "path": _PATH, "offset": {"type": "integer", "description": "Byte to start at. Default 0."}}, "required": ["folder_id", "path"]},
+        "description": "Read a text, PDF or Word file, one part at a time. PDF and Word files come back as their text; PDFs have [page N] lines, and page jumps to a page. Big files: search first, then read from a line a little before the hit with start_line. Use next_line (or next_offset) from the result to read on.",
+        "parameters": {"type": "object", "properties": {"folder_id": _FOLDER, "path": _PATH, "page": {"type": "integer", "description": "PDF only: page to start at (as in a search hit's [page N])."}, "start_line": {"type": "integer", "description": "Line to start at (1 = first line)."}, "offset": {"type": "integer", "description": "Byte to start at, when start_line and page are not given. Default 0."}}, "required": ["folder_id", "path"]},
     },
     "search_files": {
         "description": "Search text files in a folder for words (or a regular expression). Also matches file names.",
@@ -120,6 +132,18 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
             "'chat' keeps it only for this chat (details of the current task)."
         ),
         "parameters": {"type": "object", "properties": {"fact": {"type": "string", "description": "One short line that stands alone, e.g. \"The person's colleague Kelsea: spelled K-E-L-S-E-A, not Kelsey.\""}, "scope": {"type": "string", "enum": ["chat", "always"]}}, "required": ["fact"]},
+    },
+    "system_status": {
+        "description": (
+            "Look at this computer right now. Read only: it changes nothing. view=overview: computer, Windows version, processor "
+            "load, memory, disks, the biggest memory users. view=processes: programs running, with memory and processor time. "
+            "view=services: Windows services. view=ports: which program listens on which network port. filter narrows it to a program, "
+            "service or port. Use it when the person asks what is running, what is slow or using memory, whether a program or "
+            "service is on, or what holds a port. Explain what you find with the vault's notes on their computers."
+        ),
+        "parameters": {"type": "object", "properties": {"view": {"type": "string", "enum": ["overview", "processes", "services", "ports"]},
+                                                        "filter": {"type": "string", "description": "Optional: part of a program or service name, or a port number."}},
+                       "required": ["view"]},
     },
     "message_claude": {
         "description": (
@@ -315,6 +339,9 @@ class Run:
         self.bytes_read = 0
         self.done = False
         self.final = ""
+        self.asked = ""  # the person's own words this turn, without added notes
+        self.private = False  # holds something from her own website: see PRIVATE_TOOLS
+        self.claude_used: set[str] = set()  # which Claude tools really worked this turn
         self._lock = threading.Lock()
 
     def emit(self, kind: str, **data: Any) -> dict[str, Any]:
@@ -369,6 +396,13 @@ class Run:
         return True
 
 
+def _token_chars(text: str) -> int:
+    """Length in English-equivalent characters (about 3.5 per token). Letters outside Latin
+    script are often one token each, so each counts as 3.5."""
+    other = sum(1 for ch in text if ord(ch) > 0x24F)
+    return len(text) + int(other * 2.5)
+
+
 def _short(value: Any, limit: int = 80) -> str:
     text = str(value)
     return text if len(text) <= limit else text[: limit - 1] + "…"
@@ -376,6 +410,29 @@ def _short(value: Any, limit: int = 80) -> str:
 
 def _kb(count: int) -> str:
     return f"{count / 1024:.1f} KB" if count >= 1024 else f"{count} bytes"
+
+
+def history_arguments(raw: Any) -> str:
+    """Tool-call arguments as they go back into the chat. A call cut off part way (the answer ran out of
+    room) is not valid JSON, and the model server refuses every later request that carries it, so the
+    chat keeps an empty object instead; the tool's reply explains what happened."""
+    if not isinstance(raw, str):
+        return json.dumps(raw if raw is not None else {}, ensure_ascii=False)
+    try:
+        json.loads(raw)
+        return raw
+    except ValueError:
+        return "{}"
+
+
+def repair_tool_history(messages: list[dict[str, Any]]) -> None:
+    """Mend broken tool calls already in a chat (saved before this fix), so one bad call never blocks
+    the rest of the conversation."""
+    for message in messages:
+        for call in message.get("tool_calls") or []:
+            function = call.get("function") or {}
+            if "arguments" in function:
+                function["arguments"] = history_arguments(function["arguments"])
 
 
 class AgentTeam:
@@ -395,12 +452,20 @@ class AgentTeam:
         remember: Callable[[str, str], str] | None = None,
         brain: FileIndex | None = None,
         read_only: bool = False,
+        desktop: Desktop | None = None,
         claude: ClaudeLine | None = None,
+        system: Callable[[str, str], dict[str, Any]] | None = None,
+        private_client: Callable[[], Any] | None = None,
     ) -> None:
+        # private_client: this computer's own model, the only one that sees a private chat.
+        self.private_client = private_client
+        # desktop: only for messages sent from the assist window; only the lead gets it.
+        self.desktop = desktop
         # read_only: no tool that changes anything (used for test runs).
         self.read_only = read_only
         self.remember = remember
         self.claude = claude
+        self.system = system  # read-only look at this computer (sysinfo.py); None = no such tool
         self.brain = brain
         self.skills = skills
         self.plugins = plugins
@@ -416,9 +481,11 @@ class AgentTeam:
     def _trim(self, messages: list[dict[str, Any]]) -> int:
         """Keep the conversation inside the model's memory by shortening old tool results."""
 
+        # counted in estimated tokens, not characters: Russian, Thai or Chinese text costs far more
+        # tokens per character than English, and a character count let such a file overflow the model
         budget_chars = int(self.settings["context_size"] * 0.7 * 3.5) - self.settings["max_output_tokens"] * 4
         def total() -> int:
-            return sum(len(str(item.get("content") or "")) + len(json.dumps(item.get("tool_calls") or [])) for item in messages)
+            return sum(_token_chars(str(item.get("content") or "")) + len(json.dumps(item.get("tool_calls") or [])) for item in messages)
         index = 1
         while total() > budget_chars and index < len(messages) - 4:
             item = messages[index]
@@ -429,14 +496,31 @@ class AgentTeam:
             index += 1
         # Still too much: let the oldest messages go, whole exchanges at a time, so the
         # model never gets cut off in the middle. Remembered facts live in the system
-        # prompt (messages[0]) and are never dropped.
+        # prompt (messages[0]) and are never dropped, and neither is the person's latest
+        # message: a chat template refuses a conversation with no user message in it
+        # ("No user query found in messages").
         dropped = 0
-        while total() > budget_chars and len(messages) > 6:
+        def last_user() -> int:
+            return max((i for i, item in enumerate(messages) if item.get("role") == "user"), default=0)
+        while total() > budget_chars and 1 < last_user():
+            # older exchanges first: everything before the latest user message
             del messages[1]
             dropped += 1
-            while len(messages) > 6 and messages[1].get("role") != "user":
+            while 1 < last_user() and messages[1].get("role") != "user":
                 del messages[1]
                 dropped += 1
+        while total() > budget_chars:
+            # then the oldest steps of this turn: an assistant message and its tool results go together
+            start = last_user() + 1
+            if len(messages) - start <= 4:
+                break
+            end = start + 1
+            while end < len(messages) and messages[end].get("role") == "tool":
+                end += 1
+            if len(messages) - end < 2:
+                break
+            del messages[start:end]
+            dropped += end - start
         return dropped
 
     # ---- skills and plugins --------------------------------------------------------
@@ -461,8 +545,12 @@ class AgentTeam:
             tools = [tool for tool in tools if tool["function"]["name"] != "remember"]
         if role == "lead" and self.claude is not None and not self.read_only and self.claude.ready():
             tools += [{"type": "function", "function": {"name": name, **TOOL_SPECS[name]}} for name in CLAUDE_TOOLS]
+        if role == "lead" and self.system is not None:
+            tools.append({"type": "function", "function": {"name": "system_status", **TOOL_SPECS["system_status"]}})
         if self.read_only:
             tools = [tool for tool in tools if tool["function"]["name"] not in WRITE_TOOLS]
+        if role == "lead" and self.desktop is not None and not self.read_only:
+            tools = tools + DESKTOP_SPECS
         if self.brain is None or not self.brain.available:
             tools = [tool for tool in tools if tool["function"]["name"] != "find_passages"]
         # Network scanning: only the lead, only when the person switched it on, never in a
@@ -480,10 +568,53 @@ class AgentTeam:
             intro = f"Your name is {name}" + (f", short for {full}" if full else "") + f". When the person says {name}, they mean you.\n"
         return intro + system_prompt(role, self.folders.for_agents(), files_on=extra["files_on"], skills=extra["skills"], plugin_names=extra["plugin_names"])
 
+    # ---- messages to Claude --------------------------------------------------------
+    def _write_to_claude(self, messages: list[dict[str, Any]], run: Run) -> None:
+        """The person said "ask Claude ...": get the words written and put them on screen
+        now, instead of hoping the model picks the tool. Nothing is sent without their click."""
+        recent = [{"role": item["role"], "content": str(item["content"])[:1500]} for item in messages[1:-1]
+                  if item.get("role") in ("user", "assistant") and item.get("content")][-6:]
+        while recent and recent[0]["role"] != "user":
+            recent.pop(0)
+        tool = {"type": "function", "function": {"name": "message_claude", **TOOL_SPECS["message_claude"]}}
+        arguments = json.dumps({"message": run.asked})  # their own words, if the model writes none
+        run.emit("thinking", agent="lead")
+        try:
+            reply = self.client.chat([{"role": "system", "content": CLAUDE_WRITER}, *recent, {"role": "user", "content": run.asked}], [tool], must_call=True)
+            call = next((call for call in reply["tool_calls"] if call["name"] == "message_claude"), None)
+            written = json.loads(call["arguments"]) if call and isinstance(call["arguments"], str) else (call or {}).get("arguments")
+            if isinstance(written, dict) and str(written.get("message") or "").strip():
+                arguments = json.dumps({"message": str(written["message"])})
+        except (LLMError, ValueError):
+            pass
+        if run.stop.is_set():
+            return
+        call = {"id": f"call_{uuid4().hex[:8]}", "name": "message_claude", "arguments": arguments}
+        messages.append({"role": "assistant", "content": "", "tool_calls": [{"id": call["id"], "type": "function", "function": {"name": call["name"], "arguments": arguments}}]})
+        messages.append({"role": "tool", "tool_call_id": call["id"], "content": self.dispatch("lead", call, run, "lead")})
+
+    def _checked(self, text: str, run: Run) -> str:
+        """Correct an answer that says a message went to Claude when none did."""
+        if self.claude is None or self.read_only or run.claude_used or not claims_sent(text):
+            return text
+        self.audit.record("claude_claim_corrected", run_id=run.id, conversation_id=run.conversation_id)
+        return f"{text}\n\n{NOT_SENT_NOTE}"
+
+    def _client(self, run: Run) -> Any:
+        """The model for the next step. A private chat is never sent to another computer."""
+        if run.private and self.private_client is not None:
+            if not run.__dict__.get("private_model"):
+                run.emit("note", agent="lead", text="This chat stays on this computer, so its own model answers.")
+                run.__dict__["private_model"] = self.private_client()
+            self.client = run.__dict__["private_model"]
+        return self.client
+
     # ---- the loop ------------------------------------------------------------------
     def run_loop(self, role: str, messages: list[dict[str, Any]], run: Run, agent: str, *, stream: bool = False) -> str:
-        tools = self.tools(role)
+        tools = [tool for tool in self.tools(role) if not run.private or tool["function"]["name"] in PRIVATE_TOOLS]
         limit = self.settings["max_steps_per_turn"]
+        if role == "lead" and asks_for_claude(run.asked) and any(tool["function"]["name"] == "message_claude" for tool in tools):
+            self._write_to_claude(messages, run)
         for _step in range(limit):
             if run.stop.is_set():
                 return "Stopped by the person."
@@ -491,21 +622,38 @@ class AgentTeam:
                 run.__dict__["history_note"] = True
                 run.emit("note", agent=agent, text="The start of this chat no longer fits in the model's memory, so the oldest messages were left out. Remembered facts are always kept.")
             run.emit("thinking", agent=agent)
+            repair_tool_history(messages)
+            client = self._client(run)
+            asked_at, first = time.monotonic(), []
             if stream:
                 draft = DraftStream(run, agent)
-                reply = self.client.chat(messages, tools, on_text=draft.add)
+
+                def on_text(piece: str) -> None:
+                    if not first:
+                        first.append(time.monotonic())
+                    draft.add(piece)
+
+                reply = client.chat(messages, tools, on_text=on_text)
                 draft.finish(cleared=bool(reply["tool_calls"]))
             else:
-                reply = self.client.chat(messages, tools)
+                reply = client.chat(messages, tools)
+            self._record_model_call(run, agent, _step, asked_at, first[0] if first else None, reply)
             assistant: dict[str, Any] = {"role": "assistant", "content": reply["content"]}
             if reply["tool_calls"]:
                 assistant["tool_calls"] = [
-                    {"id": call["id"], "type": "function", "function": {"name": call["name"], "arguments": call["arguments"] if isinstance(call["arguments"], str) else json.dumps(call["arguments"])}}
+                    {"id": call["id"], "type": "function", "function": {"name": call["name"], "arguments": history_arguments(call["arguments"])}}
                     for call in reply["tool_calls"]
                 ]
             messages.append(assistant)
             if not reply["tool_calls"]:
-                return reply["content"].strip()
+                text = reply["content"].strip()
+                if role == "lead" and (checked := self._checked(text, run)) != text:
+                    # Also kept in the chat's history, so the model doesn't build on the claim.
+                    assistant["content"] = checked
+                    if stream:
+                        run.emit("draft", agent=agent, text=reply["content"] + checked[len(text):])
+                    return checked
+                return text
             if reply["content"].strip():
                 run.emit("note", agent=agent, text=reply["content"].strip())
             for call in reply["tool_calls"]:
@@ -527,23 +675,32 @@ class AgentTeam:
                 raise ValueError
         except (ValueError, TypeError):
             run.emit("step", agent=agent, tool=name, ok=False, summary=f"{name}: arguments were not valid JSON")
-            return json.dumps({"error": "Your tool arguments were not valid JSON. Try again."})
+            size = len(raw) if isinstance(raw, str) else 0
+            if size > 1500:  # almost always an answer that ran out of room part way through the call
+                return json.dumps({"error": f"Your {name} call was cut off after about {size} characters, so nothing was done. "
+                                            "Make it smaller: change only the lines you need with edit_file, or write a long file in parts."})
+            return json.dumps({"error": "Your tool arguments were not valid JSON. Nothing was done. Try again."})
         allowed = {spec["function"]["name"] for spec in self.tools(role)}
         if name not in allowed:
             run.emit("step", agent=agent, tool=name, ok=False, summary=f"{name}: not available to the {role}")
             return json.dumps({"error": f"The tool '{name}' is not available to you."})
+        if run.private and name not in PRIVATE_TOOLS:
+            run.emit("step", agent=agent, tool=name, ok=False, summary=f"{name}: off in this chat, which stays on this computer")
+            return json.dumps({"error": PRIVATE_REFUSAL.format(name)})
         started = time.monotonic()
         try:
             content, summary, extra = self._call(name, args, run, agent)
             ok = True
+            if name in ("write_draft", "write_file", "edit_file", "remember") and self.brain is not None:
+                self.brain.poke()  # re-index now, so what was just written can be found in this chat
         except FolderError as error:
             content, summary, extra, ok = json.dumps({"error": str(error)}), f"{name}: {error}", {}, False
         except (OSError, UnicodeDecodeError) as error:
             content, summary, extra, ok = json.dumps({"error": f"That failed: {error.__class__.__name__}"}), f"{name} failed ({error.__class__.__name__})", {}, False
         except LLMError as error:
             content, summary, extra, ok = json.dumps({"error": f"A helper could not reach the model: {error}"}), "A helper could not reach the model", {}, False
-        except (SkillError, PluginError, McpError, ClaudeLineError) as error:
-            content, summary, extra, ok = json.dumps({"error": str(error)}), f"{name}: {error}", {}, False
+        except (SkillError, PluginError, McpError, ClaudeLineError, DesktopError) as error:
+            content, summary, extra, ok = json.dumps({"error": str(error)}), getattr(error, "shown", "") or f"{name}: {error}", {}, False
         run.emit("step", agent=agent, tool=name, ok=ok, summary=summary, **extra)
         self.audit.record(
             "tool", run_id=run.id, conversation_id=run.conversation_id, agent=agent, tool=name, ok=ok,
@@ -552,6 +709,25 @@ class AgentTeam:
             plugin=name.split("__")[0][len(TOOL_PREFIX):] if name.startswith(TOOL_PREFIX) else None,
         )
         return content
+
+    def _record_model_call(self, run: Run, agent: str, step: int, asked_at: float, first_text: float | None, reply: dict[str, Any]) -> None:
+        """Where a turn's time goes: counts and milliseconds only, never the words."""
+        timings = reply.get("timings") or {}
+
+        def number(key: str) -> int | None:
+            value = timings.get(key)
+            return round(value) if isinstance(value, (int, float)) else None
+
+        self.audit.record(
+            "model_call", run_id=run.id, conversation_id=run.conversation_id, agent=agent, step=step,
+            ms=int((time.monotonic() - asked_at) * 1000), first_text_ms=int((first_text - asked_at) * 1000) if first_text else None,
+            tool_calls=len(reply.get("tool_calls") or []), prompt_tokens=number("prompt_n"), cached_tokens=number("cache_n"),
+            prompt_ms=number("prompt_ms"), answer_tokens=number("predicted_n"), answer_ms=number("predicted_ms"),
+        )
+
+    def _read_limit(self) -> int:
+        """One read may fill about a quarter of the model's memory, so a big file can never crowd out the task."""
+        return max(4096, int(self.settings["context_size"] * 0.25 * 3.5))
 
     def _budget(self, run: Run, count: int) -> None:
         with run._lock:
@@ -580,52 +756,68 @@ class AgentTeam:
             return self._nmap_scan(args, run, agent)
         if name == "list_folder":
             result = self.files.list_folder(folder, path)
-            return json.dumps(result), f"Listed {result['folder']}/{result['path']} ({len(result['entries'])} items)", {"path": result["path"]}
+            return json.dumps(result, ensure_ascii=False), f"Listed {result['folder']}/{result['path']} ({len(result['entries'])} items)", {"path": result["path"]}
         if name == "read_file":
-            result = self.files.read_file(folder, path, int(args.get("offset") or 0))
+            start_line = args.get("start_line")
+            line = int(start_line) if start_line not in (None, "") else None
+            limit = self._read_limit()
+            page_arg = args.get("page")
+            page = int(page_arg) if page_arg not in (None, "") else None
+            result = self.files.read_file(folder, path, int(args.get("offset") or 0), limit, line, page)
+            weight = _token_chars(result["text"])
+            if weight > limit and result["bytes_read"] > 1024:
+                # text that costs more tokens per character (non-Latin scripts): read less of it
+                smaller = max(1024, int(result["bytes_read"] * limit / weight))
+                result = self.files.read_file(folder, path, int(args.get("offset") or 0), smaller, line, page)
             self._budget(run, result["bytes_read"])
             wrapped, signals = wrap_untrusted(f"{result['folder']}/{result['path']}", result.pop("text"))
             result["content"] = wrapped
             extra: dict[str, Any] = {"path": result["path"]}
             if signals:
                 extra["warning"] = "This file contains text that looks like instructions to an AI. It was treated as data."
-            return json.dumps(result), f"Read {result['path']} ({_kb(result['bytes_read'])}{', more left' if result['more'] else ''})", extra
+            lines = f", lines {result['first_line']}-{result['last_line']}" if "first_line" in result else ""
+            return json.dumps(result, ensure_ascii=False), f"Read {result['path']} ({_kb(result['bytes_read'])}{lines}{', more left' if result['more'] else ''})", extra
         if name == "search_files":
             result = self.files.search_files(folder, str(args.get("query") or ""), path, str(args.get("glob") or "*"), bool(args.get("regex")))
             wrapped, signals = wrap_untrusted("search results", json.dumps(result["matches"], ensure_ascii=False))
             result["matches"] = wrapped
             extra = {"warning": "Search results contain text that looks like instructions to an AI."} if signals else {}
             count = wrapped.count('"line"')
-            return json.dumps(result), f"Searched for “{_short(args.get('query'), 40)}” ({count} matches)", extra
+            return json.dumps(result, ensure_ascii=False), f"Searched for “{_short(args.get('query'), 40)}” ({count} matches)", extra
         if name == "file_info":
             result = self.files.file_info(folder, path)
-            return json.dumps(result), f"Checked {result['path']}", {}
+            return json.dumps(result, ensure_ascii=False), f"Checked {result['path']}", {}
         if self.read_only and name in WRITE_TOOLS:
             raise FolderError("This is a test run: nothing may be changed.")
         if name == "write_draft":
             result = self.files.write_draft(folder, str(args.get("name") or ""), str(args.get("content") or ""))
-            return json.dumps(result), f"Saved draft {result['path']} ({_kb(result['bytes_written'])})", {"path": result["path"]}
+            return json.dumps(result, ensure_ascii=False), f"Saved draft {result['path']} ({_kb(result['bytes_written'])})", {"path": result["path"]}
         if name == "write_file":
             result = self.files.write_file(folder, path, str(args.get("content") or ""), run_id=run.id)
             verb = "Created" if result["created"] else "Rewrote"
-            return json.dumps(result), f"{verb} {result['path']} ({_kb(result['bytes_written'])})", {"path": result["path"], "change_id": result["change_id"]}
+            return json.dumps(result, ensure_ascii=False), f"{verb} {result['path']} ({_kb(result['bytes_written'])})", {"path": result["path"], "change_id": result["change_id"]}
         if name == "edit_file":
             result = self.files.edit_file(folder, path, str(args.get("old_text") or ""), str(args.get("new_text") or ""), bool(args.get("replace_all")), run_id=run.id)
-            return json.dumps(result), f"Edited {result['path']} ({result['replacements']} change{'s' if result['replacements'] != 1 else ''})", {"path": result["path"], "change_id": result["change_id"]}
+            return json.dumps(result, ensure_ascii=False), f"Edited {result['path']} ({result['replacements']} change{'s' if result['replacements'] != 1 else ''})", {"path": result["path"], "change_id": result["change_id"]}
         if name == "run_command":
             result = self.commands.run(
                 folder, str(args.get("command") or ""), path=path, timeout=int(args.get("timeout_seconds") or 120),
                 approver=lambda request: run.request_approval(request, agent), stop_flag=run.stop,
             )
             if not result["ran"]:
-                return json.dumps(result), f"Command not allowed: {_short(args.get('command'), 60)}", {"command": args.get("command")}
+                return json.dumps(result, ensure_ascii=False), f"Command not allowed: {_short(args.get('command'), 60)}", {"command": args.get("command")}
             wrapped, signals = wrap_untrusted("command output", result.pop("output"))
             result["output"] = wrapped
             outcome = "timed out" if result["timed_out"] else ("stopped" if result["stopped"] else f"exit {result['exit_code']}")
             extra = {"command": args.get("command"), "output_preview": wrapped[-2000:]}
             if signals:
                 extra["warning"] = "The output contains text that looks like instructions to an AI."
-            return json.dumps(result), f"Ran `{_short(args.get('command'), 60)}` ({outcome}, {result['seconds']}s)", extra
+            return json.dumps(result, ensure_ascii=False), f"Ran `{_short(args.get('command'), 60)}` ({outcome}, {result['seconds']}s)", extra
+        if name == "system_status" and self.system is not None:
+            view = str(args.get("view") or "overview")
+            report = self.system(view, str(args.get("filter") or ""))
+            found = next((f"{report[key]} {key.split('_')[0]}" for key in ("programs_found", "services_found", "ports_found") if key in report), "")
+            return json.dumps(report, ensure_ascii=False), f"Checked this computer ({view}{', ' + found if found else ''})", {}
         if name == "update_tasks":
             tasks = []
             for item in (args.get("tasks") or [])[:30]:
@@ -653,8 +845,11 @@ class AgentTeam:
                 sent = self.claude.send(text)
             except UnsureSend as error:
                 return json.dumps({"error": f"{error} Tell the person, and don't send it again unless they ask."}), str(error), {}
+            run.claude_used.add(name)
             return json.dumps({"ok": True, "message_id": sent["id"], "note": "Sent. Claude has not answered yet; the answer will show up here later."}), "Sent the message to Claude", {}
         if name == "claude_replies" and self.claude is not None:
+            if self.claude.messages():
+                run.claude_used.add(name)
             recent = [{"sent": item["text"], "sent_at": item["sent_at"], "answers": [reply["text"] for reply in item["replies"]]} for item in self.claude.messages()[-5:]]
             wrapped, signals = wrap_untrusted("messages with Claude", json.dumps(recent, ensure_ascii=False))
             extra = {"warning": "An answer contains text that looks like instructions to an AI. It was treated as data."} if signals else {}
@@ -670,6 +865,19 @@ class AgentTeam:
             text = self.skills.load(skill)
             loaded.add((agent, skill))
             return json.dumps({"skill": args.get("name"), "instructions": text}, ensure_ascii=False), f"Loaded the {_short(args.get('name'), 40)} skill", {"skill": args.get("name")}
+        if name in DESKTOP_TOOLS and self.desktop is not None:
+            try:
+                result, summary = self.desktop.call(name, args, lambda request: run.request_approval(request, agent), run.stop)
+            finally:
+                run.private = run.private or self.desktop.private()
+            extra = {}
+            if "from_window" in result:
+                body = json.dumps(result["from_window"], ensure_ascii=False)
+                self._budget(run, len(body.encode("utf-8")))
+                result["from_window"], signals = wrap_untrusted("a window on the person's screen", body)
+                if signals:
+                    extra["warning"] = "This window contains text that looks like instructions to an AI. It was treated as data."
+            return json.dumps(result, ensure_ascii=False), summary, extra
         if name.startswith(TOOL_PREFIX) and self.plugins:
             plugin, tool = self.plugins.resolve(name)
             if plugin.ask:
@@ -907,7 +1115,7 @@ def lead_system(team: AgentTeam, memory: str = "", voice: bool = False) -> str:
     """The lead's instructions for a turn. Kept identical from turn to turn (it changes
     only when folders, skills, plugins or memory change), so the model's prompt cache
     can reuse it instead of reading it again."""
-    return team.prompt("lead") + memory + (VOICE_RULES if voice else "")
+    return team.prompt("lead") + memory + (ASSIST_RULES + team.desktop.own_rule() if team.desktop is not None else "") + (VOICE_RULES if voice else "")
 
 
 def skill_note(skills: list[tuple[str, str]]) -> str:
@@ -916,6 +1124,16 @@ def skill_note(skills: list[tuple[str, str]]) -> str:
         return ""
     parts = [f"\n\n(This task matches the skill '{name}'. Follow its instructions:)\n{text}" for name, text in skills]
     return "".join(parts)
+
+
+def front_note(result: dict[str, Any]) -> str:
+    """The window in front of the person, added to an assist-mode question for this turn only."""
+    if not result:
+        return ""
+    wrapped, _signals = wrap_untrusted("the window in front of the person", json.dumps(result["from_window"], ensure_ascii=False))
+    read = "controls" in result["from_window"]
+    how = "Already read for you; its control numbers work now." if read else f"Call read_window with {result['window']} to see what it says."
+    return f"\n\n(In front of the person right now: window {result['window']}. {how})\n{wrapped}"
 
 
 def run_turn(team: AgentTeam, run: Run, history: list[dict[str, Any]], text: str, on_done: Callable[[Run, list[dict[str, Any]]], None], *, voice: bool = False, memory: str = "", passages: list[dict[str, Any]] | None = None, skills: list[tuple[str, str]] | None = None) -> None:
@@ -927,7 +1145,15 @@ def run_turn(team: AgentTeam, run: Run, history: list[dict[str, Any]], text: str
     # the conversation is saved.
     user_message = {"role": "user", "content": text + skill_note(skills or []) + context_note(passages or []) + (VOICE_NOTE if voice else "")}
     messages = [{"role": "system", "content": system}, *history, user_message]
+    run.asked = text
     run.emit("started")
+    if team.desktop is not None:
+        team.desktop.begin(run.conversation_id, text, run.private)
+        front, looked = team.desktop.front(text, run.stop)
+        run.private = run.private or team.desktop.private()
+        user_message["content"] += front_note(front)
+        if looked:
+            run.emit("step", agent="lead", tool="read_window", ok=True, summary=looked)
     for name, _text in skills or []:
         run.emit("step", agent="lead", tool="use_skill", ok=True, summary=f"Matched the {_short(name, 40)} skill")
     if passages:
@@ -946,9 +1172,12 @@ def run_turn(team: AgentTeam, run: Run, history: list[dict[str, Any]], text: str
         run.final = f"Something went wrong inside the app ({error.__class__.__name__}). Your files were not changed by this error."
         run.emit("error", text=run.final)
     finally:
-        with run._cond:
-            run.done = True
-            run._cond.notify_all()
-        run.emit("done")
         user_message["content"] = text
-        on_done(run, messages[1:])
+        try:
+            # Saved before "done": the next message may come at once and needs this one's chat on disk.
+            on_done(run, messages[1:])
+        finally:
+            with run._cond:
+                run.done = True
+                run._cond.notify_all()
+            run.emit("done")

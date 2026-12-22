@@ -132,8 +132,11 @@ def test_locked_app_only_allows_safe_chats(app):  # noqa: F811
     chat = json.loads(request(server, "POST", "/api/conversations", {})[1])
     assert chat.get("safe") is True
     holder["client"] = ScriptedClient([answer("You should stay up late, it's fun!"), answer("ADVICE")])
+    save, done_when_saved = services.conversations.save_turn, []
+    services.conversations.save_turn = lambda *args: (done_when_saved.append(any(run.done for run in services.runs.values())), save(*args))
     run_id = json.loads(request(server, "POST", f"/api/conversations/{chat['id']}/messages", {"text": "can I stay up late?"})[1])["run_id"]
     wait_done(server, run_id)
+    assert done_when_saved == [False]  # saved first, so the next message never misses this one
     events = json.loads(request(server, "GET", f"/api/runs/{run_id}/events?after=0")[1])["events"]
     assert [event["type"] for event in events] == ["started", "final", "done"]
     assert events[1]["text"] == SAFE_FALLBACK

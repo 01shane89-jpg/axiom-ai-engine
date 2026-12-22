@@ -249,3 +249,16 @@ def test_voice_api_needs_token(app):
     connection.request("POST", "/api/voice/transcribe", body=make_wav(), headers={"Host": f"127.0.0.1:{server.port}", "Content-Type": "audio/wav"})
     assert connection.getresponse().status == 403
     connection.close()
+
+
+def test_clean_for_speech_drops_emoji_and_symbols_read_aloud():
+    # Shane, 22 Dec: "sam reads emojies and also punchtuation". Kokoro/espeak read these as
+    # words ("smiling face with smiling eyes", "white heavy check mark", "asterisk", "slash").
+    spoken = clean_for_speech("Hello 😊 there! 👍🏽 Done ✅. Next → step *really* #tag yes/no ~5 km Wow!!! Hmm…")
+    assert spoken == "Hello there! Done. Next, step really tag yes or no about 5 km Wow! Hmm."
+    assert clean_for_speech("• item one\n• item two") == "Item one. Item two."
+    # Kept: contractions, real quotes, numbers with a slash, degrees, currency, percent.
+    kept = clean_for_speech("It's 24/7, 30°C, $5 and 50%. She said \"go\".")
+    assert kept == "It's 24/7, 30°C, $5 and 50%. She said \"go\"."
+    # Indonesian goes through the same cleaning.
+    assert clean_for_speech("Selamat pagi 🙂, apa kabar?") == "Selamat pagi, apa kabar?"

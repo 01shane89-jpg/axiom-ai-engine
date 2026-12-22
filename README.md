@@ -92,10 +92,45 @@ Set it up once in **Settings > Voice**:
     a voice such as `af_heart` or `bf_emma`.
   - **Piper** is very fast: point it at `piper.exe` and a `.onnx` voice.
 
+## Assist mode: a small window beside your work
+
+Press the side-window button in the tool rail. The full app is put away and a small window
+stays on top at the right (or left) of your screen. Say "Sam, ..." or type, and she can open
+apps and websites, read the window you are in, click, type and scroll in your own apps.
+
+- She works apps through Windows UI Automation, the interface screen readers use. No
+  screenshots are taken, and most steps don't move your mouse or take the keyboard. When an app
+  needs the real mouse or keyboard she waits until you have paused.
+- She asks first before steps that send, post, delete, buy, install, sign in or confirm
+  something. You can make her ask before every click. Allowing is always a click, never a spoken
+  word. Say "stop", press Stop or Esc to stop her.
+- She looks only into the window you were in when you asked, ones you name, and ones she opened.
+  For any other window she asks first.
+- Never touched: this app's own window, password boxes, password managers, terminals and system
+  tools, and anything on your keep-out list. While the app is locked, assist mode does nothing.
+- High-risk websites: list endings or addresses (like `.example`) in the assist settings. She
+  doesn't open them, follow a link to them, or work in a browser window that shows one. The list
+  starts empty. A site that redirects can still load before she sees where it went; she stops there.
+- Her own website: name one site in the assist settings that she uses with her own sign-in. She
+  opens it in a separate browser window with its own profile (Chrome, or Edge if there is no
+  Chrome); you sign her in there once. She stays out of your own windows on that site. Moving
+  around and reading there is free; saving, creating, sharing, exporting, deleting and the like
+  ask first; the sign-in, account and payment buttons are yours only. A chat in which she used
+  it stays on this computer: only this computer's own model answers it, and writing files,
+  remembering facts, messages to Claude, commands, plugins and typing in other windows are off in
+  that chat. While the app is locked, that window is closed.
+- Risky steps are recognized by the names of buttons and keys. A button with a misleading name
+  can slip through, so keep an eye on her in apps that matter, or pick "every click".
+- She sees names and text, not pictures, so apps that draw their own screen (games, some maps
+  and design tools) won't work well.
+
+It needs the `assist` extra (`setup.cmd` installs it).
+
 ## Send a message to Claude
 
 Off until you set it up in Settings > Messages to Claude. Say "ask Claude ..." and the assistant
-shows you the exact words; nothing goes until you press **Send to Claude**, every time.
+shows you the exact words; nothing goes until you press **Send to Claude**, every time. If an answer
+ever claims a message was sent when it wasn't, the app adds a correction.
 
 - It needs the address and token of a scheduled task with an API trigger in your own Claude account
   (claude.ai/code/routines). The token can start that one task and can't read anything. It is kept in

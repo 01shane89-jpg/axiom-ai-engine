@@ -289,7 +289,15 @@ function askName({ title, label = "Name", value = "", save = "Save", text = "", 
   });
 }
 $("name-form").addEventListener("submit", (event) => {
+  // "Type a name first" only ever stops Create/Save: Cancel must always close the dialog.
+  if (event.submitter && event.submitter.value === "cancel") return;
   if (!$("name-label").hidden && !$("name-input").value.trim()) { event.preventDefault(); $("name-error").textContent = "Type a name first."; }
+});
+// A click on the dimmed area outside the box closes it, like Cancel (Esc already does).
+$("name-dialog").addEventListener("click", (event) => {
+  const box = $("name-dialog").getBoundingClientRect();
+  const outside = event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom;
+  if (event.target === $("name-dialog") && outside) { $("name-dialog").returnValue = "cancel"; $("name-dialog").close(); }
 });
 
 // ---- projects: named groups of chats ------------------------------------------------
@@ -672,6 +680,8 @@ class TurnView {
       }
       case "approval_needed":
         this.approvals.append(this.approvalCard(event, replay));
+        // The full-window face would hide the question while it waits for your click.
+        if (!replay && !$("convo-stage").hidden) showStage(false);
         break;
       case "approval_auto":
         this.step(el("li", {}, this.agentTag(event.agent), el("span", { text: `Allowed for this chat: ${event.command}` })));
@@ -721,6 +731,7 @@ class TurnView {
     const name = `${event.agent.charAt(0).toUpperCase()}${event.agent.slice(1)}`;
     let heading;
     if (claude) heading = `${assistantName() || "The assistant"} wants to send this to Claude, exactly as written`;
+    else if (event.request_kind === "desktop") heading = `OK to do this in ${event.folder}?`;
     else if (event.request_kind === "plugin") heading = `${name} wants to use the ${event.folder} plugin`;
     else if (event.request_kind === "safety_check") heading = `${name} wants to check ${event.folder}`;
     else if (event.request_kind === "scan") heading = `${name} wants to run a network scan${event.cwd && event.cwd !== "." ? " on " + event.cwd : ""}`;
@@ -776,21 +787,32 @@ async function follow(runId) {
   state.runId = runId;
   state.after = 0;
   const view = new TurnView(runId);
+  // With her live face on and the answer to be spoken, the text appears as she starts
+  // talking, not seconds before (writing is much faster than speaking).
+  if (AxiomSam.live() && (convo.on || state.data?.settings?.voice_speak_replies)) {
+    view.root.classList.add("await-voice");
+    setTimeout(revealAnswers, 30000);  // never hide an answer for long
+  }
   $("messages").append(view.root);
   setBusy(true);
   let final = "";
-  // In conversation mode the answer is spoken sentence by sentence while it is still
-  // being written, so you hear the start of it as soon as possible.
-  const talking = convo.on;
+  // When the answer is to be spoken (conversation mode, or voice replies on for typed
+  // questions), it is spoken sentence by sentence while it is still being written, so you
+  // hear the start of it as soon as possible.
+  const talking = convo.on || Boolean(state.data?.settings?.voice_speak_replies);
+  const cut = () => convo.cutRun === runId;
   let draft = "";
   let said = 0;
   let speaking = false;
   const sayNew = () => {
     const [sentences, rest] = takeSentences(draft.slice(said));
-    if (!sentences.length) return;
+    const text = sentences.join(" ");
+    // Wait for more than a list number or a short heading: her face needs a few seconds
+    // of sound, and tiny pieces made her (and her voice) wait.
+    if (text.length < MIN_PIECE) return;
     said = draft.length - rest.length;
-    if (!speaking) { beginSpeech(); speaking = true; convoPhase("speaking"); }
-    addSpeech(sentences.join(" "));
+    if (!speaking) { beginSpeech(); speaking = true; if (convo.on) convoPhase("speaking"); }
+    addSpeech(text);
   };
   try {
     for (;;) {
@@ -799,7 +821,7 @@ async function follow(runId) {
         state.after = event.seq;
         if (event.type === "final") final = event.text;
         if (event.type === "error") AxiomAvatar.react("concerned");
-        if (talking && convo.on && convo.cutRun !== runId && event.type === "draft") { draft = event.text; sayNew(); }
+        if (talking && !cut() && event.type === "draft") { draft = event.text; sayNew(); }
         if (event.type === "draft_cleared") { draft = ""; said = 0; }
         view.add(event);
       }
@@ -814,20 +836,24 @@ async function follow(runId) {
   if (final) AxiomAvatar.react("pleased");
   setBusy(false);
   state.runId = null;
-  if (talking && convo.on && convo.cutRun === runId) {
-    // You talked over this answer: it was stopped and it is already listening to you.
+  if (talking && cut()) {
+    // You stopped or talked over this answer: nothing more of it is spoken.
     convo.cutRun = null;
-  } else if (talking && convo.on) {
+  } else if (talking) {
     // Speak whatever is left after the last whole sentence, then listen again.
     // The last draft holds the whole answer, so the rest is what follows the part said.
     const rest = draft ? draft.slice(said) : (speaking ? "" : final);
     if (rest.trim()) {
-      if (!speaking) { beginSpeech(); speaking = true; convoPhase("speaking"); }
+      if (!speaking) { beginSpeech(); speaking = true; if (convo.on) convoPhase("speaking"); }
       addSpeech(rest);
     }
-    if (speaking) await endSpeech();
-    if (convo.phase === "thinking" || convo.phase === "speaking") resumeListening();
-  } else if (final && state.data?.settings?.voice_speak_replies) speak(final);
+    const done = speaking ? endSpeech() : null;
+    if (convo.on) {
+      if (done) await done;
+      if (convo.phase === "thinking" || convo.phase === "speaking") resumeListening();
+    }
+  } else revealAnswers();
+  if (talking && (!speaking || convo.on)) revealAnswers();
   await refresh();
   const current = state.data.conversations.find((chat) => chat.id === state.conversationId);
   if (current) $("chat-title").textContent = current.title;
@@ -925,6 +951,9 @@ function fillSettings() {
   $("external-model").value = settings.external_model || "";
   $("remote_model_url").value = settings.remote_model_url || "";
   $("remote_model_name").value = settings.remote_model_name || "";
+  $("remote_frees_gpu").checked = settings.remote_frees_gpu !== false;
+  $("share_preferences").checked = settings.share_preferences !== false;
+  renderShareStatus();
   $("model-key").value = "";
   renderRemoteStatus();
   for (const name of NUMBER_FIELDS) $(name).value = settings[name];
@@ -994,6 +1023,17 @@ $("open-settings").addEventListener("click", async () => {
   } catch (error) { $("hardware-text").textContent = "Could not read the hardware."; }
 });
 $("engine-mode").addEventListener("change", toggleEngineRows);
+function renderShareStatus() {
+  const sync = state.data.prefsync || {};
+  let text = sync.on ? "On." : sync.why_not === "off" ? "Off." : `Not working: ${sync.why_not || "unknown"}.`;
+  const last = sync.last;
+  if (last && (last.keys?.length || last.skipped?.length)) {
+    const when = new Date(last.at).toLocaleString();
+    if (last.keys?.length) text += ` Last change from ${last.from}, ${when}: ${last.keys.join(", ")}.`;
+    if (last.skipped?.length) text += ` Not set up on this computer, so left as is: ${last.skipped.join(", ")}.`;
+  }
+  $("share-status").textContent = text;
+}
 function renderRemoteStatus() {
   const remote = state.data.remote_model || {};
   const key = state.data.model_key_set ? "A model key is set." : "No model key set.";
@@ -1010,7 +1050,13 @@ async function saveModelKey(key) {
     $("settings-error").textContent = "";
   } catch (error) { $("settings-error").textContent = error.message; }
 }
-$("model-key-save").addEventListener("click", () => saveModelKey($("model-key").value));
+// One button saves both: the address (with the rest of Settings) and, if typed, the key.
+$("model-key-save").addEventListener("click", async () => {
+  if (!(await saveSettings())) return;
+  if ($("model-key").value) await saveModelKey($("model-key").value);
+  renderRemoteStatus();
+  if (!$("settings-error").textContent) flashSaved();
+});
 $("model-key-clear").addEventListener("click", () => saveModelKey(""));
 $("external-model-load").addEventListener("click", async () => {
   try {
@@ -1044,6 +1090,8 @@ async function saveSettings() {
     external_model: $("external-model").value,
     remote_model_url: $("remote_model_url").value,
     remote_model_name: $("remote_model_name").value,
+    remote_frees_gpu: $("remote_frees_gpu").checked,
+    share_preferences: $("share_preferences").checked,
     active_model_id: chosen ? chosen.value : state.data.settings.active_model_id,
   };
   for (const name of NUMBER_FIELDS) body[name] = Number($(name).value);
@@ -1068,6 +1116,21 @@ async function saveSettings() {
     return true;
   } catch (error) { $("settings-error").textContent = error.message; return false; }
 }
+// Enter in a Settings box saves (a plain form would press Close, the first button, and lose the change).
+$("settings-form").addEventListener("keydown", async (event) => {
+  if (event.key !== "Enter" || event.isComposing || event.shiftKey) return;
+  const field = event.target;
+  if (!(field instanceof HTMLInputElement) || ["checkbox", "radio", "button", "submit"].includes(field.type)) return;
+  event.preventDefault();
+  if (field.id.startsWith("guard")) return;  // PIN boxes: their own buttons, never a Settings save
+  if (field.id === "model-path") { $("model-add").click(); return; }
+  if (field.id === "model-key" || field.id === "remote_model_url" || field.id === "remote_model_name") { $("model-key-save").click(); return; }
+  if (await saveSettings()) flashSaved();
+});
+function flashSaved() {
+  $("settings-saved").textContent = "Saved.";
+  setTimeout(() => { $("settings-saved").textContent = ""; }, 2500);
+}
 $("settings-save").addEventListener("click", async (event) => {
   event.preventDefault();
   if (await saveSettings()) $("settings-dialog").close();
@@ -1091,7 +1154,7 @@ async function renderSelfCheck() {
     if (last.error) line += `. ${last.error}`;
     line += ".";
   }
-  if (!running && data.due && !["off", "done today", "too early"].includes(data.due)) line += ` Waiting: ${data.due}.`;
+  if (!running && data.due && !["off", "done today"].includes(data.due) && !String(data.due).startsWith("waits for")) line += ` Waiting: ${data.due}.`;
   $("selfcheck-status").textContent = line;
   const list = $("selfcheck-list");
   list.replaceChildren();
@@ -1590,8 +1653,11 @@ function resumeListening() {
 function onConvoAudio(frame, rate) {
   if (!convo.on || !convo.detector || convo.muted || Date.now() < convo.ignoreUntil) return;
   if (convo.phase === "speaking") {
-    // Interrupt: clearly louder than the room for about a quarter second.
+    // Interrupt: clearly louder than the room for about a quarter second, and only while
+    // her voice is really playing (not while the answer is still being prepared, when
+    // the end of your own sentence or a noise used to cut her off before she began).
     if (!state.data?.settings?.voice_barge_in) return;
+    if (!voice.audio || voice.audio.paused || !voice.playingSince || Date.now() - voice.playingSince < 600) { convo.loudRun = 0; return; }
     const loud = SpeechDetector.rms(frame) > Math.max(0.05, convo.detector.floor * 8);
     convo.loudRun = loud ? convo.loudRun + 1 : 0;
     if (convo.loudRun >= 6) {
@@ -1704,6 +1770,7 @@ function playBlob(blob, faceStart = null) {
     voice.audio = new Audio(voice.url);
     AxiomAvatar.follow(voice.audio);
     AxiomSam.follow(voice.audio, faceStart);
+    voice.audio.addEventListener("playing", () => { if (!voice.playingSince) voice.playingSince = Date.now(); revealAnswers(); });
     voice.audioDone = resolve;
     voice.audio.onended = resolve;
     voice.audio.onerror = resolve;
@@ -1716,8 +1783,13 @@ function playBlob(blob, faceStart = null) {
 // of it has been said (or speaking was stopped).
 const speechQueue = { pending: [], closed: true, wake: null, done: Promise.resolve() };
 
+function revealAnswers() {
+  for (const node of document.querySelectorAll(".turn.await-voice")) node.classList.remove("await-voice");
+}
+
 function beginSpeech() {
   stopSpeaking();
+  voice.playingSince = 0;
   speechQueue.pending = [];
   speechQueue.closed = false;
   speechQueue.wake = null;
@@ -1725,10 +1797,22 @@ function beginSpeech() {
   speechQueue.done = runSpeech(voice.speakToken);
 }
 
+// Pieces shorter than this are joined to a neighbour before they are spoken.
+const MIN_PIECE = 40;
+function joinShort(pieces) {
+  const out = [];
+  for (const piece of pieces) {
+    if (out.length && out[out.length - 1].length < MIN_PIECE) out[out.length - 1] += ` ${piece}`;
+    else out.push(piece);
+  }
+  if (out.length > 1 && out[out.length - 1].length < MIN_PIECE) out.splice(-2, 2, `${out[out.length - 2]} ${out[out.length - 1]}`);
+  return out;
+}
+
 function addSpeech(text) {
   if (speechQueue.closed || !String(text || "").trim()) return;
   // The server cleans the text for speaking (no markdown, links or code) and splits it.
-  speechQueue.pending.push(api("POST", "/api/voice/script", { text }).then((result) => result.chunks).catch(() => []));
+  speechQueue.pending.push(api("POST", "/api/voice/script", { text }).then((result) => joinShort(result.chunks || [])).catch(() => []));
   speechQueue.wake?.();
 }
 
@@ -1764,6 +1848,24 @@ async function runSpeech(token) {
   // (the next piece, made ahead, is still in chunks until it plays)
   const allAsked = () => speechQueue.closed && !speechQueue.pending.length && (!chunks.length || (chunks.length === 1 && ahead?.text === chunks[0]));
   speechQueue.onClose = () => { if (face && allAsked()) AxiomSam.endReply(face); };
+  // In conversation the next sentence often arrives while this one plays. Ask for its sound
+  // then, not after this one ends: her face holds back the last ~3 s of a piece until it
+  // hears what follows, so waiting would leave her mouth frozen at the end of every sentence.
+  const makeNextWhilePlaying = async (played) => {
+    let over = false;
+    played.finally(() => { over = true; speechQueue.wake?.(); }).catch(() => {});
+    while (live() && !over && !ahead && !chunks.length) {
+      if (speechQueue.pending.length) { chunks.push(...await speechQueue.pending.shift()); break; }
+      if (speechQueue.closed) break;
+      await new Promise((resolve) => { speechQueue.wake = resolve; });
+      speechQueue.wake = null;
+    }
+    if (live() && !ahead && chunks.length && face && settings.voice_tts !== "system" && settings.voice_tts !== "off") {
+      ahead = { text: chunks[0], audio: say(chunks[0]) };
+      ahead.audio.catch(() => {});
+      if (allAsked()) AxiomSam.endReply(face);
+    }
+  };
   try {
     for (;;) {
       if (!live()) return;
@@ -1796,13 +1898,17 @@ async function runSpeech(token) {
       AxiomSam.caption(chunk, chunks[0] || "");
       await AxiomSam.ready(faceStart);
       if (!live()) return;
-      await playBlob(blob, faceStart);
+      const played = playBlob(blob, faceStart);
+      const fetched = makeNextWhilePlaying(played);
+      await played;
+      await fetched;
     }
   } catch (error) {
     if (live()) alertInline(`Could not speak the answer: ${error.message}`);
   } finally {
     if (face) AxiomSam.endReply(face);
-    if (live()) { voice.speaking = false; $("stop-speaking").hidden = true; AxiomSam.caption("", ""); AxiomSam.setMode("idle"); }
+    revealAnswers();
+    if (live()) { voice.speaking = false; $("stop-speaking").hidden = true; AxiomSam.caption("", ""); AxiomSam.setMode("idle"); AxiomSam.report(); }
   }
 }
 
@@ -1813,7 +1919,7 @@ function speak(text) {
 }
 // Stop speaking: in conversation mode the rest of this answer is also not spoken.
 function hushAnswer() {
-  if (convo.on && state.runId) convo.cutRun = state.runId;
+  if (state.runId) convo.cutRun = state.runId;
   stopSpeaking();
 }
 $("stop-speaking").addEventListener("click", hushAnswer);
@@ -2034,6 +2140,14 @@ for (const id of ["open-settings", "open-memory", "open-extensions", "open-voice
     askUnlock();
   }, { capture: true });
 }
+
+// ---- assist mode: a small window beside your work (assist.html) ----------------------
+$("open-assist").addEventListener("click", async () => {
+  stopConversation();  // only one window listens at a time
+  stopSpeaking();
+  if (window.pywebview?.api?.open_assist) await window.pywebview.api.open_assist(state.data?.settings?.assist_side || "right");
+  else window.open("/assist.html", "axiom-assist", "width=360,height=600");
+});
 
 // ---- tool rail, chat search and shortcuts ------------------------------------------
 // The rail on the far left switches the list column between Chats, Folders and Jobs, and

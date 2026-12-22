@@ -62,7 +62,7 @@ def test_streamed_text_arrives_in_pieces(model_server):
     pieces: list[str] = []
     reply = ChatClient(model_server).chat([{"role": "user", "content": "hi"}], on_text=pieces.append)
     assert pieces == ["Hello. ", "It is sunny."]
-    assert reply == {"content": "Hello. It is sunny.", "tool_calls": [], "usage": {"completion_tokens": 6}}
+    assert reply == {"content": "Hello. It is sunny.", "tool_calls": [], "usage": {"completion_tokens": 6}, "timings": {}}
     assert StreamingModel.seen[0]["stream"] is True
 
 
@@ -223,6 +223,17 @@ def test_voice_flag_reaches_the_turn_through_the_api(app):  # noqa: F811
     assert VOICE_RULES not in holder["client"].calls[0]["messages"][0]["content"]
 
 
+def test_warm_loads_her_voice_too(app, monkeypatch):  # noqa: F811
+    server, services = app[0], app[1]
+    loaded = threading.Event()
+    monkeypatch.setattr(services.stt, "ensure_started", lambda settings: None)
+    monkeypatch.setattr(services.stt, "transcribe", lambda *args, **kwargs: {"text": "", "seconds": 0.6})
+    monkeypatch.setattr(services.tts, "synthesize", lambda text, settings: loaded.set() or b"")
+    services.settings.update({"voice_tts": "kokoro"})
+    assert request(server, "POST", "/api/voice/warm", {})[0] == 200
+    assert loaded.wait(5)
+
+
 def test_warm_needs_speech_setup(app):  # noqa: F811
     server, *_ = app
     status, data, _ = request(server, "POST", "/api/voice/warm", {})
@@ -289,3 +300,20 @@ def test_speech_detector_hears_start_and_end(tmp_path):
     assert out["noise"] == [True, False, True, False]
     assert out["stop"] == [True, False]
     assert out["sentences"] == [["It rained.", "Then it stopped!"], " And then"]
+
+
+def test_chat_is_saved_before_the_turn_says_done(parts):
+    # The next message may come the moment "done" arrives and reads the chat file, so the save comes first
+    # (a Windows CI run read the file while it was still being written).
+    client = ScriptedClient([answer("Hello.")])
+    run = Run("c000000000001")
+    seen = []
+
+    def save(finished, history):
+        seen.append((finished.done, [event["type"] for event in finished.events]))
+        raise OSError("disk full")  # a failed save must still end the turn
+
+    with pytest.raises(OSError):
+        run_turn(make_team(parts, client), run, [], "hi", save)
+    assert seen and seen[0][0] is False and "done" not in seen[0][1]
+    assert run.done and run.events[-1]["type"] == "done"

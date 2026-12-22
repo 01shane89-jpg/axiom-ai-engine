@@ -103,6 +103,9 @@ class RemoteModel:
         self._stop = threading.Event()
         self._wake = threading.Event()
         self._thread: threading.Thread | None = None
+        # Called (with the state) after every check, so the app can free or reload this
+        # computer's own model. Must be quick and must not raise.
+        self.on_check: Callable[[str], None] | None = None
 
     def start(self) -> None:
         if self._thread is None:
@@ -166,6 +169,11 @@ class RemoteModel:
     def _set(self, state: str, error: str) -> str:
         with self._lock:
             self.state, self.error, self.checked_at = state, error, self._clock()
+        if self.on_check is not None:
+            try:
+                self.on_check(state)
+            except Exception:  # the watcher must never stop the app
+                pass
         return state
 
     def up(self) -> bool:
@@ -187,7 +195,7 @@ class FallbackClient:
         self.model = getattr(primary, "model", "")
         self.used = "remote"
 
-    def chat(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None, on_text: Callable[[str], None] | None = None) -> dict[str, Any]:
+    def chat(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None, on_text: Callable[[str], None] | None = None, **options: Any) -> dict[str, Any]:
         from .llm import LLMError
 
         streamed = False
@@ -199,14 +207,14 @@ class FallbackClient:
                 on_text(text)
 
         try:
-            return self.primary.chat(messages, tools, relay if on_text is not None else None)
+            return self.primary.chat(messages, tools, relay if on_text is not None else None, **options)
         except LLMError as error:
             self._on_fail("The other computer stopped answering. Chat uses this computer's model.")
             backup = None if streamed else self._fallback()
             if backup is None:
                 raise
             self.used = "local"
-            return backup.chat(messages, tools, on_text)
+            return backup.chat(messages, tools, on_text, **options)
 
     def prime(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None) -> None:
         prime = getattr(self.primary, "prime", None)
