@@ -34,6 +34,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # While the other computer answers, unload this computer's own chat model to free its
     # graphics card (for the face and hearing). It reloads by itself when that one is away.
     "remote_frees_gpu": True,
+    # Keep personal choices (voice, names, how she answers) the same on every computer that
+    # runs Sam, through a small file in the memory vault. Never keys, addresses or paths.
+    "share_preferences": True,
     "theme": "light",  # light | gray | dark, the same three as OSAP
     # The assistant's own name (empty = no name). Used in chat and told to the model.
     "assistant_name": "Sam",
@@ -215,7 +218,7 @@ def validate_settings(value: dict[str, Any]) -> dict[str, Any]:
         raise SettingsError("auto_context must be true or false.")
     if not isinstance(result["engine_autostart"], bool):
         raise SettingsError("engine_autostart must be true or false.")
-    for key in ("self_check", "self_improve", "remote_frees_gpu"):
+    for key in ("self_check", "self_improve", "remote_frees_gpu", "share_preferences"):
         if not isinstance(result[key], bool):
             raise SettingsError(f"{key} must be true or false.")
     if not isinstance(result["avatar_face"], bool):

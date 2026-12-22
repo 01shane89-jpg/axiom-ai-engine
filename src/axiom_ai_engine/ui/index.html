@@ -202,10 +202,16 @@
       <label>Its address and port (empty = off)<input id="remote_model_url" type="text" placeholder="http://192.168.1.50:8080"></label>
       <label>Model on it (empty = the first it lists)<input id="remote_model_name" type="text" placeholder="qwen3.5-9b"></label>
       <label>Model key (also used for a model server on this computer)
-        <span class="row"><input id="model-key" type="password" autocomplete="off" placeholder="Not set"><button id="model-key-save" type="button" class="ghost">Save key</button><button id="model-key-clear" type="button" class="ghost">Clear</button></span>
+        <span class="row"><input id="model-key" type="password" autocomplete="off" placeholder="Not set"><button id="model-key-save" type="button" class="ghost">Save address and key</button><button id="model-key-clear" type="button" class="ghost">Clear</button></span>
       </label>
       <label class="check"><input id="remote_frees_gpu" type="checkbox"> While it answers, unload this computer's chat model to free the graphics card (it reloads by itself when the other computer is away)</label>
       <p id="remote-status" class="hint" role="status"></p>
+    </section>
+    <section class="card" id="share-card">
+      <h3>Same on all your computers</h3>
+      <label class="check"><input id="share_preferences" type="checkbox"> Keep Sam's voice, name and how she answers the same on every computer that runs her</label>
+      <p class="hint">Uses a small file in your memory vault, which OneDrive copies between computers. The newest change wins. It never holds the model key, addresses, model files, graphics-card or face settings, or folders.</p>
+      <p id="share-status" class="hint" role="status"></p>
     </section>
     <section class="card" id="claude-card">
       <h3>Messages to Claude</h3>
@@ -346,8 +352,7 @@
       </div>
       <p id="guard-error" class="error" role="alert"></p>
     </section>
-    <p id="settings-error" class="error" role="alert"></p>
-    <div class="dialog-actions"><button value="cancel" class="ghost" formnovalidate>Close</button><button id="settings-save" class="primary" value="default">Save</button></div>
+    <div class="dialog-actions"><p id="settings-error" class="error" role="alert"></p><p id="settings-saved" class="saved-note" role="status"></p><button value="cancel" class="ghost" formnovalidate>Close</button><button id="settings-save" class="primary" value="default">Save</button></div>
   </form>
 </dialog>
 
