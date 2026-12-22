@@ -942,7 +942,8 @@ def voice_note(language: str | None = None) -> str:
     name = LANGUAGE_NAMES.get(str(language or ""))
     if not name:
         return VOICE_NOTE
-    return f"\n\n(Said out loud in conversation mode, in {name}: reply in {name}, in one to three short spoken sentences.)"
+    return (f"\n\n(Said out loud in conversation mode, in {name}: reply in {name}, in one to three short spoken sentences, "
+            "unless the person or a playbook asks for another language for this reply.)")
 
 
 def rules_block(rules: str) -> str:
