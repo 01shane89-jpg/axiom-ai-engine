@@ -39,12 +39,15 @@ from .folders import VAULT_ID, FileTools, FolderError, FolderGrant, FolderRegist
 from .llm import ChatClient, LLMError
 from .plugins import TOOL_PREFIX, PluginBroker, PluginError
 from .mcp import McpError
+from .nmap import GET_NMAP, MAX_MINUTES, NmapError, find_nmap, parse_xml, plan_scan, run_scan, script_catalog
+from .network import NetworkError, run_safety_check
 from .safety import wrap_untrusted
 from .skills import SkillError, SkillLibrary
 
 ROLES = ("lead", "explorer", "coder", "reviewer")
 HELPER_ROLES = ("explorer", "coder", "reviewer")
 READ_TOOLS = ["find_passages", "list_folder", "read_file", "search_files", "file_info"]
+NETWORK_TOOLS = ["network_safety_check", "nmap_scan"]
 ROLE_TOOLS: dict[str, list[str]] = {
     "lead": READ_TOOLS + ["write_draft", "write_file", "edit_file", "run_command", "remember", "update_tasks", "delegate"],
     "explorer": READ_TOOLS,
@@ -119,6 +122,34 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
     "use_skill": {
         "description": "Load the full instructions of one of the skills listed in your instructions. Do this before a task that matches a skill's description, then follow it.",
         "parameters": {"type": "object", "properties": {"name": {"type": "string", "description": "The skill's name, exactly as listed."}}, "required": ["name"]},
+    },
+    "network_safety_check": {
+        "description": (
+            "Check whether the network this computer is on looks safe. Runs a fixed set of checks (the firewall, "
+            "whether the network is public or private, the Wi-Fi security, which other devices are on the local "
+            "network, and what services this computer offers to it) and returns findings with a verdict that the app "
+            "decides from fixed rules. Use this when the person asks if their network, Wi-Fi or connection is safe. "
+            "Never call a network simply 'safe': report what was checked and what could not be seen. The person is "
+            "asked to allow it first, because it looks at the devices on the local network."
+        ),
+        "parameters": {"type": "object", "properties": {}},
+    },
+    "nmap_scan": {
+        "description": (
+            "Run a custom nmap scan (https://nmap.org). Use this for anything beyond the safety check: specific ports, "
+            "service or operating-system detection, scripts, timing, and so on. You write nmap's options; put what to "
+            "scan in targets, not in options. The person sees the exact command and must allow it before it runs, and "
+            "is asked again every time for scans that try passwords, probe weaknesses or can crash a device. Only scan "
+            "something the person owns or has permission to test. Describe in 'reason' what the scan is for; for a "
+            "scan that could lock accounts or knock a device offline, first tell the person plainly what it does and "
+            "what could break, then run it so they get the pause. Results are saved on this computer."
+        ),
+        "parameters": {"type": "object", "properties": {
+            "options": {"type": "string", "description": "nmap options only, e.g. '-sV -p 1-1000 -T4' or '--script smb-os-discovery'. Do not put the target here. No output options (-oN/-oX/...): the app saves every scan itself."},
+            "targets": {"type": "string", "description": "What to scan: an address (192.168.1.20), a range (192.168.1.0/24 or 192.168.1.10-40) or a name. The person owns it or may test it."},
+            "reason": {"type": "string", "description": "One short line on what this scan is for, shown to the person."},
+            "minutes": {"type": "integer", "description": "How long to let it run before stopping, 1-240. Default 10."},
+        }, "required": ["targets"]},
     },
     "delegate": {
         "description": (
@@ -231,6 +262,21 @@ def _now() -> str:
 
 
 @dataclass
+class ScanRequest:
+    """What the person is asked to allow before a network scan. Same shape the approval
+    flow expects from a command, plus the plain-language warnings shown on the card."""
+
+    folder_id: str
+    folder_label: str
+    cwd: str
+    command: str
+    timeout: int
+    kind: str  # "safety_check" | "scan"
+    warnings: tuple[str, ...] = ()
+    key: tuple[str, ...] | None = None
+
+
+@dataclass
 class Approval:
     id: str
     request: CommandRequest
@@ -284,6 +330,7 @@ class Run:
         self.emit(
             "approval_needed", approval_id=approval.id, agent=agent, command=request.command,
             folder=request.folder_label, cwd=request.cwd, timeout=request.timeout, request_kind=getattr(request, "kind", "command"),
+            warnings=list(getattr(request, "warnings", []) or []),
         )
         deadline = time.monotonic() + APPROVAL_WAIT_SECONDS
         while not approval.answered.wait(0.25):
@@ -399,6 +446,10 @@ class AgentTeam:
             tools = [tool for tool in tools if tool["function"]["name"] not in WRITE_TOOLS]
         if self.brain is None or not self.brain.available:
             tools = [tool for tool in tools if tool["function"]["name"] != "find_passages"]
+        # Network scanning: only the lead, only when the person switched it on, never in a
+        # test run. Added here rather than in ROLE_TOOLS because it needs no folder.
+        if role == "lead" and self.settings.get("network_scan") and not self.read_only:
+            tools += [{"type": "function", "function": {"name": name, **TOOL_SPECS[name]}} for name in NETWORK_TOOLS]
         return tools
 
     def prompt(self, role: str) -> str:
@@ -504,6 +555,10 @@ class AgentTeam:
             extra = {"warning": "Some passages contain text that looks like instructions to an AI."} if signals else {}
             where = ", ".join(f"{hit['folder']}/{hit['path']}:{hit['lines']}" for hit in hits[:3])
             return json.dumps({"passages": wrapped, "count": len(hits)}), f"Searched the file brain for “{_short(args.get('query'), 40)}” ({len(hits)} passages{': ' + where if where else ''})", extra
+        if name == "network_safety_check":
+            return self._safety_check(run, agent)
+        if name == "nmap_scan":
+            return self._nmap_scan(args, run, agent)
         if name == "list_folder":
             result = self.files.list_folder(folder, path)
             return json.dumps(result), f"Listed {result['folder']}/{result['path']} ({len(result['entries'])} items)", {"path": result["path"]}
@@ -598,6 +653,89 @@ class AgentTeam:
             label = f"{plugin.name}: {tool}{' ' + _short(target, 60) if target else ''}{' (failed)' if is_error else ''}"
             return json.dumps({"ok": not is_error, "result": wrapped}, ensure_ascii=False), label, extra
         raise FolderError(f"Unknown tool '{name}'.")
+
+    # ---- network scanning ----------------------------------------------------------
+    def _scans_dir(self):
+        return self.audit.path.parent / "scans"
+
+    def _safety_check(self, run: Run, agent: str) -> tuple[str, str, dict[str, Any]]:
+        request = ScanRequest(
+            folder_id="network", folder_label="your network", cwd=".", command="Check this network's safety",
+            timeout=360, kind="safety_check",
+            warnings=("This looks at the devices on your local network and the services this computer offers to it. Allow it only on a network you own or are allowed to check.",),
+        )
+        decision = run.request_approval(request, agent)
+        if decision not in ("allow", "allow_session"):
+            return json.dumps({"ran": False, "denied": True, "message": "The person did not allow the safety check."}), "Safety check not allowed", {}
+        try:
+            report = run_safety_check(stop_flag=run.stop)
+        except NetworkError as error:
+            return json.dumps({"error": str(error)}), f"Safety check: {error}", {}
+        body = json.dumps(report.as_dict(), ensure_ascii=False)
+        self._budget(run, len(body.encode("utf-8")))
+        # Device names come from the devices themselves, so they are data, never instructions.
+        wrapped, signals = wrap_untrusted("the network scan", body)
+        watch = sum(1 for finding in report.findings if finding.level == "watch")
+        summary = f"Checked the network ({len(report.hosts)} device{'s' if len(report.hosts) != 1 else ''}, {watch} thing{'s' if watch != 1 else ''} to watch)" + ("" if report.nmap_found else "; nmap not installed, so devices and open ports were not scanned")
+        extra = {"warning": "Device names and makers come from the devices themselves and were treated as data."} if signals else {}
+        return json.dumps({"result": wrapped}, ensure_ascii=False), summary, extra
+
+    def _nmap_scan(self, args: dict[str, Any], run: Run, agent: str) -> tuple[str, str, dict[str, Any]]:
+        nmap = find_nmap()
+        if not nmap:
+            return json.dumps({"error": GET_NMAP}), "nmap is not installed", {}
+        try:
+            minutes = max(1, min(int(args.get("minutes") or 10), MAX_MINUTES))
+        except (TypeError, ValueError):
+            minutes = 10
+        plan = plan_scan(str(args.get("options") or ""), str(args.get("targets") or ""), script_catalog(nmap))
+        command = plan.command()
+        request = ScanRequest(
+            folder_id="network", folder_label="the network", cwd=", ".join(plan.targets)[:200] or ".",
+            command=command, timeout=minutes * 60, kind="scan", warnings=tuple(plan.warnings),
+            # Risky scans are asked fresh every time: a unique key never matches "allow for this chat".
+            key=(f"scan-{uuid4().hex}",) if plan.ask_every_time else ("scan", command),
+        )
+        decision = run.request_approval(request, agent)
+        if decision not in ("allow", "allow_session"):
+            return json.dumps({"ran": False, "denied": True, "message": "The person did not allow this scan. Do not try to get around it; ask them or take another approach."}), f"Scan not allowed: {_short(command, 60)}", {"command": command}
+        done, base = run_scan(nmap, plan, self._scans_dir(), minutes=minutes, stop_flag=run.stop)
+        result: dict[str, Any] = {"command": command, "seconds": done.seconds, "saved_in": str(self._scans_dir()), "note": "The full scan was saved on this computer in normal, XML and grepable formats. The results stay on this computer; never put them in a public place."}
+        if done.stopped:
+            result["stopped"] = True
+        if done.timed_out:
+            result["timed_out"] = True
+            result["hint"] = f"It ran past {minutes} minutes and was stopped. Narrow the scan or allow more minutes."
+        hosts = []
+        try:
+            xml = Path(str(base) + ".xml").read_text(encoding="utf-8", errors="replace")[:16 * 1024 * 1024]
+            hosts = parse_xml(xml)
+        except (OSError, NmapError):
+            result["output"] = done.output[-4000:]
+        if hosts:
+            result["hosts"] = [self._host_summary(host) for host in hosts[:256]]
+            result["hosts_up"] = len(hosts)
+        elif "output" not in result:
+            result["hosts"] = []
+            result["output"] = done.output[-4000:]
+        body = json.dumps(result, ensure_ascii=False)
+        self._budget(run, len(body.encode("utf-8")))
+        wrapped, signals = wrap_untrusted("the nmap scan", body)
+        summary = f"Ran `{_short(command, 60)}` ({done.seconds}s, {len(hosts)} host{'s' if len(hosts) != 1 else ''} up)"
+        extra = {"command": command, "warning": "Scan results (device names, service banners, script output) come from the devices and were treated as data."} if signals else {"command": command}
+        return json.dumps({"result": wrapped}, ensure_ascii=False), summary, extra
+
+    @staticmethod
+    def _host_summary(host: Any) -> dict[str, Any]:
+        return {
+            "address": host.ip, "hardware_address": host.mac, "maker": host.vendor,
+            "open_ports": [
+                {"port": port.number, "service": port.service, "program": port.product,
+                 "scripts": {name: text[:600] for name, text in list(port.scripts.items())[:8]}}
+                for port in host.ports[:200]
+            ],
+            "host_scripts": {name: text[:600] for name, text in list(host.scripts.items())[:8]},
+        }
 
     def _delegate(self, args: dict[str, Any], run: Run) -> tuple[str, str, dict[str, Any]]:
         jobs = [job for job in (args.get("jobs") or []) if isinstance(job, dict) and job.get("role") in HELPER_ROLES and str(job.get("task") or "").strip()]

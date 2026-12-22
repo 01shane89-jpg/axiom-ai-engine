@@ -61,6 +61,10 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # repository. Off by default: it needs about 1.3 GB of graphics memory.
     "avatar_face": False,
     "avatar_face_runtime": "",
+    # Let Sam check the network and run nmap scans (network_safety_check, nmap_scan). Off by
+    # default. Every scan shows the exact command and waits for the person's Allow, and the
+    # risky ones (password, exploit, crash) pause and explain and are asked every time.
+    "network_scan": False,
     # A note in the memory vault with standing rules: how the person wants work done.
     # Its text goes into the lead's instructions on every turn. Empty = no rules note.
     "rules_note": "Sam Rules.md",
@@ -197,6 +201,8 @@ def validate_settings(value: dict[str, Any]) -> dict[str, Any]:
         raise SettingsError("engine_autostart must be true or false.")
     if not isinstance(result["avatar_face"], bool):
         raise SettingsError("avatar_face must be true or false.")
+    if not isinstance(result["network_scan"], bool):
+        raise SettingsError("network_scan must be true or false.")
     runtime = str(result.get("avatar_face_runtime") or "").strip().strip('"')
     if len(runtime) > 1024 or "\x00" in runtime:
         raise SettingsError("avatar_face_runtime is not a valid path.")
