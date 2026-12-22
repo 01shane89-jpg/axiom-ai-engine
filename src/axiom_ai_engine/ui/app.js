@@ -14,6 +14,7 @@ async function api(method, path, body) {
   }
   const response = await fetch(path, options);
   const payload = await response.json().catch(() => ({}));
+  if (response.status === 423) { lockedNow(); throw new Error(payload.error || "Sam is locked in safe mode."); }
   if (!response.ok) throw new Error(payload.error || `Request failed (${response.status})`);
   return payload;
 }
@@ -203,6 +204,7 @@ for (const button of document.querySelectorAll("[data-theme-pick]")) {
 
 function renderEngine() {
   renderTheme();
+  renderGuard();
   const switching = state.data.switching || {};
   if (switching.state === "working") {
     const pill = $("engine-status");
@@ -1870,6 +1872,71 @@ $("face-save").addEventListener("click", async () => {
 });
 $("open-settings").addEventListener("click", fillFaceSettings);
 AxiomSam.mount();
+// ---- kids' safe mode (see guard.py) -------------------------------------------------
+// Locked: only safe chats show, and the owner's tools are hidden. The server enforces
+// all of it; this only keeps the page tidy and offers the PIN box.
+function renderGuard() {
+  const guard = state.data?.guard || { enabled: false, locked: false };
+  document.body.classList.toggle("locked", Boolean(guard.locked));
+  $("safe-pill").hidden = !guard.locked;
+  $("guard-toggle").hidden = !guard.enabled;
+  $("guard-toggle").textContent = guard.locked ? "Unlock" : "Lock";
+  $("guard-toggle").title = guard.locked ? "Enter the PIN to use everything" : "Lock Sam into kids' safe mode now";
+  $("guard-off-box").hidden = Boolean(guard.enabled);
+  $("guard-on-box").hidden = !guard.enabled;
+  $("guard-idle-text").textContent = guard.enabled ? `It locks again after ${guard.idle_minutes} minutes with nothing done.` : "";
+}
+function lockedNow() {
+  if (state.data?.guard) state.data.guard.locked = true;
+  for (const dialog of document.querySelectorAll("dialog[open]")) if (dialog.id !== "unlock-dialog") dialog.close();
+  refresh().catch(() => {});
+}
+function askUnlock() {
+  $("unlock-error").textContent = "";
+  $("unlock-pin").value = "";
+  $("unlock-dialog").showModal();
+  $("unlock-pin").focus();
+}
+$("unlock-form").addEventListener("submit", async (event) => {
+  if (event.submitter && event.submitter.value === "cancel") return;
+  event.preventDefault();
+  try {
+    await api("POST", "/api/guard/unlock", { pin: $("unlock-pin").value });
+    $("unlock-pin").value = "";
+    $("unlock-dialog").close();
+    await refresh();
+  } catch (error) { $("unlock-error").textContent = error.message; $("unlock-pin").select(); }
+});
+$("guard-toggle").addEventListener("click", async () => {
+  if (state.data?.guard?.locked) { askUnlock(); return; }
+  try { await api("POST", "/api/guard/lock"); } catch (error) { /* locked anyway */ }
+  state.conversationId = null;
+  await refresh();
+  renderConversation(null);
+});
+$("guard-turn-on").addEventListener("click", async () => {
+  $("guard-error").textContent = "";
+  if ($("guard-pin").value !== $("guard-pin2").value) { $("guard-error").textContent = "The two PINs are different."; return; }
+  try {
+    await api("POST", "/api/guard/on", { pin: $("guard-pin").value, idle_minutes: Number($("guard-idle").value) || 30 });
+    $("guard-pin").value = ""; $("guard-pin2").value = "";
+    await refresh();
+  } catch (error) { $("guard-error").textContent = error.message; }
+});
+$("guard-turn-off").addEventListener("click", async () => {
+  $("guard-error").textContent = "";
+  try { await api("POST", "/api/guard/off", { pin: $("guard-off-pin").value }); $("guard-off-pin").value = ""; await refresh(); }
+  catch (error) { $("guard-error").textContent = error.message; }
+});
+// While locked, the owner's tools ask for the PIN instead of opening.
+for (const id of ["open-settings", "open-memory", "open-extensions", "open-voices", "open-activity"]) {
+  $(id).addEventListener("click", (event) => {
+    if (!document.body.classList.contains("locked")) return;
+    event.stopImmediatePropagation();
+    askUnlock();
+  }, { capture: true });
+}
+
 // ---- tool rail, chat search and shortcuts ------------------------------------------
 // The rail on the far left switches the list column between Chats, Folders and Jobs, and
 // opens the other tools. Clicking the view that is already showing hides or shows the
