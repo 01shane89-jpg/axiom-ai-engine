@@ -9,6 +9,7 @@ import time
 import webbrowser
 
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from . import APP_NAME, __version__
 from .config import data_home
@@ -87,6 +88,53 @@ def autostart_engine(services: Services) -> bool:
     return True
 
 
+def same_origin(uri: str, own_url: str) -> bool:
+    """True only when uri is on exactly the engine's own page: same scheme, loopback host and port."""
+    try:
+        theirs, ours = urlsplit(str(uri)), urlsplit(str(own_url))
+        return bool(ours.port) and (theirs.scheme, theirs.hostname, theirs.port) == (ours.scheme, ours.hostname, ours.port) and ours.hostname in ("127.0.0.1", "localhost", "::1")
+    except ValueError:
+        return False
+
+
+def allow_own_microphone(window, own_url: str) -> bool:
+    """Answer the window's microphone prompt with Allow, but only for the engine's own page.
+    The server picks a new port each launch (and the window runs in private mode), so the
+    browser's own "remember" never sticks and the prompt came back every time. Any other
+    site, or any other permission (camera, location...), still gets the normal prompt.
+    Windows only (Edge WebView2); elsewhere nothing changes."""
+    if sys.platform != "win32":
+        return False
+    hooked = {"done": False}
+
+    def on_permission(sender, args) -> None:
+        try:
+            from Microsoft.Web.WebView2.Core import CoreWebView2PermissionKind, CoreWebView2PermissionState
+
+            if args.PermissionKind == CoreWebView2PermissionKind.Microphone and same_origin(args.Uri, own_url):
+                args.State = CoreWebView2PermissionState.Allow
+        except Exception:  # noqa: BLE001  - fall back to the normal prompt
+            pass
+
+    def hook() -> None:
+        if hooked["done"]:
+            return
+        core = window.native.browser.webview.CoreWebView2
+        core.PermissionRequested += on_permission
+        hooked["done"] = True
+
+    def on_loaded() -> None:
+        try:
+            from System import Action
+
+            window.native.Invoke(Action(hook))  # WebView2 events belong to the window's own thread
+        except Exception:  # noqa: BLE001  - the prompt just keeps asking, as before
+            pass
+
+    window.events.loaded += on_loaded
+    return True
+
+
 class WindowApi:
     """Folder and file pickers for the page, through the native window."""
 
@@ -105,6 +153,7 @@ class WindowApi:
         if not isinstance(conversation_id, str) or not CHAT_ID.match(conversation_id) or not self._url:
             return False
         window = webview.create_window(self._title, f"{self._url}#chat={conversation_id}", width=900, height=820, min_size=(600, 480), js_api=self)
+        allow_own_microphone(window, self._url)
         self._windows.append(window)
         return True
 
@@ -145,6 +194,7 @@ def main(argv: list[str] | None = None) -> int:
                 api = WindowApi()
                 api._url, api._title = server.url, title
                 api._window = webview.create_window(title, server.url, width=1320, height=860, min_size=(900, 600), js_api=api)
+                allow_own_microphone(api._window, server.url)
                 webview.start(lambda: set_window_icon(title, settings.get("app_icon") or ""), private_mode=True)
                 return 0
         print(f"{APP_NAME} is running at {server.url} (press Ctrl+C to quit)")
