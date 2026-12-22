@@ -100,3 +100,28 @@ def test_sam_panel_has_full_body_switch(app):  # noqa: F811
     script = request(server, "GET", "/sam.js", token=False)[1].decode()
     # Her voice is never held back for a face that isn't on screen.
     assert "faceShown() && view.after" in script
+
+
+def test_avatar_clips_set_served_and_checked(app, tmp_path):  # noqa: F811
+    server, *_ = app
+    assert call(server, "GET", "/api/avatar/clips")[1]["clips"] == []
+    video = tmp_path / "sam-idle.mp4"
+    video.write_bytes(b"\0\0\0\x18ftypisom" + b"\3" * 64)
+    status, data = call(server, "POST", "/api/avatar/clips/idle", {"path": str(video)})
+    assert status == 200 and data["clips"] == ["idle"]
+    status, payload, headers = request(server, "GET", "/api/avatar/clips/idle")
+    assert status == 200 and headers["Content-Type"] == "video/mp4" and payload == video.read_bytes()
+    assert request(server, "GET", "/api/avatar/clips/sit")[0] == 404
+    # Not a video, an unknown clip name, or no token: refused.
+    fake = tmp_path / "evil.mp4"
+    fake.write_text("<script>alert(1)</script>")
+    assert call(server, "POST", "/api/avatar/clips/talk", {"path": str(fake)})[0] == 400
+    assert request(server, "POST", "/api/avatar/clips/..%2Fsecret", {"path": str(video)})[0] == 404
+    assert request(server, "GET", "/api/avatar/clips/idle", token=False)[0] in (401, 403)
+    assert call(server, "DELETE", "/api/avatar/clips/idle")[1]["clips"] == []
+
+
+def test_body_pose_setting_is_checked(app):  # noqa: F811
+    server, *_ = app
+    assert call(server, "POST", "/api/settings", {"avatar_body_pose": "sit"})[0] == 200
+    assert call(server, "POST", "/api/settings", {"avatar_body_pose": "dance"})[0] == 400

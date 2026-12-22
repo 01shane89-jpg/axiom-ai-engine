@@ -108,7 +108,7 @@
   </main>
   <aside class="sam-panel" aria-label="Sam">
     <div class="sam-face"><canvas data-sam-face role="img" aria-label="Sam's face"></canvas></div>
-    <div class="sam-figure" hidden><img data-sam-figure alt="Sam, full body"></div>
+    <div class="sam-figure" hidden><img data-sam-figure alt="Sam, full body"><video data-sam-clip="a" muted playsinline aria-hidden="true" hidden></video><video data-sam-clip="b" muted playsinline aria-hidden="true" hidden></video></div>
     <canvas class="sam-rain" data-sam-rain aria-hidden="true" hidden></canvas>
     <div class="sam-cap" hidden>
       <span class="sam-label">Now saying</span><p data-sam-now></p>
@@ -336,6 +336,11 @@
       <label>Full-body picture (shown when her panel is switched to full body)
         <span class="row"><input id="avatar-body-path" type="text" placeholder="C:\Users\you\Pictures\full-body.png"><button type="button" class="ghost" data-pick="avatar-body-path">Browse…</button></span>
       </label>
+      <label>Full-body clip (MP4, made on this computer)
+        <span class="row"><select id="avatar-clip-name" aria-label="Which clip"><option value="idle">Standing</option><option value="talk">Talking</option><option value="sit">Sitting</option></select><input id="avatar-clip-path" type="text" placeholder="C:\AXIOM\avatar-fullbody\clips-v2\sam-idle.mp4"><button type="button" class="ghost" data-pick="avatar-clip-path">Browse…</button></span>
+      </label>
+      <span class="row end"><span id="avatar-clips" class="hint"></span><button id="avatar-clip-remove" type="button" class="ghost">Remove this clip</button><button id="avatar-clip-use" type="button" class="ghost">Use this clip</button></span>
+      <label>In full body she<select id="avatar_body_pose"><option value="stand">stands, and gestures while talking</option><option value="sit">sits</option></select></label>
       <span class="row end"><button id="avatar-body-remove" type="button" class="ghost">Remove full-body picture</button><button id="avatar-body-use" type="button" class="ghost">Use this full-body picture</button></span>
       <p id="avatar-error" class="error" role="alert"></p>
       <h3>Live face</h3>

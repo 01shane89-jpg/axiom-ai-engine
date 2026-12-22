@@ -253,6 +253,11 @@ body.sam-speaking .sam-figure img { animation: sam-breathe 5.5s ease-in-out infi
 @keyframes sam-breathe { 0%, 100% { transform: scale(1, 1); } 50% { transform: scale(1.004, 1.008); } }
 @keyframes sam-glow { 0%, 100% { filter: brightness(1); } 50% { filter: brightness(1.08) drop-shadow(0 0 10px rgba(124,195,238,.35)); } }
 @media (prefers-reduced-motion: reduce) { .sam-figure img, body.sam-speaking .sam-figure img { animation: none; } }
+.sam-figure video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; object-position: center top; opacity: 0; transition: opacity .3s ease; }
+.sam-figure video[hidden] { display: none; }
+.sam-figure video.on { opacity: 1; }
+.sam-figure.clips img { visibility: hidden; }
+.sam-figure.clips img, body.sam-speaking .sam-figure.clips img { animation: none; }
 body.sam-body .sam-face { display: none; }
 .sam-face::after { content: ""; position: absolute; inset: auto 0 0 0; height: 28%; background: linear-gradient(to bottom, rgba(5,11,20,0), #050B14); pointer-events: none; }
 .sam-cap { flex: 1; overflow-y: auto; padding: 4px 18px 12px; }

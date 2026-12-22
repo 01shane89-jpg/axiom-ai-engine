@@ -15,10 +15,17 @@ from pathlib import Path
 MAX_PICTURE_BYTES = 8 * 1024 * 1024
 KINDS = {"png": "image/png", "jpg": "image/jpeg", "webp": "image/webp"}
 SLOTS = ("picture", "fullbody")
+# Full-body motion clips, made once on this computer: standing, talking, sitting.
+CLIPS = ("idle", "talk", "sit")
+MAX_CLIP_BYTES = 64 * 1024 * 1024
 
 
 class AvatarError(Exception):
     """A picture that can't be used, with a reason a person can act on."""
+
+
+def _is_mp4(data: bytes) -> bool:
+    return len(data) > 12 and data[4:8] == b"ftyp"
 
 
 def _kind(data: bytes) -> str | None:
@@ -78,3 +85,36 @@ class AvatarStore:
     def remove(self, slot: str = "picture") -> None:
         for kind in KINDS:
             (self.folder / f"{self._slot(slot)}.{kind}").unlink(missing_ok=True)
+
+    # ---- full-body clips ----------------------------------------------------------
+    def _clip_path(self, name: str) -> Path:
+        if name not in CLIPS:
+            raise AvatarError("Unknown clip. Use idle, talk or sit.")
+        return self.folder / "clips" / f"{name}.mp4"
+
+    def clips(self) -> list[str]:
+        """The clips that are there, in the order idle, talk, sit."""
+        return [name for name in CLIPS if self._clip_path(name).is_file()]
+
+    def clip(self, name: str) -> bytes | None:
+        path = self._clip_path(name)
+        if not path.is_file() or path.stat().st_size > MAX_CLIP_BYTES:
+            return None
+        data = path.read_bytes()
+        return data if _is_mp4(data) else None
+
+    def set_clip(self, name: str, source: str) -> None:
+        target = self._clip_path(name)
+        path = Path(str(source or "").strip().strip('"'))
+        if not str(path) or not path.is_file():
+            raise AvatarError("Pick an MP4 video file.")
+        if path.stat().st_size > MAX_CLIP_BYTES:
+            raise AvatarError("That video is bigger than 64 MB. Use a shorter one.")
+        data = path.read_bytes()
+        if not _is_mp4(data):
+            raise AvatarError("That file is not an MP4 video.")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+
+    def remove_clip(self, name: str) -> None:
+        self._clip_path(name).unlink(missing_ok=True)

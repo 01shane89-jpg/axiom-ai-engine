@@ -22,6 +22,7 @@ const AxiomSam = (() => {
     stats: { speaking: 0, held: 0, worstLag: 0, stalls: 0, stalledMs: 0 },
     stalled: null,  // { audio, since } while her voice waits for her face to catch up
     body: false, figure: null,  // full body shown instead of the live face, and its picture
+    clips: {}, pose: "stand", clip: "",  // full-body clip URLs by name, resting pose, clip showing
   };
   const FADE_MS = 220;
   const REVEAL_MS = 2400;  // the ones and zeros gather into her face, then turn into her
@@ -454,6 +455,7 @@ const AxiomSam = (() => {
     button.setAttribute("aria-pressed", view.body ? "true" : "false");
     button.textContent = view.body ? "Shoulders up" : "Full body";
     if (view.body && !faceShown()) releaseStall();
+    pickClip();
   }
   function setFigure(url) {
     view.figure = url || null;
@@ -465,6 +467,34 @@ const AxiomSam = (() => {
     setBody(wanted && Boolean(url));
     if (!url) { try { localStorage.setItem("axiom-sam-body", wanted ? "1" : "0"); } catch (error) { /* not saved */ } }
   }
+
+  // Full-body clips: two video layers, so a change of clip fades instead of jumping.
+  // Standing: "idle" loops, "talk" while she speaks. Sitting: "sit" throughout.
+  // Without clips the still picture stays, with its gentle breathing.
+  async function setClips(names, pose) {
+    for (const url of Object.values(view.clips)) URL.revokeObjectURL(url);
+    view.clips = {}; view.clip = ""; view.pose = pose === "sit" ? "sit" : "stand";
+    for (const name of names || []) {
+      try { view.clips[name] = URL.createObjectURL(await (await call("GET", `/api/avatar/clips/${name}`)).blob()); } catch (error) { /* left out */ }
+    }
+    for (const video of document.querySelectorAll("video[data-sam-clip]")) { video.pause(); video.classList.remove("on"); video.hidden = true; video.removeAttribute("src"); }
+    pickClip();
+  }
+  function pickClip() {
+    const figure = document.querySelector(".sam-figure");
+    if (!figure) return;
+    const speaking = document.body.classList.contains("sam-speaking");
+    const name = view.pose === "sit" ? "sit" : (speaking && view.clips.talk ? "talk" : "idle");
+    const url = view.body ? view.clips[name] : "";
+    figure.classList.toggle("clips", Boolean(url));
+    if (!url || name === view.clip) return;
+    view.clip = name;
+    const [a, b] = document.querySelectorAll("video[data-sam-clip]");
+    const next = a.classList.contains("on") ? b : a, last = next === a ? b : a;
+    next.src = url; next.loop = true; next.hidden = false; next.currentTime = 0;
+    next.play().then(() => { next.classList.add("on"); last.classList.remove("on"); setTimeout(() => { if (!last.classList.contains("on")) { last.pause(); last.hidden = true; } }, 400); }).catch(() => { /* stays on the picture */ });
+  }
+  new MutationObserver(() => pickClip()).observe(document.body, { attributes: true, attributeFilter: ["class"] });
 
   function react(name) {
     // Her expressions come from the sound of her voice; nothing to add by hand.
@@ -491,5 +521,5 @@ const AxiomSam = (() => {
     refresh();
   }
 
-  return { waking, stats: () => ({ ...view.stats }), report: () => view.session && report(view.session), mount, refresh, beginReply, nextPiece, endReply, cancel, ready, follow, caption, setMode, react, live, hide, setFigure, body: () => view.body };
+  return { waking, stats: () => ({ ...view.stats }), report: () => view.session && report(view.session), mount, refresh, beginReply, nextPiece, endReply, cancel, ready, follow, caption, setMode, react, live, hide, setFigure, setClips, body: () => view.body, clip: () => view.clip };
 })();

@@ -2061,7 +2061,33 @@ loadAvatarPicture();
 // Her full-body picture, for the full body switch in her panel.
 async function loadBodyPicture() {
   try { const result = await api("GET", "/api/avatar/fullbody"); AxiomSam.setFigure(result.picture); } catch (error) { /* shoulders up only */ }
+  await loadBodyClips();
 }
+const CLIP_NAMES = { idle: "standing", talk: "talking", sit: "sitting" };
+async function loadBodyClips(names) {
+  try {
+    const clips = names || (await api("GET", "/api/avatar/clips")).clips;
+    $("avatar-clips").textContent = clips.length ? `Clips: ${clips.map((name) => CLIP_NAMES[name]).join(", ")}` : "No clips yet: the still picture is shown.";
+    let pose = state.data?.settings?.avatar_body_pose;
+    if (!pose) { try { pose = (await api("GET", "/api/state")).settings?.avatar_body_pose; } catch (error) { pose = "stand"; } }
+    await AxiomSam.setClips(clips, pose);
+  } catch (error) { /* the still picture stays */ }
+}
+$("avatar-clip-use").addEventListener("click", async () => {
+  $("avatar-error").textContent = "";
+  try { const result = await api("POST", `/api/avatar/clips/${$("avatar-clip-name").value}`, { path: $("avatar-clip-path").value }); $("avatar-clip-path").value = ""; await loadBodyClips(result.clips); }
+  catch (error) { $("avatar-error").textContent = error.message; }
+});
+$("avatar-clip-remove").addEventListener("click", async () => {
+  $("avatar-error").textContent = "";
+  try { const result = await api("DELETE", `/api/avatar/clips/${$("avatar-clip-name").value}`); await loadBodyClips(result.clips); }
+  catch (error) { $("avatar-error").textContent = error.message; }
+});
+$("avatar_body_pose").addEventListener("change", async () => {
+  $("avatar-error").textContent = "";
+  try { await api("POST", "/api/settings", { avatar_body_pose: $("avatar_body_pose").value }); await refresh(); await loadBodyClips(); }
+  catch (error) { $("avatar-error").textContent = error.message; }
+});
 $("avatar-body-use").addEventListener("click", async () => {
   $("avatar-error").textContent = "";
   try { const result = await api("POST", "/api/avatar/fullbody", { path: $("avatar-body-path").value }); AxiomSam.setFigure(result.picture); $("avatar-body-path").value = ""; }
@@ -2096,6 +2122,7 @@ function fillFaceSettings() {
   $("avatar_face").checked = Boolean(settings.avatar_face);
   $("avatar_face_runtime").value = settings.avatar_face_runtime || "";
   $("avatar_face_moods").value = String(settings.avatar_face_moods ?? 0.5);
+  $("avatar_body_pose").value = settings.avatar_body_pose === "sit" ? "sit" : "stand";
 }
 $("face-save").addEventListener("click", async () => {
   $("face-error").textContent = "";

@@ -75,6 +75,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "avatar_face_runtime": "",
     # How much her face shows the mood of what she says (0 = today's calm face, 1 = full).
     "avatar_face_moods": 0.5,
+    # How she rests in full body: "stand" (talks with a gesture) or "sit".
+    "avatar_body_pose": "stand",
     # A note in the memory vault with standing rules: how the person wants work done.
     # Its text goes into the lead's instructions on every turn. Empty = no rules note.
     "rules_note": "Sam Rules.md",
@@ -250,6 +252,8 @@ def validate_settings(value: dict[str, Any]) -> dict[str, Any]:
     if not 0 <= moods <= 1:
         raise SettingsError("avatar_face_moods must be a number from 0 to 1.")
     result["avatar_face_moods"] = moods
+    if result.get("avatar_body_pose", "stand") not in ("stand", "sit"):
+        raise SettingsError("avatar_body_pose must be stand or sit.")
     vault = str(result.get("memory_vault") or "").strip().strip('"')
     if len(vault) > 1024 or "\x00" in vault:
         raise SettingsError("memory_vault is not a valid path.")
