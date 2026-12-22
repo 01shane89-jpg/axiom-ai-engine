@@ -559,6 +559,14 @@ def test_the_persons_own_tab_for_her_site_is_hidden_behind_another_page():
     with pytest.raises(DesktopError, match="was no"):  # it can't tell whose tab that closes
         do("press", control=ids["Close"])
     window.id = desktop._id_for(window.handle)
+    with pytest.raises(DesktopError, match="next tab could be"):
+        do("press_keys", keys="ctrl+tab", window=desktop._id_for(window.handle))
+    search = Control("button", "Tab search")
+    backend.controls[window.handle].append(search)
+    window.id = desktop._id_for(window.handle)
+    desktop._controls["98"] = (window, search)
+    with pytest.raises(DesktopError, match="lists all"):
+        do("press", control="98")
     desktop._controls["99"] = (window, tab)  # as if it had been read before the tab went behind
     with pytest.raises(DesktopError, match="own app.example.com"):
         do("press", control="99")

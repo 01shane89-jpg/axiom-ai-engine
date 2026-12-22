@@ -173,6 +173,11 @@ def risk_click(window: Window, control: Control) -> str:
     return f"“{found.group(0)}” may not be undoable" if found else ""
 
 
+def lists_tabs(control: Control) -> bool:
+    """The browser's own button that lists every open tab."""
+    return control.kind == "button" and re.fullmatch(r"tab search|search tabs|タブを検索", control.name.strip(), re.I) is not None
+
+
 def risk_own(window: Window, control: Control) -> str:
     """The same on her own website. Long names are headlines and list rows, not buttons."""
     if OWN_FREE.fullmatch(control.name.strip()):
@@ -478,6 +483,8 @@ class Desktop:
             raise DesktopError("The window changed since I read it. Call read_window again.")
         if live.password:
             raise DesktopError("That is a password box. Only the person types passwords.")
+        if self.own_site and window.app in BROWSERS and lists_tabs(live):
+            raise DesktopError("That lists all the person's tabs. Use the tabs shown by read_window instead.")
         if self._own_tab(window, live):
             raise DesktopError(f"That tab is the person's own {self.own_site}. I use my own window for it.")
         if not live.enabled:
@@ -662,6 +669,8 @@ class Desktop:
         if window.app in BROWSERS and combo in ASK_KEYS and backend.focused(window) is None:
             backend.bring_to_front(window)  # where the cursor is shows only in front, and Enter may follow a link
         self._check_focus(backend, window)
+        if combo == "ctrl+tab" and self.own_site and window.app in BROWSERS and not own and any(self._own_tab(window, item) for item in backend.read(window)[0]):
+            raise DesktopError(f"The next tab could be the person's own {self.own_site}. Press the tab you want instead.")
         backend.keys(window, combo)
         return {"ok": True}, f"Pressed {combo} in {friendly(window)}"
 
