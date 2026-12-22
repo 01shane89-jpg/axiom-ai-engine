@@ -34,7 +34,7 @@ from .desktop import open_desktop
 from .engine import EngineError, EngineManager, list_external_models
 from .folders import FileTools, FolderError, FolderRegistry
 from .avatar import AvatarError, AvatarStore
-from .face_live import FaceError, LiveFace
+from .face_live import FaceError, LiveFace, mood_for
 from .claude_line import ClaudeLine
 from .guard import Guard, GuardError, safe_reply
 from .remote import FallbackClient, ModelKey, RemoteModel
@@ -1336,7 +1336,9 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
         # Sam's face: pad the sound to whole video frames and hand it to her, in order.
         # If her face can't take it, the voice still plays.
         try:
-            padded, start, frames = services.face.feed(face["session"], face["seq"], audio)
+            text = str(body.get("text") or "")
+            strength = float(settings.get("avatar_face_moods") or 0)
+            padded, start, frames = services.face.feed(face["session"], face["seq"], audio, mood=mood_for(text) if strength > 0 else "", strength=strength)
         except FaceError:
             services.face.skip(face["session"], face["seq"])
             return RawResponse(audio, "audio/wav")

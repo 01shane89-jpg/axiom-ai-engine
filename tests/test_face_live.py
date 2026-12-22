@@ -277,3 +277,52 @@ def test_sync_report_is_numbers_only(app):  # noqa: F811
     assert line["stalls"] == 1 and line["speaking"] == 250 and line["session"] == session
     assert call(server, "POST", "/api/face/report", {"session": session, "held": "lots"})[0] == 400
     assert call(server, "POST", "/api/face/report", {"session": "x", "held": 1})[0] == 400
+
+
+def test_mood_for_reads_the_words():
+    from axiom_ai_engine.face_live import mood_for
+    assert mood_for("Hi, I'm Sam. Good news, the build works.") == "warm"
+    assert mood_for("Unfortunately two people were injured in the attack.") == "concerned"
+    assert mood_for("Do you want me to keep watching that area?") == "question"
+    assert mood_for("Sorry, is that the right file?") == "concerned"  # bad news beats a question
+    assert mood_for("The ship left port at nine.") == "neutral"
+
+
+def test_moods_reach_a_runtime_that_has_them_and_old_ones_ignore_them(home, runtime):
+    # A runtime with set_mood gets the mood for each piece before its sound.
+    face_py = runtime / "live" / "face.py"
+    face_py.write_text(FAKE_FACE + '''
+    def set_mood(self, mood, strength, start, frames):
+        from pathlib import Path
+        with open(Path(__file__).with_name("moods.log"), "a") as log:
+            log.write(f"{mood} {strength} {start} {frames} fed={self.fed}\\n")
+''')
+    face = LiveFace(home)
+    try:
+        face.start({"avatar_face_runtime": str(runtime)})
+        wait_for(lambda: face.status()["state"] == "ready")
+        session = face.begin()
+        face.feed(session, 0, make_wav(0.3), mood="warm", strength=0.5)
+        face.feed(session, 1, make_wav(0.5), mood="question", strength=0.5)
+        face.feed(session, 2, make_wav(0.2))  # no mood: nothing sent
+        face.clock(session, 0.0)
+        face.end(session)
+        wait_for(lambda: face.frames(session, -1)[1]["done"])
+    finally:
+        face.stop()
+    lines = (runtime / "live" / "moods.log").read_text().splitlines()
+    assert lines == ["warm 0.5 0 8 fed=0", "question 0.5 8 13 fed=5120"]
+
+
+def test_speech_route_sends_moods_only_when_turned_on(app, runtime, monkeypatch):  # noqa: F811
+    server, services, holder = app
+    sent = []
+    monkeypatch.setattr(services.face, "feed", lambda session, seq, audio, mood="", strength=0.0: sent.append((mood, strength)) or (audio, 0, 1))
+    monkeypatch.setattr(services.tts, "synthesize", lambda text, settings: make_wav(0.2))
+    for strength, want in ((0.5, ("question", 0.5)), (0.0, ("", 0.0))):
+        current = json.loads(request(server, "GET", "/api/state")[1])["settings"]
+        assert request(server, "POST", "/api/settings", {**current, "avatar_face_moods": strength})[0] == 200
+        request(server, "POST", "/api/voice/speak", {"text": "Shall we go on?", "face": {"session": "s", "seq": 0}})
+        assert sent[-1] == want
+    current = json.loads(request(server, "GET", "/api/state")[1])["settings"]
+    assert request(server, "POST", "/api/settings", {**current, "avatar_face_moods": 2})[0] == 400

@@ -2047,11 +2047,12 @@ function fillFaceSettings() {
   const settings = state.data?.settings || {};
   $("avatar_face").checked = Boolean(settings.avatar_face);
   $("avatar_face_runtime").value = settings.avatar_face_runtime || "";
+  $("avatar_face_moods").value = String(settings.avatar_face_moods ?? 0.5);
 }
 $("face-save").addEventListener("click", async () => {
   $("face-error").textContent = "";
   try {
-    await api("POST", "/api/settings", { avatar_face: $("avatar_face").checked, avatar_face_runtime: $("avatar_face_runtime").value.trim() });
+    await api("POST", "/api/settings", { avatar_face: $("avatar_face").checked, avatar_face_runtime: $("avatar_face_runtime").value.trim(), avatar_face_moods: Number($("avatar_face_moods").value) });
     if (!$("avatar_face").checked) await api("POST", "/api/face/stop");
     await refresh();
     $("face-status").textContent = $("avatar_face").checked ? "Saved. Sam is waking up (about half a minute)." : "Saved. Live face off.";
