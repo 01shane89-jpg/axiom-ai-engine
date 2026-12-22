@@ -101,6 +101,10 @@ apps and websites, read the window you are in, click, type and scroll in your ow
 - She works apps through Windows UI Automation, the interface screen readers use. No
   screenshots are taken, and most steps don't move your mouse or take the keyboard. When an app
   needs the real mouse or keyboard she waits until you have paused.
+- While she works, the screen has a soft glow around it and she has a pointer of her own, with her
+  name on it, that glides to what she uses. It is only a picture: your clicks go through it and
+  your own mouse stays yours. When she works in a window behind another one, the pointer is fainter
+  and says so. You can turn it off in the assist settings.
 - She asks first before steps that send, post, delete, buy, install, sign in or confirm
   something. You can make her ask before every click. Allowing is always a click, never a spoken
   word. Say "stop", press Stop or Esc to stop her.

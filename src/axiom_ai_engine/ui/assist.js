@@ -321,6 +321,7 @@
     for (const input of document.querySelectorAll('[name="side"]')) input.checked = input.value === app.settings.assist_side;
     for (const input of document.querySelectorAll('[name="autonomy"]')) input.checked = input.value === app.settings.assist_autonomy;
     $("a-need-name").checked = app.settings.assist_need_name !== false;
+    $("a-show").checked = app.settings.assist_show !== false;
     $("a-blocked").value = app.settings.assist_blocked || "";
     $("a-risky").value = app.settings.assist_risky_sites || "";
     $("a-own").value = app.settings.assist_own_site || "";
@@ -332,7 +333,7 @@
     try {
       app.settings = await call("POST", "/api/settings", {
         assist_side: document.querySelector('[name="side"]:checked').value, assist_autonomy: document.querySelector('[name="autonomy"]:checked').value,
-        assist_need_name: $("a-need-name").checked, assist_blocked: $("a-blocked").value, assist_risky_sites: $("a-risky").value, assist_own_site: $("a-own").value,
+        assist_need_name: $("a-need-name").checked, assist_show: $("a-show").checked, assist_blocked: $("a-blocked").value, assist_risky_sites: $("a-risky").value, assist_own_site: $("a-own").value,
       });
       openSettings(false);
       shell()?.assist_layout?.(app.settings.assist_side, app.folded);

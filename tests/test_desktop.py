@@ -397,7 +397,7 @@ def test_a_step_that_hangs_is_given_up_on(monkeypatch):
 
 
 def test_settings_and_place():
-    for bad in ({"assist_side": "top"}, {"assist_autonomy": "never"}, {"assist_need_name": 1}):
+    for bad in ({"assist_side": "top"}, {"assist_autonomy": "never"}, {"assist_need_name": 1}, {"assist_show": "yes"}):
         with pytest.raises(SettingsError):
             validate_settings({**DEFAULT_SETTINGS, **bad})
     assert assist_place((0, 0, 1920, 1040), 1, "right", False) == (1558, 448, 350, 580)
