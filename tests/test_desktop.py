@@ -16,7 +16,7 @@ import pytest
 from axiom_ai_engine.agents import AgentTeam, Run, run_turn
 from axiom_ai_engine.app import assist_place
 from axiom_ai_engine.config import DEFAULT_SETTINGS, SettingsError, validate_settings
-from axiom_ai_engine.desktop import DESKTOP_TOOLS, Control, Desktop, DesktopError, OneThread, Window, clean_url, match_app, risk_url
+from axiom_ai_engine.desktop import DESKTOP_TOOLS, Control, Desktop, DesktopError, OneThread, Window, clean_url, match_app, names_window, risk_url
 from conftest import ScriptedClient, answer, auto_answer, make_team, tool_call
 from test_server import app, request  # noqa: F401  (fixture)
 
@@ -122,15 +122,39 @@ def test_a_window_nobody_mentioned_waits_for_a_yes(monkeypatch):
     request("open word")
     do("open_app", name="word")  # and it never shows up
     for args in ({}, {"window": "w2"}):
-        with pytest.raises(DesktopError, match="said no"):
+        with pytest.raises(DesktopError, match="was no"):
             do("read_window", **args)
-    with pytest.raises(DesktopError, match="said no"):
+    with pytest.raises(DesktopError, match="was no"):
         do("press_keys", keys="tab", window="w1")
     assert len(ask.asked) == 3 and "Notes" in ask.asked[0] and "didn't mention" in ask.asked[0]
     assert [step[0] for step in backend.done] == ["launch"]
     # Something unrelated that opens at the same moment isn't taken for the app.
     backend.launch = lambda app_id: backend.wins.insert(0, Window("", "Chat with Anna", "chat.exe", 30, 300))
-    assert "window" not in do("open_app", name="word")[0]
+    result, line = do("open_app", name="word")
+    assert "window" not in result and "opened" not in result and "no new window" in line
+    # An app that can't be found doesn't leave the window in front open to her either.
+    backend.wins.pop(0)
+    request("open zzqqtool")
+    with pytest.raises(DesktopError, match="can't find"):
+        do("open_app", name="zzqqtool")
+    with pytest.raises(DesktopError, match="was no"):
+        do("read_window")
+
+
+def test_naming_a_window_takes_more_than_one_shared_word():
+    paper, doc = Window("", "Daily Times - Budget", "reader.exe", 1, 1), Window("", "Letter", "winword.exe", 2, 2)
+    assert not names_window("work out 48 times 7", paper) and not names_window("check the budget", paper)
+    assert names_window("what is in the daily times budget story", paper) and names_window("look in reader", paper)
+    assert names_window("open word and fix it", doc) and not names_window("what does the word epoch mean", doc)
+
+
+def test_a_control_number_is_not_typed_as_a_number():
+    backend, _, _, do = make()
+    ids = numbers(do("read_window")[0])
+    with pytest.raises(DesktopError, match="use press"):
+        do("press_keys", keys=ids["Bold"])
+    do("press_keys", keys="48*7=")
+    assert backend.done == [("keys", "notes.exe", "48*7=")]
 
 
 def test_every_mode_asks_for_each_click_but_not_for_looking():
@@ -146,7 +170,7 @@ def test_every_mode_asks_for_each_click_but_not_for_looking():
 def test_no_means_no():
     backend, _, _, do = make("deny")
     ids = numbers(do("read_window", window="")[0])
-    with pytest.raises(DesktopError, match="said no"):
+    with pytest.raises(DesktopError, match="was no"):
         do("press", control=ids["Delete note"])
     assert backend.done == []
 
@@ -404,7 +428,7 @@ def test_real_windows_form(tmp_path):
         ids = numbers(do("read_window", window=where))
         with pytest.raises(DesktopError, match="password"):
             do("type_text", control=ids["PIN"], text="x")
-        with pytest.raises(DesktopError, match="said no"):
+        with pytest.raises(DesktopError, match="was no"):
             do("press", control=ids["Send"])
         ask.decision = "allow"
         do("press", control=ids["Send"])

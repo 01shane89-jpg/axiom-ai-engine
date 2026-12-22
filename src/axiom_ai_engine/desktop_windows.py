@@ -380,8 +380,16 @@ class WindowsBackend:
             if pattern is None:
                 return False
             buttons[char] = pattern
+        before = int(self.user32.GetForegroundWindow() or 0)
         for char in combo:
             buttons[char].Invoke(0.05)
+        # Pressing its buttons can pull Calculator to the front. Hand the front back, so what
+        # the person types next doesn't land in the sum.
+        if before and before != window.handle and wait_until(lambda: int(self.user32.GetForegroundWindow() or 0) == window.handle, 0.3):
+            try:
+                self.bring_to_front(Window("", "", "", 0, before))
+            except DesktopError:
+                pass
         return True
 
     def keys(self, window: Window, combo: str) -> None:
