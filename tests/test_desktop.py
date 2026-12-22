@@ -639,7 +639,7 @@ def test_real_own_window(tmp_path):
             self.send_response(200)
             self.send_header("Content-Type", "text/html")
             self.end_headers()
-            self.wfile.write(b"<title>Own window test</title><button>Map here</button><script>onbeforeunload = (e) => e.preventDefault()</script>")
+            self.wfile.write(b"<title>Own window test</title><script>setTimeout(() => { document.body.innerHTML = '<button>Map here</button>' }, 2500);onbeforeunload = (e) => e.preventDefault()</script>")
 
         def log_message(self, *args): pass
 
@@ -654,7 +654,7 @@ def test_real_own_window(tmp_path):
         assert wait_until(lambda: bool(mine()), 60, 0.3)
         window = mine()[0]
         assert wait_until(lambda: "127.0.0.1" in (backend.address(window) or ""), 30, 0.3)
-        assert wait_until(lambda: any(item.name == "Map here" for item in backend.read(window)[0]), 30, 0.3)
+        assert any(item.name == "Map here" for item in backend.read(window)[0])  # the first read waits for the page to fill in
         assert backend.own_pid(profile + "-other") == 0
     finally:
         backend.close_own(profile)

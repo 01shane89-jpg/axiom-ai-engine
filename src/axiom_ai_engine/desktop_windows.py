@@ -76,6 +76,7 @@ class WindowsBackend:
         self.kernel32.TerminateProcess.argtypes = (wintypes.HANDLE, wintypes.UINT)
         self._apps: list[tuple[str, str]] = []
         self._apps_at = 0.0
+        self._page_parts = 0
 
     # ---- windows ---------------------------------------------------------------------
     def _pid(self, handle: int) -> int:
@@ -172,12 +173,13 @@ class WindowsBackend:
         controls, text = self._read_once(window)
         if window.app in BROWSERS:
             # A page that is still loading shows only part of itself: read until two reads agree.
-            deadline = time.monotonic() + 3
-            while time.monotonic() < deadline:
+            # One that has just been opened may show nothing yet but the browser's own buttons.
+            started = time.monotonic()
+            while time.monotonic() - started < (3 if self._page_parts else 8):
                 size = (len(controls), len(text))
                 time.sleep(0.4)
                 controls, text = self._read_once(window)
-                if size == (len(controls), len(text)) and self.address(window):
+                if self._page_parts and size == (len(controls), len(text)) and self.address(window):
                     break
         return controls, text
 
@@ -187,9 +189,15 @@ class WindowsBackend:
         controls: list[Control] = []
         text: list[str] = []
         size = 0
+        page_at = None
+        self._page_parts = 0  # named things inside a browser's page, which come after the page itself
         for i in range(min(found.Length, MAX_ELEMENTS)):
             element = found.GetElement(i)
             kind_id = element.GetCachedPropertyValue(P_TYPE)
+            if page_at is None and KINDS.get(kind_id) == "document":
+                page_at = i
+            elif page_at is not None and element.GetCachedPropertyValue(P_NAME):
+                self._page_parts += 1
             name = " ".join(str(element.GetCachedPropertyValue(P_NAME) or "").split())
             if kind_id == TEXT_TYPE:
                 if name and size < 6000 and (not text or text[-1] != name):
