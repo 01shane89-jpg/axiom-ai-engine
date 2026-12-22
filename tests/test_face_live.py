@@ -212,7 +212,7 @@ def test_face_routes_are_off_until_turned_on(app, runtime):  # noqa: F811
 
 def test_speech_with_face_end_to_end(app, runtime, monkeypatch):  # noqa: F811
     server, services, _ = app
-    monkeypatch.setattr(services.tts, "synthesize", lambda text, settings: make_wav(0.3))
+    monkeypatch.setattr(services.tts, "synthesize", lambda text, settings, language=None: make_wav(0.3))
     assert call(server, "POST", "/api/settings", {"avatar_face": True, "avatar_face_runtime": str(runtime)})[0] == 200
     assert call(server, "POST", "/api/face/start", {})[0] == 200
     wait_for(lambda: json.loads(call(server, "GET", "/api/face/status")[1])["state"] == "ready")

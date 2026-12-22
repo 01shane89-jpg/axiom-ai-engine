@@ -228,7 +228,7 @@ def test_warm_loads_her_voice_too(app, monkeypatch):  # noqa: F811
     loaded = threading.Event()
     monkeypatch.setattr(services.stt, "ensure_started", lambda settings: None)
     monkeypatch.setattr(services.stt, "transcribe", lambda *args, **kwargs: {"text": "", "seconds": 0.6})
-    monkeypatch.setattr(services.tts, "synthesize", lambda text, settings: loaded.set() or b"")
+    monkeypatch.setattr(services.tts, "synthesize", lambda text, settings, language=None: loaded.set() or b"")
     services.settings.update({"voice_tts": "kokoro"})
     assert request(server, "POST", "/api/voice/warm", {})[0] == 200
     assert loaded.wait(5)
