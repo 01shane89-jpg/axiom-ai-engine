@@ -249,6 +249,16 @@
       <p id="tests-status" class="hint" role="status" aria-live="polite"></p>
       <div id="tests-results"></div>
     </section>
+    <section class="card" id="selfcheck-card">
+      <h3>Self-check</h3>
+      <p class="hint">Once a day, while the computer is idle, Sam checks her health and runs her tests. She can then try one better version of one of your own playbooks, and she keeps it only if it clearly scores better over two runs. You can undo every change she keeps. She can never change the app itself, kids' safe mode, your PIN, locked features, what she must ask you about, or the tests. If you start a chat or talk to her, the check stops.</p>
+      <label class="check"><input id="self_check" type="checkbox"> Check herself every day</label>
+      <label>Not before this hour (0 to 23)<input id="self_check_hour" type="number" min="0" max="23" value="3"></label>
+      <label class="check"><input id="self_improve" type="checkbox"> Let her improve her own playbooks</label>
+      <div class="row"><button id="selfcheck-run" type="button" class="ghost">Check now</button><button id="selfcheck-stop" type="button" class="ghost" hidden>Stop</button></div>
+      <p id="selfcheck-status" class="hint" role="status" aria-live="polite"></p>
+      <ul id="selfcheck-list" class="model-list"></ul>
+    </section>
     <section class="card" id="voice-card">
       <h3>Voice</h3>
       <p class="hint">Everything runs on this computer. Recordings are turned into text and never saved.</p>

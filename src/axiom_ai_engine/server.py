@@ -12,8 +12,10 @@ import math
 import json
 import re
 import secrets
+import shutil
 import struct
 import threading
+import time
 from dataclasses import asdict
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -35,6 +37,7 @@ from .face_live import FaceError, LiveFace
 from .claude_line import ClaudeLine
 from .guard import Guard, GuardError, safe_reply
 from .remote import FallbackClient, ModelKey, RemoteModel
+from .selfcheck import Hooks, OverlaySkills, SelfCheck
 from .hardware import detect
 from .jobs import GpuArbiter, Handler, JobError, JobQueue
 from .llm import ChatClient, LLMError
@@ -166,6 +169,13 @@ class Services:
             api_key=self.model_key.get(), remote=bool(url) and url == settings.get("remote_model_url")))
         if self.settings.load().get("remote_model_url"):
             self.remote.start()
+        self.last_activity = 0.0  # time.monotonic() of the person's last chat or voice
+        self.selfcheck = SelfCheck(home, Hooks(
+            settings=self.settings.load, health=self.health_checks, load_tests=lambda: load_tests(self.tests_folder())[0],
+            run_tests=self._run_tests_now, stop_tests=self.evals.stop, editable_skills=self._own_skills,
+            ask_model=lambda messages: self.model_client(self.settings.load()).chat(messages).get("content") or "",
+            can_run=self.idle_for_self_check, audit=self.audit.record))
+        self.selfcheck.start_schedule()
 
     def model_client(self, settings: dict[str, Any]) -> Any:
         """The model to chat with: the other computer's when it is up (falling back to this
@@ -200,8 +210,93 @@ class Services:
         chat = self.conversations.memory(conversation_id) if conversation_id else ""
         return rules_block(self.rules()) + memory_block(self.memory.load(), chat)
 
-    def make_team(self, client: ChatClient, settings: dict[str, Any], remember: Callable[[str, str], str] | None, *, read_only: bool = False) -> AgentTeam:
-        return AgentTeam(client=client, folders=self.folders, files=self.files, commands=self.commands, audit=self.audit, settings=settings, skills=self.skills, plugins=self.plugins, remember=remember, brain=self.brain, read_only=read_only, claude=self.claude)
+    def make_team(self, client: ChatClient, settings: dict[str, Any], remember: Callable[[str, str], str] | None, *, read_only: bool = False, skills: Any = None) -> AgentTeam:
+        return AgentTeam(client=client, folders=self.folders, files=self.files, commands=self.commands, audit=self.audit, settings=settings, skills=skills or self.skills, plugins=self.plugins, remember=remember, brain=self.brain, read_only=read_only, claude=self.claude)
+
+    # ---- self-check (see selfcheck.py) ----------------------------------------------------
+    def _own_skills(self) -> dict[str, Path]:
+        """The person's own playbooks: the only thing the self-check may change."""
+        return {skill.name: Path(skill.path) for skill in self.skills.list() if skill.source == "yours" and skill.enabled}
+
+    def _run_tests_now(self, tests: list[EvalCase], override: dict[str, str] | None, label: str) -> dict[str, Any]:
+        state = self.evals.start(tests, lambda case, stop: self.answer_test(case, stop, override), self.grade_test,
+                                 guidance=self.grading_guidance, model=self.engine.status().get("model") or "", label=label, background=False)
+        done = self.evals.state
+        if done.get("state") != "done":
+            raise EvalError(done.get("error") or "The tests did not finish.")
+        return self.evals.result(done.get("id") or state.get("id"))
+
+    def idle_for_self_check(self) -> str:
+        """'' when Sam may check herself now, otherwise why she waits."""
+        if self.guard.locked():
+            return "safe mode is locked (someone may be using her)"
+        if not self.chat_ready():
+            return "the chat model isn't running"
+        if self.evals.busy():
+            return "tests are already running"
+        if self.arbiter.busy_with():
+            return "a job is using the graphics card"
+        if self.face.status().get("state") in ("loading", "ready"):
+            return "her face is on (it uses the graphics card)"
+        if any(not run.done for run in list(self.runs.values())):
+            return "a chat is answering"
+        if self.last_activity and time.monotonic() - self.last_activity < 20 * 60:
+            return "used in the last 20 minutes"
+        if self.engine.mode == "managed" and not self.remote.up():
+            from .hardware import free_vram_gb
+
+            free = free_vram_gb()
+            if 0 < free < 1.0:
+                return "the graphics card is nearly full (something else is using it)"
+        return ""
+
+    def health_checks(self) -> list[dict[str, Any]]:
+        """Plain checks of everything Sam needs. 'critical' ones stop the tests if they fail."""
+        from .config import validate_settings
+
+        checks: list[dict[str, Any]] = []
+
+        def add(name: str, ok: bool, detail: str = "", critical: bool = False) -> None:
+            checks.append({"name": name, "ok": bool(ok), "detail": detail[:200], "critical": critical})
+
+        settings = self.settings.load()
+        try:
+            validate_settings(settings)
+            add("Settings", True)
+        except SettingsError as error:
+            add("Settings", False, str(error), critical=True)
+        engine = self.engine.status()
+        remote = self.remote.status()
+        add("Chat model", self.chat_ready(), "the other computer's" if self.remote.up() else f"{engine['state']} {engine.get('error') or ''}".strip(), critical=True)
+        if settings.get("remote_model_url"):
+            add("Other computer's model", remote["state"] == "up", remote.get("error") or remote["state"])
+        vault = settings.get("memory_vault") or ""
+        if vault:
+            add("Memory vault", Path(vault).is_dir(), vault if not Path(vault).is_dir() else "")
+            note = settings.get("rules_note") or ""
+            if note:
+                add("Rules note", (Path(vault) / note).is_file(), "" if (Path(vault) / note).is_file() else f"{note} is missing")
+        skills = self.skills.list()
+        add("Playbooks", True, f"{len(skills)} found, {sum(1 for skill in skills if skill.enabled)} switched on")
+        tests, problems = load_tests(self.tests_folder())
+        add("Tests", bool(tests) and not problems, f"{len(tests)} tests" + (f", {len(problems)} broken" if problems else ""))
+        for key, label in (("voice_stt_path", "Hearing (whisper)"), ("voice_kokoro_model", "Voice (Kokoro)")):
+            path = settings.get(key) or ""
+            if path:
+                add(label, Path(path).exists(), "" if Path(path).exists() else f"{path} is missing")
+        try:
+            free_gb = shutil.disk_usage(self.home).free / 1024 ** 3
+            add("Disk space", free_gb >= 2, f"{free_gb:.1f} GB free")
+        except OSError as error:
+            add("Disk space", False, str(error))
+        try:
+            probe = self.home / ".selfcheck-write"
+            probe.write_text("ok", encoding="utf-8")
+            probe.unlink()
+            add("Data folder writable", True)
+        except OSError as error:
+            add("Data folder writable", False, str(error), critical=True)
+        return checks
 
     def context_for(self, team: AgentTeam, settings: dict[str, Any], text: str) -> list[dict[str, Any]]:
         """Passages from the file brain for this question (setting auto_context)."""
@@ -227,7 +322,7 @@ class Services:
             "results": self.evals.results(),
         }
 
-    def answer_test(self, case: EvalCase, stop: threading.Event) -> str:
+    def answer_test(self, case: EvalCase, stop: threading.Event, skill_override: dict[str, str] | None = None) -> str:
         """One test, run as a fresh chat with the person's rules, memory, skills and vault.
         Nothing is saved as a conversation, tools that change files or memory are left
         out, and any approval a plugin asks for is refused: a test must not change anything."""
@@ -236,11 +331,12 @@ class Services:
             raise EvalError("The model is not running (" + status + ").")
         settings = self.settings.load()
         client = self.model_client(settings)
-        team = self.make_team(client, settings, None, read_only=True)
+        skills = OverlaySkills(self.skills, skill_override) if skill_override else None
+        team = self.make_team(client, settings, None, read_only=True, skills=skills)
         run = Run("test")
         run.request_approval = lambda request, agent: "deny"  # type: ignore[method-assign]
         passages = self.context_for(team, settings, case.task)
-        worker = threading.Thread(target=run_turn, args=(team, run, [], case.task, lambda finished, history: None), kwargs={"memory": self.instructions(), "passages": passages, "skills": self.skills_for(case.task)}, daemon=True)
+        worker = threading.Thread(target=run_turn, args=(team, run, [], case.task, lambda finished, history: None), kwargs={"memory": self.instructions(), "passages": passages, "skills": self.skills_for(case.task, skill_override)}, daemon=True)
         worker.start()
         while worker.is_alive():
             if stop.is_set():
@@ -284,11 +380,12 @@ class Services:
         self.audit.record("tests_started", count=len(tests))
         return state
 
-    def skills_for(self, text: str) -> list[tuple[str, str]]:
+    def skills_for(self, text: str, override: dict[str, str] | None = None) -> list[tuple[str, str]]:
         found = []
         for skill in self.skills.matching(text):
             try:
-                found.append((skill.name, self.skills.load(skill.name)))
+                body = self.skills.load(skill.name)
+                found.append((skill.name, (override or {}).get(skill.name, body)))
             except (SkillError, OSError):
                 continue
         return found
@@ -424,6 +521,8 @@ class Services:
             raise ApiError(409, "Start the engine first (top right).")
         settings = self.settings.load()
         safe = bool(conversation.get("safe"))
+        self.last_activity = time.monotonic()
+        self.selfcheck.give_way()
         if self.guard.locked() and not safe:
             raise ApiError(423, "Ask a grown-up to unlock Sam for this chat.")
         with self._lock:
@@ -738,6 +837,33 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
         services.remote.recheck()
         return saved
 
+    @route("GET", "/api/selfcheck")
+    def selfcheck_status(body: dict, query: dict) -> Any:
+        status = services.selfcheck.status()
+        # The list shows summaries; a report's test answers stay in its eval result.
+        status["reports"] = [{key: report.get(key) for key in ("id", "trigger", "started", "tests", "previous_score", "change", "improvement", "stopped", "error", "health")}
+                             for report in services.selfcheck.reports()[:20]]
+        return status
+
+    @route("POST", "/api/selfcheck/run")
+    def selfcheck_run(body: dict, query: dict) -> Any:
+        why = services.idle_for_self_check()
+        if why and why != "used in the last 20 minutes":
+            raise ApiError(409, f"Not now: {why}.")
+        return services.selfcheck.start("manual")
+
+    @route("POST", "/api/selfcheck/stop")
+    def selfcheck_stop(body: dict, query: dict) -> Any:
+        services.selfcheck.give_way()
+        return services.selfcheck.status()
+
+    @route("POST", "/api/selfcheck/undo")
+    def selfcheck_undo(body: dict, query: dict) -> Any:
+        try:
+            return services.selfcheck.undo(str(body.get("change_id") or ""))
+        except ValueError as error:
+            raise ApiError(400, str(error)) from error
+
     @route("POST", "/api/model-key")
     def post_model_key(body: dict, query: dict) -> Any:
         """Set (or, with an empty key, clear) the key a model server asks for. The key is
@@ -1013,6 +1139,8 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
 
     @route("POST", "/api/voice/transcribe")
     def voice_transcribe(body: dict, query: dict) -> Any:
+        services.last_activity = time.monotonic()
+        services.selfcheck.give_way()
         try:
             # Remembered names help speech recognition spell them the way the person does.
             hints = services.memory.load()
