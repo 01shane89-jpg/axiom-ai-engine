@@ -278,7 +278,7 @@ const AxiomSam = (() => {
     for (const mark of document.querySelectorAll("mark.saying")) mark.replaceWith(...mark.childNodes);
     const words = String(text || "").trim().slice(0, 60);
     if (words.length < 8) return;
-    const answers = document.querySelectorAll("#messages .answer:not([hidden])");
+    const answers = document.querySelectorAll("#messages .final, #messages .answer:not([hidden])");
     const last = answers[answers.length - 1];
     if (!last) return;
     const walker = document.createTreeWalker(last, NodeFilter.SHOW_TEXT);

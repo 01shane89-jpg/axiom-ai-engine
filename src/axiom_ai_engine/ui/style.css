@@ -287,4 +287,4 @@ body.stage-on .sam-face { visibility: hidden; }
 #pinned-list { flex: 0 0 auto; max-height: 24vh; }
 .archived-box { flex: 0 0 auto; }
 /* The answer's text waits for Sam's voice (see follow() in app.js). */
-.turn.await-voice .answer { visibility: hidden; }
+.turn.await-voice .answer, .turn.await-voice .final { visibility: hidden; }
