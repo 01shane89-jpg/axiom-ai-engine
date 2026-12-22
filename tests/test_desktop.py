@@ -433,6 +433,42 @@ for (const text of ["stop the timer on my phone", "don't stop", "bus stop"]) ass
     subprocess.run(["node", str(script), str(CORE)], check=True, timeout=60)
 
 
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node is not installed")
+def test_she_speaks_while_the_answer_is_being_written(tmp_path):
+    script = tmp_path / "check.js"
+    script.write_text("""
+const assert = require("assert"); const core = require(process.argv[2]); const { takeSentences } = require(process.argv[3]);
+const next = (draft, said) => core.nextWords(draft, said, takeSentences);
+assert.deepEqual(next("Sure. ", 0), ["", 0]);  // too short to start with
+const first = "Sure. I opened Calculator for you. "; assert.equal(next(first + "The res", 0)[0], "Sure. I opened Calculator for you.");
+const list = "Here are the three open files: one is\\n1. Budget"; const [words, upTo] = next(list, 0);
+assert.equal(words, "Here are the three open files: one is"); assert(list.slice(upTo).includes("1. Budget"));  // the number stays with its line
+assert.deepEqual(core.splitFirst("Short one."), ["Short one."]);
+assert.equal(core.splitFirst("I opened the report you asked for, " + "and it has many pages ".repeat(6))[0], "I opened the report you asked for,");
+assert.deepEqual(core.joinShort(["1.", "Budget is the first of the files that are open now.", "Yes."]), ["1. Budget is the first of the files that are open now. Yes."]);
+
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+(async () => {
+  const log = []; let live = true;
+  const make = async (piece) => { log.push("make " + piece[0]); await wait(20); return piece; };
+  const play = async (sound) => { log.push("play " + sound[0]); await wait(60); };
+  const start = () => new core.Talk({ chunk: async (text) => { await wait(text[0] === "A" ? 15 : 1); return [text]; }, make, play, live: () => live });
+  let talk = start();
+  talk.add("A".repeat(50)); talk.add("B".repeat(50));  // the first is slower to prepare, and still first
+  await wait(50); assert.equal(log.join(), "make A,play A,make B");  // playing before the answer is complete; the next is made meanwhile
+  talk.add("C".repeat(50)); await talk.end();
+  assert.deepEqual(log.filter((item) => item.startsWith("play")), ["play A", "play B", "play C"]);
+  log.length = 0; talk = start(); talk.add("D".repeat(50)); talk.add("E".repeat(50)); await wait(40); live = false; await talk.end();
+  assert(!log.includes("play E"));  // stopped: nothing more is said
+  live = true; talk = new core.Talk({ chunk: async () => { throw new Error("no voice"); }, make, play, live: () => live });
+  talk.add("F"); await assert.rejects(talk.end(), /no voice/);
+  talk = start(); await talk.end();  // nothing to say ends at once
+})().catch((error) => { console.error(error); process.exit(1); });
+""", encoding="utf-8")
+    subprocess.run(["node", str(script), str(CORE), str(CORE.with_name("vad.js"))], check=True, timeout=60)
+
+
 # ---- on a real Windows desktop --------------------------------------------------------
 FORM = r"""
 Add-Type -AssemblyName System.Windows.Forms

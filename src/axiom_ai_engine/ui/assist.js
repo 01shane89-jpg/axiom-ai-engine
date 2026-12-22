@@ -9,7 +9,7 @@
   const app = {
     settings: {}, chat: null, run: null, next: "", folded: false, locked: false, followUntil: 0,
     phase: "", asks: new Set(), listening: false, mic: null, detector: null, hearing: false, loud: 0,
-    ignoreUntil: 0, speakToken: 0, audio: null, doneSpeaking: null, busyHearing: false,
+    ignoreUntil: 0, speakToken: 0, audio: null, doneSpeaking: null, talk: null, playingSince: 0, busyHearing: false,
   };
 
   class Refused extends Error { constructor(message, status) { super(message); this.status = status; } }
@@ -37,14 +37,14 @@
 
   // ---- what she is doing, in one line -----------------------------------------------
   function show(detail = "") {
-    const speaking = Boolean(app.audio) || app.doneSpeaking;
+    const speaking = Boolean(app.doneSpeaking);
     const phase = app.locked ? "off" : app.asks.size ? "asking" : speaking ? "speaking" : app.run ? "working" : app.busyHearing || app.hearing ? "hearing" : app.listening ? "listening" : "off";
     app.phase = phase;
     document.body.dataset.phase = phase;
     const ready = Date.now() < app.followUntil || app.settings.assist_need_name === false ? "Listening" : `Say “${name()}, …”`;
     const words = { asking: "Needs your OK", speaking: "Speaking…", working: "Working…", hearing: "Hearing you…", listening: ready, off: app.locked ? "Locked" : "Not listening" };
     $("a-status").textContent = detail && phase === "working" ? detail : words[phase];
-    $("a-stop").hidden = !(app.run || speaking);
+    $("a-stop").hidden = !(app.run || app.talk);
     $("a-send").hidden = !$("a-stop").hidden;
     $("a-mic").setAttribute("aria-pressed", String(app.listening));
   }
@@ -91,7 +91,11 @@
     line("a-you", text);
     app.run = "starting";
     show("Thinking…");
-    let final = "";
+    let final = "", draft = "", said = 0;
+    // She starts talking while the rest of the answer is still being written.
+    const aloud = spoken || Boolean(app.settings.voice_speak_replies);
+    const token = app.speakToken;  // stopping her (or talking over her) silences this whole answer
+    const tell = (words) => { if (aloud && words.trim() && token === app.speakToken) talk().add(words); };
     try {
       const { run_id } = await post(text, spoken);
       if (app.run === "stopped") call("POST", `/api/runs/${run_id}/stop`).catch(() => {});
@@ -102,6 +106,13 @@
         for (const event of result.events) {
           after = event.seq;
           if (event.type === "final") final = event.text;
+          else if (event.type === "draft_cleared") { draft = ""; said = 0; }
+          else if (event.type === "draft") {
+            draft = event.text;
+            const [words, upTo] = AssistCore.nextWords(draft, said, takeSentences);
+            said = upTo;
+            tell(words);
+          }
           handle(event, run_id);
         }
         if (result.done && !result.events.length) break;
@@ -115,7 +126,8 @@
     app.asks.clear();
     $("a-asks").replaceChildren();
     show();
-    if (final && (spoken || app.settings.voice_speak_replies)) await speak(final);
+    if (final) tell(draft ? draft.slice(said) : final);
+    if (app.talk) await app.talk.end();
     app.followUntil = Date.now() + FOLLOW_UP_MS;
     setTimeout(show, FOLLOW_UP_MS + 100);
     show();
@@ -176,43 +188,54 @@
     if (app.audio) { app.audio.pause(); URL.revokeObjectURL(app.audio.src); app.audio = null; }
     app.doneSpeaking?.();
     app.doneSpeaking = null;
+    app.talk?.nudge();
+    app.talk = null;
   }
 
-  function play(start) {
-    return new Promise((resolve) => { app.doneSpeaking = resolve; show(); start(resolve); });
-  }
-
-  async function speak(text) {
-    hush();
+  // What she is saying now, or a new start.
+  function talk() {
+    if (app.talk && !app.talk.ended) return app.talk;
     const token = app.speakToken;
+    const live = () => token === app.speakToken;
     const mode = app.settings.voice_tts;
-    if (mode === "off") return;
-    try {
-      const { chunks } = await call("POST", "/api/voice/script", { text });
-      let ahead = null;
-      for (let i = 0; i < chunks.length && token === app.speakToken; i += 1) {
-        if (mode === "system") {
-          // Only voices installed on this computer: "online" ones would send the text out.
-          const voices = (window.speechSynthesis?.getVoices() || []).filter((item) => item.localService);
-          const chosen = voices.find((item) => item.name === app.settings.voice_system_voice) || voices[0];
-          if (!chosen) return;
-          await play((done) => { const words = new SpeechSynthesisUtterance(chunks[i]); words.voice = chosen; words.rate = Number(app.settings.voice_speed) || 1; words.onend = words.onerror = done; window.speechSynthesis.speak(words); });
-          continue;
-        }
-        const get = (piece) => call("POST", "/api/voice/speak", { text: piece }, { blob: true });
-        const blob = await (ahead || get(chunks[i]));
-        ahead = chunks[i + 1] ? get(chunks[i + 1]) : null;
-        ahead?.catch(() => {});
-        if (token !== app.speakToken) return;
-        await play((done) => { app.audio = new Audio(URL.createObjectURL(blob)); app.audio.onended = app.audio.onerror = done; app.audio.play().catch(done); });
-        if (token === app.speakToken && app.audio) { URL.revokeObjectURL(app.audio.src); app.audio = null; }
-      }
-    } catch (error) { if (token === app.speakToken) line("a-error", `Could not speak: ${error.message}`); }
-    finally {
-      if (token === app.speakToken) { app.audio = null; app.doneSpeaking = null; app.ignoreUntil = Date.now() + 300; app.detector?.reset(); show(); }
-    }
+    const chunk = async (text) => (mode === "off" ? [] : (await call("POST", "/api/voice/script", { text })).chunks);
+    const make = (piece) => (mode === "system" ? piece : call("POST", "/api/voice/speak", { text: piece }, { blob: true }));
+    const mine = new AssistCore.Talk({ chunk, make, play: mode === "system" ? playSystem : playSound, live });
+    app.talk = mine;
+    app.playingSince = 0;
+    mine.done = mine.done.catch((error) => { if (live()) line("a-error", `Could not speak: ${error.message}`); }).then(() => { if (app.talk === mine) app.talk = null; show(); });
+    return mine;
   }
-  const say = (text) => { if (app.listening) speak(text); };
+
+  async function play(start) {
+    const token = app.speakToken;
+    if (!app.playingSince) app.playingSince = Date.now();
+    await new Promise((resolve) => { app.doneSpeaking = resolve; show(); start(resolve); });
+    if (token !== app.speakToken) return;
+    // Between pieces she can hear you again, just not the tail of her own voice.
+    app.doneSpeaking = null;
+    app.ignoreUntil = Date.now() + 300;
+    app.detector?.reset();
+    show();
+  }
+
+  function playSystem(text) {
+    // Only voices installed on this computer: "online" ones would send the text out.
+    const voices = (window.speechSynthesis?.getVoices() || []).filter((item) => item.localService);
+    const chosen = voices.find((item) => item.name === app.settings.voice_system_voice) || voices[0];
+    if (!chosen) return Promise.resolve();
+    return play((done) => { const words = new SpeechSynthesisUtterance(text); words.voice = chosen; words.rate = Number(app.settings.voice_speed) || 1; words.onend = words.onerror = done; window.speechSynthesis.speak(words); });
+  }
+
+  async function playSound(blob) {
+    const audio = new Audio(URL.createObjectURL(blob));
+    app.audio = audio;
+    await play((done) => { audio.onended = audio.onerror = done; audio.play().catch(done); });
+    if (app.audio === audio) { URL.revokeObjectURL(audio.src); app.audio = null; }
+  }
+
+  // Something short beside the answer. During a request the answer goes on after it.
+  const say = (text) => { if (!app.listening) return; const now = talk(); now.add(text); if (!app.run) now.end(); };
 
   // ---- listening --------------------------------------------------------------------
   async function startListening() {
@@ -248,7 +271,7 @@
     if (!app.listening || Date.now() < app.ignoreUntil) return;
     if (app.doneSpeaking) {
       // Talking over her stops her, when that setting is on.
-      if (app.settings.voice_barge_in === false) return;
+      if (app.settings.voice_barge_in === false || Date.now() - app.playingSince < 600) return;
       app.loud = SpeechDetector.rms(frame) > Math.max(0.05, app.detector.floor * 8) ? app.loud + 1 : 0;
       if (app.loud < 6) return;
       app.loud = 0;
@@ -277,7 +300,7 @@
     app.busyHearing = false;
     show();
     if (!text || likelyNoise(text, speechMs)) return;
-    if (AssistCore.isStop(text, name())) { if (app.run || app.doneSpeaking) stop(); return; }
+    if (AssistCore.isStop(text, name())) { if (app.run || app.talk) stop(); return; }
     // While she works, only her name counts, so talk in the room can't pile up jobs.
     if (AssistCore.addressed(text, { name: name(), needName: app.run ? true : app.settings.assist_need_name !== false, followUntil: app.run ? 0 : app.followUntil, now: startedAt })) ask(text, true);
   }
