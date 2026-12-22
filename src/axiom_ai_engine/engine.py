@@ -17,7 +17,7 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from .models import ModelError, ModelLibrary
 
@@ -34,10 +34,10 @@ def free_port() -> int:
         return int(sock.getsockname()[1])
 
 
-def _get(url: str, timeout: float = 3) -> tuple[int, Any]:
+def _get(url: str, timeout: float = 3, headers: dict[str, str] | None = None) -> tuple[int, Any]:
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
-        with opener.open(url, timeout=timeout) as response:
+        with opener.open(urllib.request.Request(url, headers=headers or {}), timeout=timeout) as response:
             body = response.read().decode("utf-8", errors="replace")
             try:
                 return response.status, json.loads(body)
@@ -62,8 +62,8 @@ def external_model_ids(payload: Any) -> list[str]:
     return names
 
 
-def list_external_models(url: str) -> list[str]:
-    code, payload = _get(f"{url}/v1/models")
+def list_external_models(url: str, key: str = "") -> list[str]:
+    code, payload = _get(f"{url}/v1/models", **({"headers": {"Authorization": f"Bearer {key}"}} if key else {}))
     if code != 200:
         raise EngineError("No model server answered at that address. Start it (for example in LM Studio) and try again.")
     return external_model_ids(payload)
@@ -144,6 +144,8 @@ class EngineManager:
         self.mode = "managed"
         self.external_url = ""
         self._last_settings: dict[str, Any] | None = None
+        # The model key, for a server that asks for one (never stored here).
+        self.key: Callable[[], str] = lambda: ""
         self.paused_for_job = False
 
     @property
@@ -187,7 +189,11 @@ class EngineManager:
             self.error = ""
             if self.mode == "external":
                 self.external_url = settings["external_url"]
-                code, payload = _get(f"{self.external_url}/v1/models")
+                key = self.key()
+                code, payload = _get(f"{self.external_url}/v1/models", **({"headers": {"Authorization": f"Bearer {key}"}} if key else {}))
+                if code == 401:
+                    self.state, self.error = "failed", "The model server refused the model key. Check it in Settings."
+                    return self.status()
                 if code != 200:
                     self.state, self.error = "failed", "No model server answered at that address. Start it (for example in LM Studio) and try again."
                     return self.status()

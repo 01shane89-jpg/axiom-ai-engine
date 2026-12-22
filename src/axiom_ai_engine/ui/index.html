@@ -195,6 +195,16 @@
         <span class="row"><input id="external-model" type="text" list="external-model-list" placeholder="qwen3.5-9b"><datalist id="external-model-list"></datalist><button id="external-model-load" type="button" class="ghost">List its models</button></span>
       </label>
     </section>
+    <section class="card" id="remote-card">
+      <h3>Chat model on another computer</h3>
+      <p class="hint">Use the chat model on another of your computers at home, for example a second laptop. Only a numbered home-network or Tailscale address works. When that computer is away, Sam uses this computer's own model.</p>
+      <label>Its address and port (empty = off)<input id="remote_model_url" type="text" placeholder="http://192.168.0.23:8080"></label>
+      <label>Model on it (empty = the first it lists)<input id="remote_model_name" type="text" placeholder="qwen3.5-9b"></label>
+      <label>Model key (also used for a model server on this computer)
+        <span class="row"><input id="model-key" type="password" autocomplete="off" placeholder="Not set"><button id="model-key-save" type="button" class="ghost">Save key</button><button id="model-key-clear" type="button" class="ghost">Clear</button></span>
+      </label>
+      <p id="remote-status" class="hint" role="status"></p>
+    </section>
     <section class="card">
       <h3>Models</h3>
       <ul id="model-list" class="model-list"></ul>

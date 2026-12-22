@@ -33,6 +33,7 @@ from .folders import FileTools, FolderError, FolderRegistry
 from .avatar import AvatarError, AvatarStore
 from .face_live import FaceError, LiveFace
 from .guard import Guard, GuardError, safe_reply
+from .remote import FallbackClient, ModelKey, RemoteModel
 from .hardware import detect
 from .jobs import GpuArbiter, Handler, JobError, JobQueue
 from .llm import ChatClient, LLMError
@@ -140,6 +141,9 @@ class Services:
         self.skills = SkillLibrary(home)
         self.plugins = PluginBroker(home)
         self.engine = EngineManager(home, self.library)
+        self.model_key = ModelKey(home)
+        self.engine.key = self.model_key.get
+        self.remote = RemoteModel(self.settings.load, self.model_key)
         self.stt = SpeechToText(home)
         self.tts = TextToSpeech(home)
         self.arbiter = GpuArbiter(self._yield_gpu, self.engine.resume_after_gpu)
@@ -150,7 +154,28 @@ class Services:
         self._lock = threading.Lock()
         self._hardware: dict[str, Any] | None = None
         self.switching: dict[str, str] = {}
-        self.client_factory = client_factory or (lambda url, model, settings: ChatClient(url, model, temperature=settings["temperature"], max_tokens=settings["max_output_tokens"], thinking=settings["model_thinking"]))
+        self.client_factory = client_factory or (lambda url, model, settings: ChatClient(
+            url, model, temperature=settings["temperature"], max_tokens=settings["max_output_tokens"], thinking=settings["model_thinking"],
+            api_key=self.model_key.get(), remote=bool(url) and url == settings.get("remote_model_url")))
+        if self.settings.load().get("remote_model_url"):
+            self.remote.start()
+
+    def model_client(self, settings: dict[str, Any]) -> Any:
+        """The model to chat with: the other computer's when it is up (falling back to this
+        computer's own if it stops answering), otherwise this computer's."""
+
+        def local() -> Any:
+            if self.engine.status()["state"] != "ready":
+                return None
+            return self.client_factory(self.engine.base_url, self.engine.model_name or "local", settings)
+
+        if self.remote.up():
+            primary = self.client_factory(self.remote.url, self.remote.model or "local", settings)
+            return FallbackClient(primary, local, self.remote.mark_down)
+        return self.client_factory(self.engine.base_url, self.engine.model_name or "local", settings)
+
+    def chat_ready(self) -> bool:
+        return self.remote.up() or self.engine.status()["state"] == "ready"
 
     def _yield_gpu(self) -> bool:
         """A job needs the graphics card: Sam's face lets go of it too (the window starts it
@@ -200,10 +225,10 @@ class Services:
         Nothing is saved as a conversation, tools that change files or memory are left
         out, and any approval a plugin asks for is refused: a test must not change anything."""
         status = self.engine.status()["state"]
-        if status != "ready":
+        if not self.chat_ready():
             raise EvalError("The model is not running (" + status + ").")
         settings = self.settings.load()
-        client = self.client_factory(self.engine.base_url, self.engine.model_name or "local", settings)
+        client = self.model_client(settings)
         team = self.make_team(client, settings, None, read_only=True)
         run = Run("test")
         run.request_approval = lambda request, agent: "deny"  # type: ignore[method-assign]
@@ -235,11 +260,11 @@ class Services:
     def grade_test(self, messages: list[dict[str, str]]) -> str:
         settings = dict(self.settings.load())
         settings["temperature"] = 0.0
-        client = self.client_factory(self.engine.base_url, self.engine.model_name or "local", settings)
+        client = self.model_client(settings)
         return client.chat(messages).get("content") or ""
 
     def run_tests(self, ids: list[str] | None = None, label: str = "") -> dict[str, Any]:
-        if self.engine.status()["state"] != "ready":
+        if not self.chat_ready():
             raise ApiError(409, "Start the engine first (top right).")
         tests, _problems = load_tests(self.tests_folder())
         if ids:
@@ -284,9 +309,12 @@ class Services:
                 "jobs": [],
                 "switching": dict(self.switching),
                 "guard": self.guard.status(),
+                "remote_model": {**self.remote.status(), "url": ""},
             }
         return {
             "guard": self.guard.status(),
+            "remote_model": self.remote.status(),
+            "model_key_set": self.model_key.is_set(),
             "app": APP_NAME,
             "version": __version__,
             "settings": self.settings.load(),
@@ -383,9 +411,9 @@ class Services:
         if len(text) > 100_000:
             raise ApiError(400, "That message is too long.")
         conversation = self.conversations.get(conversation_id)
-        if self.engine.status()["state"] == "paused":
+        if self.engine.status()["state"] == "paused" and not self.remote.up():
             raise ApiError(409, "The graphics card is busy with a job (see Jobs). Chat comes back when it finishes.")
-        if self.engine.status()["state"] != "ready":
+        if not self.chat_ready():
             raise ApiError(409, "Start the engine first (top right).")
         settings = self.settings.load()
         safe = bool(conversation.get("safe"))
@@ -398,7 +426,7 @@ class Services:
             run = Run(conversation_id)
             self.runs[run.id] = run
             self.active_by_conversation[conversation_id] = run.id
-        client = self.client_factory(self.engine.base_url, self.engine.model_name or "local", settings)
+        client = self.model_client(settings)
         if safe:
             return self._start_safe_turn(run, conversation, text, client, settings, voice)
         def remember(fact: str, scope: str) -> str:
@@ -450,7 +478,7 @@ class Services:
         """Have the model read this chat's instructions and history now, in the background,
         so the first spoken question only needs its own words read (measured on the
         laptop: first word after 6.5 s cold, 0.08 s with the chat already read)."""
-        if self.engine.status()["state"] != "ready" or self.guard.locked():
+        if not self.chat_ready() or self.guard.locked():
             return None
         try:
             conversation = self.conversations.get(conversation_id)
@@ -461,7 +489,7 @@ class Services:
         if self.active_by_conversation.get(conversation_id) and not self.runs[self.active_by_conversation[conversation_id]].done:
             return None
         settings = self.settings.load()
-        client = self.client_factory(self.engine.base_url, self.engine.model_name or "local", settings)
+        client = self.model_client(settings)
         team = self.make_team(client, settings, lambda fact, scope: "")
 
         def work() -> None:
@@ -698,7 +726,22 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
         if "memory_vault" in body:
             services.audit.record("memory_vault_set", on=bool(saved["memory_vault"]))
             services.brain.poke()  # index the new vault (or forget the old one) now
+        if saved.get("remote_model_url"):
+            services.remote.start()
+        services.remote.recheck()
         return saved
+
+    @route("POST", "/api/model-key")
+    def post_model_key(body: dict, query: dict) -> Any:
+        """Set (or, with an empty key, clear) the key a model server asks for. The key is
+        never sent back, shown or logged: only whether one is set."""
+        try:
+            services.model_key.set(str(body.get("key") or ""))
+        except ValueError as error:
+            raise ApiError(400, str(error)) from error
+        services.audit.record("model_key_set", on=services.model_key.is_set())
+        services.remote.recheck()
+        return {"model_key_set": services.model_key.is_set()}
 
     @route("POST", "/api/engine/start")
     def engine_start(body: dict, query: dict) -> Any:
@@ -708,7 +751,7 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
     def external_models(body: dict, query: dict) -> Any:
         url = services.settings.load()["external_url"]
         try:
-            return {"url": url, "models": list_external_models(url)}
+            return {"url": url, "models": list_external_models(url, services.model_key.get())}
         except EngineError as error:
             raise ApiError(400, str(error)) from error
 

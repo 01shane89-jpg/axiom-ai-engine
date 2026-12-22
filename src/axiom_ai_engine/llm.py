@@ -1,5 +1,6 @@
-"""Talk to the local model through the OpenAI-style chat API that llama-server and
-LM Studio both offer. Loopback only: nothing leaves this computer."""
+"""Talk to the model through the OpenAI-style chat API that llama-server and LM Studio
+both offer. Loopback, or (only when asked for with remote=True) one of the person's own
+computers on a private address: see remote.py."""
 
 from __future__ import annotations
 
@@ -15,10 +16,15 @@ class LLMError(RuntimeError):
 
 
 class ChatClient:
-    def __init__(self, base_url: str, model: str = "local", *, temperature: float = 0.3, max_tokens: int = 2048, timeout: float = 600, thinking: bool = False) -> None:
+    def __init__(self, base_url: str, model: str = "local", *, temperature: float = 0.3, max_tokens: int = 2048, timeout: float = 600, thinking: bool = False, api_key: str = "", remote: bool = False) -> None:
+        from .remote import is_remote_model_url
+
         parts = urlsplit(base_url)
-        if parts.scheme != "http" or parts.hostname not in {"127.0.0.1", "localhost", "::1"}:
-            raise LLMError("The model must run on this computer.")
+        local = parts.scheme == "http" and parts.hostname in {"127.0.0.1", "localhost", "::1"}
+        if not local and not (remote and is_remote_model_url(base_url)):
+            raise LLMError("The model must run on this computer or on one of your own computers at home.")
+        self.remote = not local
+        self.api_key = api_key
         self.base_url = base_url.rstrip("/")
         self.model = model
         self.temperature = temperature
@@ -27,6 +33,20 @@ class ChatClient:
         # Reasoning models (Qwen3 and later) think before answering. Off by default: the
         # thinking counts against the answer length and can use all of it.
         self.thinking = thinking
+
+    def _headers(self) -> dict[str, str]:
+        headers = {"Content-Type": "application/json"}
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+        return headers
+
+    def _check_reachable(self) -> None:
+        # Another computer that is away must fail in a second or two, not in minutes.
+        if self.remote:
+            from .remote import reachable
+
+            if not reachable(self.base_url):
+                raise LLMError("The other computer isn't reachable.")
 
     def prime(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None) -> None:
         """Have the model read a conversation ahead of time without answering it.
@@ -42,8 +62,9 @@ class ChatClient:
             body["tool_choice"] = "auto"
         request = urllib.request.Request(
             f"{self.base_url}/v1/chat/completions", data=json.dumps(body).encode("utf-8"),
-            headers={"Content-Type": "application/json"}, method="POST",
+            headers=self._headers(), method="POST",
         )
+        self._check_reachable()
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         try:
             with opener.open(request, timeout=self.timeout) as response:
@@ -69,9 +90,10 @@ class ChatClient:
         request = urllib.request.Request(
             f"{self.base_url}/v1/chat/completions",
             data=json.dumps(body).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
+            headers=self._headers(),
             method="POST",
         )
+        self._check_reachable()
         # Never use a system proxy for a loopback call.
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         try:
