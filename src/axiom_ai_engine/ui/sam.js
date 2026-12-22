@@ -105,7 +105,7 @@ const AxiomSam = (() => {
     if (!live()) return null;
     try {
       const { session } = await (await call("POST", "/api/face/begin")).json();
-      view.session = session; view.frames.clear(); view.after = -1; view.done = false; view.seq = 0;
+      view.session = session; view.frames.clear(); view.after = -1; view.done = false; view.seq = 0; view.planned = 0;
       poll(session);
       return session;
     } catch (error) { return null; }
@@ -159,6 +159,7 @@ const AxiomSam = (() => {
         }
         for (const [index, bitmap] of await Promise.all(decoded)) if (session === view.session) view.frames.set(index, bitmap);
         view.done = response.headers.get("X-Face-Done") === "1";
+        view.planned = Number(response.headers.get("X-Face-Planned")) || 0;
         if (!decoded.length) await new Promise((resolve) => setTimeout(resolve, 80));
       }
     } catch (error) { /* the voice keeps playing; she holds her last frame */ }
@@ -170,7 +171,8 @@ const AxiomSam = (() => {
   async function ready(faceStart, waitMs = 4000) {
     if (faceStart == null || !view.session) return;
     const until = performance.now() + waitMs;
-    while (view.session && !view.done && view.after < faceStart + CAUGHT_UP && performance.now() < until) await new Promise((resolve) => setTimeout(resolve, 40));
+    while (view.session && !view.done && view.after < faceStart + CAUGHT_UP && !waitingForSound(faceStart + CAUGHT_UP)
+      && performance.now() < until) await new Promise((resolve) => setTimeout(resolve, 40));
   }
 
   function follow(audio, faceStart) {
@@ -191,6 +193,14 @@ const AxiomSam = (() => {
   // card is busy, e.g. while the chat model is still writing), pause the voice for a
   // moment and go on once a little video is ready again, rather than let the lips drift.
   const BEHIND = 3, CAUGHT_UP = 20;  // frames: pause when 3 behind, go on with 0.8 s ready
+  // Her face holds back about 3 s of video until it hears more sound (or the end of the
+  // reply). Near the end of the sound sent so far, a missing frame means "waiting for the
+  // next sentence", not "slow": pausing the voice then would wait forever. And never hold
+  // her voice longer than MAX_STALL_MS, whatever the reason.
+  const HOLD_BACK = 80, MAX_STALL_MS = 2500;
+  function waitingForSound(index) {
+    return view.ended !== view.session && index + HOLD_BACK > view.planned;
+  }
   function newestAt(index) {
     for (let i = index; i >= Math.max(0, index - 40); i -= 1) if (view.frames.has(i)) return i;
     return -1;
@@ -201,14 +211,18 @@ const AxiomSam = (() => {
     const index = view.start + Math.floor(audio.currentTime * FPS);
     if (view.stalled) {
       if (view.stalled.audio !== audio) { view.stalled = null; return; }
-      if (view.after >= index + CAUGHT_UP || view.done) {
+      const enough = view.after >= index + CAUGHT_UP || view.done || waitingForSound(index + CAUGHT_UP);
+      if (enough || performance.now() - view.stalled.since > MAX_STALL_MS) {
+        // After giving up on a stall, let the voice run a while before pausing again.
+        if (!enough) view.noStallUntil = performance.now() + 2000;
         view.stats.stalledMs += performance.now() - view.stalled.since;
         view.stalled = null;
         audio.play().catch(() => {});
       }
       return;
     }
-    if (!audio.paused && view.after < index - BEHIND && !view.done) {
+    if (!audio.paused && view.after < index - BEHIND && !view.done && !waitingForSound(index)
+        && performance.now() > (view.noStallUntil || 0)) {
       audio.pause();
       view.stalled = { audio, since: performance.now() };
       view.stats.stalls += 1;
