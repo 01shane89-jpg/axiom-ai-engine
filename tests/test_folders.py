@@ -268,3 +268,12 @@ def test_indent_and_escape_repairs_keep_windows_line_endings(parts, workspace):
     files.edit_file(grant.id, "b.json", ' \\"gaps\\": [\\n  \\"a\\"\\n ]', ' \\"gaps\\": []')
     assert (workspace / "a.json").read_bytes() == b'{\r\n "gaps": [\r\n  "a"\r\n ],\r\n "x": 1\r\n}\r\n'
     assert (workspace / "b.json").read_bytes() == b'{\r\n "gaps": []\r\n}\r\n'
+
+
+def test_an_opening_brace_glued_to_the_next_line_is_left_out(parts, workspace):
+    registry, files, *_ = parts
+    (workspace / "fill.json").write_bytes(b'{\n "bluf": "a",\n "x": 1\n}\n')
+    grant = registry.add(str(workspace), "code")
+    result = files.edit_file(grant.id, "fill.json", '{"bluf": "a",', '{"bluf": "b",')
+    assert (workspace / "fill.json").read_bytes() == b'{\n "bluf": "b",\n "x": 1\n}\n'
+    assert "line of its own" in result["note"]

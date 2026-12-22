@@ -549,6 +549,11 @@ def _repair_copy(text: str, old_text: str, new_text: str) -> tuple[str, str, str
             # Written as if inside a string: the line breaks may be escaped as well.
             unescape = (lambda value: _line_ends(value.replace('\\"', '"').replace("\\n", "\n"), text)) if "\n" not in old else (lambda value: value.replace('\\"', '"'))
             tries.append((unescape(old), unescape(new), (why + " " if why else "") + 'The backslashes before the quotes were removed: the file has plain " quotes, so copy them without a backslash.'))
+    for old, new, why in [(old_text, new_text, "")] + list(tries):
+        # The file's opening "{" or "[" glued onto the next line: '{"bluf": ...' for line 2.
+        head = old.lstrip()[:1]
+        if head in "{[" and head and old.lstrip()[1:2] not in ("", "\n", "\r") and new.lstrip().startswith(head):
+            tries.append((old.lstrip()[1:], new.lstrip()[1:], (why + " " if why else "") + f'The "{head}" at the start was left out: in the file it is on a line of its own.'))
     for old, new, why in tries:
         if old.strip() and text.count(old) == 1:
             return old, new, why
