@@ -223,6 +223,7 @@ function renderEngine() {
   const pill = $("engine-status");
   pill.className = `pill ${engine.state}`;
   const remote = state.data.remote_model || {};
+  $("remote-check").hidden = !remote.url;
   if (remote.state === "up") {
     pill.className = "pill ready";
     pill.textContent = `Ready · ${remote.model} (other computer)`;
@@ -233,6 +234,10 @@ function renderEngine() {
   const labels = { ready: `Ready · ${engine.model}`, starting: "Loading model…", failed: "Engine problem", stopped: "Engine stopped", paused: "Paused for a job" };
   pill.textContent = labels[engine.state] || engine.state;
   pill.title = engine.error || "";
+  // The other computer is set up but not answering: say so, in words (never by colour alone).
+  const away = remote.url && remote.state === "down";
+  $("remote-check").hidden = !remote.url;
+  if (away) { pill.textContent += " · other computer not connected"; pill.title = remote.error || "The other computer is not answering."; }
   const toggle = $("engine-toggle");
   toggle.textContent = engine.state === "ready" || engine.state === "starting" ? "Stop engine" : "Start engine";
   $("composer-hint").textContent = engine.error || (engine.state === "ready" ? "" : engine.state === "starting" ? "Starting the model… you can already type or talk." : "Start the engine to chat.");
@@ -1019,6 +1024,21 @@ function renderShareStatus() {
   }
   $("share-status").textContent = text;
 }
+async function checkRemoteNow(where) {
+  where.textContent = "Checking the other computer…";
+  try {
+    const result = await api("POST", "/api/remote-model/check");
+    where.textContent = result.summary;
+    const list = $("remote-steps");
+    list.replaceChildren(...(result.steps || []).map((step) => { const item = document.createElement("li"); item.textContent = `${step.ok ? "OK" : "Problem"}: ${step.detail}`; return item; }));
+    list.hidden = !(result.steps || []).length;
+    await refresh();
+    where.textContent = result.summary;
+  } catch (error) { where.textContent = error.message; }
+}
+$("remote-check").addEventListener("click", () => checkRemoteNow($("composer-hint")));
+$("remote-check-settings").addEventListener("click", () => checkRemoteNow($("remote-status")));
+
 function renderRemoteStatus() {
   const remote = state.data.remote_model || {};
   const key = state.data.model_key_set ? "A model key is set." : "No model key set.";
