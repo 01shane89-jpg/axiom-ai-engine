@@ -29,7 +29,7 @@ from uuid import uuid4
 
 from . import doctext
 from .fileio import atomic_write_bytes, atomic_write_json, is_link_or_junction
-from .safety import envelope_lines
+from .safety import envelope_lines, wrap_untrusted
 
 MODES = ("read", "draft", "code")
 DRAFTS_FOLDER = "AI drafts"
@@ -546,14 +546,57 @@ def _repair_copy(text: str, old_text: str, new_text: str) -> tuple[str, str, str
         tries.append((_drop_envelope(old_text), _drop_envelope(new_text), "The <<<BEGIN/END UNTRUSTED FILE CONTENT>>> lines were left out of old_text: they are not part of the file."))
     for old, new, why in list(tries) + [(old_text, new_text, "")]:
         if '\\"' in old:
-            tries.append((old.replace('\\"', '"'), new.replace('\\"', '"'), (why + " " if why else "") + 'The backslashes before the quotes were removed: the file has plain " quotes, so copy them without a backslash.'))
+            # Written as if inside a string: the line breaks may be escaped as well.
+            unescape = (lambda value: value.replace('\\"', '"').replace("\\n", "\n")) if "\n" not in old else (lambda value: value.replace('\\"', '"'))
+            tries.append((unescape(old), unescape(new), (why + " " if why else "") + 'The backslashes before the quotes were removed: the file has plain " quotes, so copy them without a backslash.'))
     for old, new, why in tries:
         if old.strip() and text.count(old) == 1:
             return old, new, why
+    for old, new, why in [(old_text, new_text, "")] + tries:
+        found = _match_ignoring_indent(text, old, new)
+        if found:
+            return found[0], found[1], (why + " " if why else "") + "The lines matched once the spaces at their starts were made the same as in the file."
     return None
 
+
+def _match_ignoring_indent(text: str, old_text: str, new_text: str) -> tuple[str, str] | None:
+    """old_text matched line by line ignoring the spaces at each line's start; exactly one
+    place in the file. new_text is moved by the same number of spaces as old_text's first line."""
+    wanted = old_text.split("\n")
+    if len(wanted) < 2 or not any(line.strip() for line in wanted):
+        return None
+    lines = text.split("\n")
+    bare = [line.lstrip(" \t") for line in lines]
+    goal = [line.lstrip(" \t") for line in wanted]
+    starts = [index for index in range(len(lines) - len(goal) + 1) if bare[index : index + len(goal)] == goal]
+    if len(starts) != 1:
+        return None
+    start = starts[0]
+    block = "\n".join(lines[start : start + len(goal)])
+    # Each indent old_text used maps to the file's indent on the same line (a model often
+    # doubles them: 2/4/2 for the file's 1/2/1); others move like the first line.
+    depth = {}
+    for mine, theirs in zip(wanted, lines[start : start + len(goal)]):
+        if mine.strip():
+            depth.setdefault(len(mine) - len(mine.lstrip(" \t")), theirs[: len(theirs) - len(theirs.lstrip(" \t"))])
+    shift = (len(lines[start]) - len(bare[start])) - (len(wanted[0]) - len(goal[0]))
+
+    def move(line: str) -> str:
+        if not line.strip():
+            return line
+        lead = len(line) - len(line.lstrip(" \t"))
+        if lead in depth:
+            return depth[lead] + line[lead:]
+        if shift >= 0:
+            return " " * shift + line
+        return line[min(-shift, lead):]
+
+    return block, "\n".join(move(line) for line in new_text.split("\n"))
+
+
 def _near_miss(text: str, old_text: str) -> str:
-    """Where the edit nearly matched, by line number only (never the file's words, which are untrusted).
+    """Where the edit nearly matched. The closest line is shown inside the untrusted-content wrapper,
+    as read_file shows it, because the model kept rebuilding the line from memory instead.
 
     It looks at the first line of old_text that is not in the file as written. Lines that are only
     brackets or punctuation are skipped: a block starting with "{" would otherwise point at line 1.
@@ -590,7 +633,8 @@ def _near_miss(text: str, old_text: str) -> str:
         if ratio > best:
             best, where = ratio, number
     if best >= 0.6:
-        return f" The closest line is {where}: read_file with start_line {where} and copy it exactly."
+        shown, _signals = wrap_untrusted(f"line {where}", lines[where - 1][:400])
+        return f" The closest line is {where}; it reads (as data):\n{shown}\nIf that is the line you meant, copy it exactly from there. If not, your old_text is not in the file: read it again."
     return " Read the file again first; it may have changed since you last read it."
 
 

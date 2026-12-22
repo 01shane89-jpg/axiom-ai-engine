@@ -202,7 +202,7 @@ def test_a_missed_block_points_at_the_wrong_line_not_at_its_opening_brace(parts,
     assert "line 5" in str(caught.value) and "quote marks" in str(caught.value)
     with pytest.raises(FolderError) as caught:
         files.edit_file(grant.id, "fill.json", '{\n "bluf": "Manila Bulletin reported a truce.",', "x")
-    assert "closest line is 2" in str(caught.value) and "Manila" not in str(caught.value)
+    assert "closest line is 2" in str(caught.value) and "<<<BEGIN UNTRUSTED FILE CONTENT from line 2" in str(caught.value)
 
 
 def test_a_missed_edit_names_a_comma_difference(parts, workspace):
@@ -240,3 +240,20 @@ def test_a_repair_that_matches_twice_is_still_a_miss(parts, workspace):
     with pytest.raises(FolderError):
         files.edit_file(grant.id, "fill.json", '{\\"a\\": 1},', "")
     assert (workspace / "fill.json").read_text(encoding="utf-8") == '{"a": 1},\n{"a": 1},\n'
+
+
+def test_an_edit_with_other_spaces_at_the_line_starts_matches_and_keeps_the_files_indent(parts, workspace):
+    registry, files, *_ = parts
+    (workspace / "fill.json").write_text('{\n "gaps": [\n  "a",\n  "b"\n ],\n "x": 1\n}\n', encoding="utf-8")
+    grant = registry.add(str(workspace), "code")
+    result = files.edit_file(grant.id, "fill.json", '  "gaps": [\n    "a",\n    "b"\n  ],', '  "gaps": [\n    "a"\n  ],')
+    assert (workspace / "fill.json").read_text(encoding="utf-8") == '{\n "gaps": [\n  "a"\n ],\n "x": 1\n}\n'
+    assert "spaces at their starts" in result["note"]
+
+
+def test_escaped_line_breaks_and_quotes_are_both_repaired(parts, workspace):
+    registry, files, *_ = parts
+    (workspace / "fill.json").write_text('{\n "gaps": [\n  "a"\n ]\n}\n', encoding="utf-8")
+    grant = registry.add(str(workspace), "code")
+    files.edit_file(grant.id, "fill.json", ' \\"gaps\\": [\\n  \\"a\\"\\n ]', ' \\"gaps\\": []')
+    assert (workspace / "fill.json").read_text(encoding="utf-8") == '{\n "gaps": []\n}\n'
