@@ -79,7 +79,11 @@ def test_harmless_steps_go_ahead_and_risky_ones_ask():
     do("press_keys", keys="Enter")
     assert len(ask.asked) == 3 and "Delete note" in ask.asked[0]
     do("press_keys", keys="Ctrl+S")
-    assert len(ask.asked) == 3
+    do("press_keys", keys="48 * 7 =")
+    assert len(ask.asked) == 3 and backend.done[-1] == ("keys", "notes.exe", "48*7=")
+    for keys in ("win+r", "alt+f4", "#", "e"):
+        with pytest.raises(DesktopError):
+            do("press_keys", keys=keys)
 
 
 def test_every_mode_asks_for_each_click_but_not_for_looking():
@@ -173,10 +177,13 @@ def test_locked_or_stopped_means_nothing_happens():
     assert backend.done == []
 
 
-def test_apps_and_websites():
+def test_apps_and_websites(monkeypatch):
+    monkeypatch.setattr("axiom_ai_engine.desktop.OPEN_SECONDS", 0.1)
     backend, ask, _, do = make()
-    do("open_app", name="word")
-    assert ask.asked == []
+    backend.launch = lambda app_id: backend.wins.insert(0, Window("", "Document1 - Word", "winword.exe", 20, 200))
+    opened = do("open_app", name="word")[0]
+    assert ask.asked == [] and opened["window"] in [row["window"] for row in do("list_windows")[0]["from_window"]]
+    assert "window" not in do("open_app", name="notepad")[0]  # nothing new appeared
     do("open_app", name="uninstall word")
     assert len(ask.asked) == 1
     with pytest.raises(DesktopError):
@@ -289,10 +296,11 @@ Add-Type -AssemblyName System.Windows.Forms
 $f = New-Object Windows.Forms.Form; $f.Text = 'Assist test form'; $f.Width = 420; $f.Height = 420
 $t = New-Object Windows.Forms.TextBox; $t.AccessibleName = 'Note'; $t.Text = 'milk'; $t.Top = 10; $t.Width = 300
 $p = New-Object Windows.Forms.TextBox; $p.AccessibleName = 'PIN'; $p.UseSystemPasswordChar = $true; $p.Text = 'hunter2'; $p.Top = 40
+$r = New-Object Windows.Forms.RichTextBox; $r.AccessibleName = 'Page'; $r.Top = 170; $r.Width = 300; $r.Height = 60
 $l = New-Object Windows.Forms.Label; $l.Text = 'waiting'; $l.Top = 70; $l.Width = 300
 $b = New-Object Windows.Forms.Button; $b.Text = 'Copy down'; $b.Top = 100; $b.Add_Click({ $l.Text = 'got ' + $t.Text })
 $s = New-Object Windows.Forms.Button; $s.Text = 'Send'; $s.Top = 130; $s.Add_Click({ $l.Text = 'SENT' })
-$f.Controls.AddRange(@($t, $p, $l, $b, $s)); [void]$f.ShowDialog()
+$f.Controls.AddRange(@($t, $p, $l, $b, $s, $r)); [void]$f.ShowDialog()
 """
 
 
@@ -324,6 +332,9 @@ def test_real_windows_form(tmp_path):
         assert "hunter2" not in json.dumps(seen) and "waiting" in seen["from_window"]["text"]
         ids = numbers(seen)
         do("type_text", control=ids["Note"], text=" and eggs")
+        do("type_text", control=ids["Page"], text="first line")
+        page = next(item for item in backend.read(target)[0] if item.name == "Page")
+        assert page.value.startswith("first line"), repr(page.value)
         do("press", control=ids["Copy down"])
         assert "got milk and eggs" in do("read_window", window=where)["from_window"]["text"]
         ids = numbers(do("read_window", window=where))

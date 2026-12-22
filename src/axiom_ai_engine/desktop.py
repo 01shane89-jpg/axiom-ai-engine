@@ -41,6 +41,7 @@ MAX_CONTROLS = 90
 MAX_TEXT_CHARS = 2500
 MAX_TYPE_CHARS = 20_000
 CALL_TIMEOUT = 25.0
+OPEN_SECONDS = 6.0
 
 
 class DesktopError(ValueError):
@@ -122,6 +123,8 @@ FREE_KEYS = {
     "ctrl+b", "ctrl+i", "ctrl+u", "ctrl+tab", "ctrl+home", "ctrl+end", "f5",
 }
 ASK_KEYS = {"enter", "ctrl+enter", "space", "delete", "ctrl+w", "ctrl+p"}
+# Sums for a calculator or numbers for a grid: these keys can't send or remove anything.
+DIGITS = re.compile(r"[0-9+\-*/.,=%]{1,40}")
 SEARCH_SITES = {"www.google.com", "google.com", "www.bing.com", "duckduckgo.com", "www.youtube.com"}
 
 
@@ -343,8 +346,8 @@ class Desktop:
 
     def _do_press_keys(self, backend: Backend, args: dict[str, Any], approve: Any, stop: Any) -> tuple[dict[str, Any], str]:
         combo = re.sub(r"\s+", "", str(args.get("keys") or "")).lower().replace("control+", "ctrl+").replace("escape", "esc").replace("return", "enter")
-        if combo not in FREE_KEYS | ASK_KEYS:
-            raise DesktopError("I can press: " + ", ".join(sorted(FREE_KEYS | ASK_KEYS)) + ".")
+        if combo not in FREE_KEYS | ASK_KEYS and not DIGITS.fullmatch(combo):
+            raise DesktopError("I can press numbers and sums like 48*7=, or: " + ", ".join(sorted(FREE_KEYS | ASK_KEYS)) + ". Use type_text for words.")
         window = self._window(str(args.get("window") or ""))
         self._check_focus(backend, window)
         self._ask(approve, f"Press {combo} in {friendly(window)}", friendly(window), risk_keys(combo) or ("it changes this computer's settings" if window.app in ASK_ALWAYS_APPS else ""))
@@ -378,8 +381,23 @@ class Desktop:
         name, app_id = match_app(wanted, backend.apps())
         self._ask(approve, f"Open {name}", name, "it adds, removes or updates software" if re.search(r"install|setup|update", name, re.I) else "", step=False)
         self._ready(stop)
+        before = {window.handle for window in backend.windows()}
         backend.launch(app_id)
-        return {"ok": True, "opened": name, "note": "It may take a few seconds. Call list_windows to find it."}, f"Opened {name}"
+        opened: list[Window] = []
+
+        def appeared() -> bool:
+            opened[:] = [window for window in backend.windows() if window.handle not in before and window.pid != os.getpid()]
+            return bool(opened) or (stop is not None and stop.is_set())
+
+        wait_until(appeared, OPEN_SECONDS, 0.25)
+        result: dict[str, Any] = {"ok": True, "opened": name}
+        # Name the window only when there is no doubt which one is new.
+        if len(opened) == 1 and not self._off_limits(opened[0]):
+            result["window"] = self._id_for(opened[0].handle)
+            result["note"] = "Use this window id with read_window."
+        else:
+            result["note"] = "Call list_windows to find its window. It may have been open already."
+        return result, f"Opened {name}"
 
     def _do_open_website(self, backend: Backend, args: dict[str, Any], approve: Any, stop: Any) -> tuple[dict[str, Any], str]:
         url = clean_url(args.get("url", ""))
@@ -422,7 +440,7 @@ DESKTOP_SPECS = [
     _spec("read_window", "Read a window: its text, and its buttons, boxes and links as numbered controls. Do this before clicking or typing, and again afterwards to check.", {"window": _WINDOW, "find": {"type": "string", "description": "Only controls whose name contains this word."}}),
     _spec("press", "Click a button, link, tab, checkbox, menu or list item by its number.", {"control": _CONTROL}, ["control"]),
     _spec("type_text", "Type text in a box or document by its number. Adds after what is there; replace true swaps it out. Never sends anything.", {"control": _CONTROL, "text": {"type": "string"}, "replace": {"type": "boolean"}}, ["control", "text"]),
-    _spec("press_keys", "Press one key or shortcut in a window, like ctrl+s, tab, pagedown or enter.", {"keys": {"type": "string"}, "window": _WINDOW}, ["keys"]),
+    _spec("press_keys", "Press one key or shortcut in a window, like ctrl+s, tab, pagedown or enter, or a run of digits and signs like 48*7=.", {"keys": {"type": "string"}, "window": _WINDOW}, ["keys"]),
     _spec("scroll", "Scroll a window one page.", {"direction": {"type": "string", "enum": ["up", "down"]}, "window": _WINDOW}, ["direction"]),
     _spec("switch_window", "Bring a window to the front. Only when the person wants to see it.", {"window": _WINDOW}, ["window"]),
     _spec("open_app", "Open an app from the Start menu by name.", {"name": {"type": "string"}}, ["name"]),

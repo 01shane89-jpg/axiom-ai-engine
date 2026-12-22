@@ -13,7 +13,7 @@ import time
 from ctypes import wintypes
 from typing import Any
 
-from .desktop import BROWSERS, TERMINAL_NAME, Control, DesktopError, Window, wait_until
+from .desktop import BROWSERS, DIGITS, TERMINAL_NAME, Control, DesktopError, Window, wait_until
 
 KINDS = {
     50000: "button", 50002: "checkbox", 50003: "drop-down", 50004: "box", 50005: "link", 50007: "list item", 50011: "menu item",
@@ -156,6 +156,19 @@ class WindowsBackend:
     def read(self, window: Window) -> tuple[list[Control], str]:
         if window.minimized:
             raise DesktopError("That window is minimized. Use switch_window first if the person wants it open.")
+        controls, text = self._read_once(window)
+        if window.app in BROWSERS:
+            # A page that is still loading shows only part of itself: read until two reads agree.
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline:
+                size = (len(controls), len(text))
+                time.sleep(0.4)
+                controls, text = self._read_once(window)
+                if size == (len(controls), len(text)) and self.address(window):
+                    break
+        return controls, text
+
+    def _read_once(self, window: Window) -> tuple[list[Control], str]:
         properties = (P_TYPE, P_NAME, P_ENABLED, P_PASSWORD, P_VALUE, P_READONLY)
         found = self._find(self._element(window), [(P_OFFSCREEN, False)], properties)
         controls: list[Control] = []
@@ -253,12 +266,15 @@ class WindowsBackend:
         pattern = self._pattern(control.ref, VALUE)
         if pattern is not None and not pattern.IsReadOnly:
             before = str(pattern.Value or "")
+            if not before.strip("\r\n"):
+                before = ""  # an empty document reads as one line break
             wanted = text if replace else before + text
             try:
                 pattern.SetValue(wanted, 0.1)
             except Exception:  # noqa: BLE001  - some boxes say yes and then refuse
                 pass
             after = str(pattern.Value or "")
+            after = after if after.strip("\r\n") else ""
             if after != before or wanted == before:
                 return
         self._take_over(window)
@@ -326,6 +342,12 @@ class WindowsBackend:
     def keys(self, window: Window, combo: str) -> None:
         self._take_over(window)
         self._safe_focus(window)
+        if DIGITS.fullmatch(combo):
+            for char in combo:
+                self._safe_focus(window)
+                self.auto.SendUnicodeChar(char)
+                time.sleep(0.03)
+            return
         self.auto.SendKeys(KEY_CODES.get(combo) or "{Ctrl}" + combo.removeprefix("ctrl+"), 0, 0.1)
 
     # ---- opening things ------------------------------------------------------------------
