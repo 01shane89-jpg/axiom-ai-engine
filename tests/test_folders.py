@@ -171,7 +171,7 @@ def test_engine_wrapper_lines_are_never_written_into_files(parts, workspace):
 
 def test_read_from_a_line(parts, workspace):
     registry, files, *_ = parts
-    (workspace / "many.txt").write_text("".join(f"row {n}\n" for n in range(1, 1001)), encoding="utf-8")
+    (workspace / "many.txt").write_bytes("".join(f"row {n}\n" for n in range(1, 1001)).encode())
     grant = registry.add(str(workspace), "read")
     part = files.read_file(grant.id, "many.txt", max_bytes=60, start_line=10)
     assert part["text"].startswith("row 10\n") and part["text"].endswith("\n") and part["first_line"] == 10
