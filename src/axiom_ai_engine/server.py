@@ -32,6 +32,7 @@ from .engine import EngineError, EngineManager, list_external_models
 from .folders import FileTools, FolderError, FolderRegistry
 from .avatar import AvatarError, AvatarStore
 from .face_live import FaceError, LiveFace
+from .guard import Guard, GuardError, safe_reply
 from .hardware import detect
 from .jobs import GpuArbiter, Handler, JobError, JobQueue
 from .llm import ChatClient, LLMError
@@ -93,6 +94,32 @@ def _compact_history(history: list[dict[str, Any]], limit: int = 4000) -> list[d
     return result[-200:]
 
 
+# What still works while the app is locked (safe mode, see guard.py). Everything else
+# answers 423 until the owner unlocks with the PIN. "<chat>" and "<run>" routes are also
+# limited to chats started in safe mode.
+LOCKED_ROUTES: list[tuple[str, re.Pattern[str], str]] = [
+    (method, re.compile(f"^{pattern}$"), scope)
+    for method, pattern, scope in [
+        ("GET", "/api/state", ""),
+        ("GET", "/api/guard", ""),
+        ("POST", "/api/guard/unlock", ""),
+        ("POST", "/api/guard/lock", ""),
+        ("GET", "/api/avatar", ""),
+        ("GET", "/api/face/(status|still|idle|frames)", ""),
+        ("POST", "/api/face/(start|begin|end|cancel|clock)", ""),
+        ("POST", "/api/engine/start", ""),
+        ("GET", "/api/voice/(status|voices)", ""),
+        ("POST", "/api/voice/(transcribe|warm|stop|speak)", ""),
+        ("POST", "/api/conversations", ""),
+        ("GET", "/api/conversations/(?P<conversation_id>c[0-9a-f]{12})", "chat"),
+        ("POST", "/api/conversations/(?P<conversation_id>c[0-9a-f]{12})", "chat"),
+        ("POST", "/api/conversations/(?P<conversation_id>c[0-9a-f]{12})/messages", "chat"),
+        ("GET", "/api/runs/(?P<run_id>r[0-9a-f]{12})/events", "run"),
+        ("POST", "/api/runs/(?P<run_id>r[0-9a-f]{12})/stop", "run"),
+    ]
+]
+
+
 class Services:
     def __init__(self, home: Path, *, client_factory: Callable[[str, str, dict[str, Any]], ChatClient] | None = None, job_handlers: dict[str, Handler] | None = None) -> None:
         self.home = home
@@ -105,6 +132,7 @@ class Services:
         self.avatar = AvatarStore(home)
         self.face = LiveFace(home)
         self.conversations = ConversationStore(home)
+        self.guard = Guard(home)
         self.projects = ProjectStore(home)
         self.memory = MemoryStore(home, vault)
         self.brain = FileIndex(home, self.folders, vault)
@@ -239,7 +267,26 @@ class Services:
         return self._hardware
 
     def state(self) -> dict[str, Any]:
+        if self.guard.locked():
+            # Locked (safe mode): only what a chat in safe mode needs. No other chats,
+            # folders, memory, projects or jobs.
+            return {
+                "app": APP_NAME,
+                "version": __version__,
+                "settings": self.settings.load(),
+                "engine": self.engine.status(),
+                "models": [],
+                "folders": [],
+                "conversations": self._with_working([chat for chat in self.conversations.list() if chat.get("safe")]),
+                "projects": [],
+                "memory": "",
+                "brain": {"available": False},
+                "jobs": [],
+                "switching": dict(self.switching),
+                "guard": self.guard.status(),
+            }
         return {
+            "guard": self.guard.status(),
             "app": APP_NAME,
             "version": __version__,
             "settings": self.settings.load(),
@@ -341,6 +388,9 @@ class Services:
         if self.engine.status()["state"] != "ready":
             raise ApiError(409, "Start the engine first (top right).")
         settings = self.settings.load()
+        safe = bool(conversation.get("safe"))
+        if self.guard.locked() and not safe:
+            raise ApiError(423, "Ask a grown-up to unlock Sam for this chat.")
         with self._lock:
             active = self.active_by_conversation.get(conversation_id)
             if active and not self.runs[active].done:
@@ -349,6 +399,8 @@ class Services:
             self.runs[run.id] = run
             self.active_by_conversation[conversation_id] = run.id
         client = self.client_factory(self.engine.base_url, self.engine.model_name or "local", settings)
+        if safe:
+            return self._start_safe_turn(run, conversation, text, client, settings, voice)
         def remember(fact: str, scope: str) -> str:
             # Facts are the person's own corrections; only their length goes in the log.
             saved = self.memory.add(fact) if scope == "always" else self.conversations.add_memory(conversation_id, fact)
@@ -370,15 +422,41 @@ class Services:
         thread.start()
         return run
 
+    def _start_safe_turn(self, run: Run, conversation: dict[str, Any], text: str, client: Any, settings: dict[str, Any], voice: bool) -> Run:
+        """Safe mode: no tools, no streaming; the answer is checked before it is shown."""
+        conversation_id = conversation["id"]
+        history = list(conversation.get("history") or [])
+        self.audit.record("turn_started", run_id=run.id, conversation_id=conversation_id, chars=len(text), voice=voice, safe=True)
+
+        def work() -> None:
+            run.emit("started")
+            answer, how = safe_reply(client, history, text, name=(settings.get("assistant_name") or "Sam"), danger_text=self.guard.danger_text())
+            run.final = answer
+            run.emit("final", text=answer)
+            with run._cond:
+                run.done = True
+                run._cond.notify_all()
+            run.emit("done")
+            turn = {"run_id": run.id, "user": text, "final": answer, "events": [], "safe": how}
+            new_history = [*history, {"role": "user", "content": text}, {"role": "assistant", "content": answer}]
+            self.conversations.save_turn(conversation_id, turn, _compact_history(new_history))
+            # Only how the answer was made goes in the log, never the words.
+            self.audit.record("turn_finished", run_id=run.id, conversation_id=conversation_id, safe=how)
+
+        threading.Thread(target=work, name="safe-turn", daemon=True).start()
+        return run
+
     def prime_chat(self, conversation_id: str, *, voice: bool = True) -> threading.Thread | None:
         """Have the model read this chat's instructions and history now, in the background,
         so the first spoken question only needs its own words read (measured on the
         laptop: first word after 6.5 s cold, 0.08 s with the chat already read)."""
-        if self.engine.status()["state"] != "ready":
+        if self.engine.status()["state"] != "ready" or self.guard.locked():
             return None
         try:
             conversation = self.conversations.get(conversation_id)
         except KeyError:
+            return None
+        if conversation.get("safe"):
             return None
         if self.active_by_conversation.get(conversation_id) and not self.runs[self.active_by_conversation[conversation_id]].done:
             return None
@@ -401,6 +479,22 @@ class Services:
         thread.start()
         return thread
 
+    def allowed_while_locked(self, method: str, path: str) -> bool:
+        for route_method, pattern, scope in LOCKED_ROUTES:
+            match = pattern.match(path) if route_method == method else None
+            if not match:
+                continue
+            try:
+                if scope == "chat":
+                    return bool(self.conversations.get(match["conversation_id"]).get("safe"))
+                if scope == "run":
+                    run = self.runs.get(match["run_id"])
+                    return run is not None and bool(self.conversations.get(run.conversation_id).get("safe"))
+            except KeyError:
+                return False
+            return True
+        return False
+
     def run(self, run_id: str) -> Run:
         run = self.runs.get(run_id)
         if run is None:
@@ -416,6 +510,44 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
             routes.append((method, re.compile(f"^{pattern}$"), function))
             return function
         return register
+
+    @route("GET", "/api/guard")
+    def guard_status(body: dict, query: dict) -> Any:
+        return services.guard.status()
+
+    @route("POST", "/api/guard/unlock")
+    def guard_unlock(body: dict, query: dict) -> Any:
+        try:
+            services.guard.unlock(str(body.get("pin") or ""))
+        except GuardError as error:
+            services.audit.record("guard_unlock_failed")
+            raise ApiError(403, str(error)) from error
+        services.audit.record("guard_unlocked")
+        return services.guard.status()
+
+    @route("POST", "/api/guard/lock")
+    def guard_lock(body: dict, query: dict) -> Any:
+        services.guard.lock()
+        services.audit.record("guard_locked")
+        return services.guard.status()
+
+    @route("POST", "/api/guard/on")
+    def guard_on(body: dict, query: dict) -> Any:
+        try:
+            services.guard.turn_on(str(body.get("pin") or ""), idle_minutes=body.get("idle_minutes", 30))
+        except GuardError as error:
+            raise ApiError(400, str(error)) from error
+        services.audit.record("guard_turned_on")
+        return services.guard.status()
+
+    @route("POST", "/api/guard/off")
+    def guard_off(body: dict, query: dict) -> Any:
+        try:
+            services.guard.turn_off(str(body.get("pin") or ""))
+        except GuardError as error:
+            raise ApiError(403, str(error)) from error
+        services.audit.record("guard_turned_off")
+        return services.guard.status()
 
     @route("GET", "/api/state")
     def get_state(body: dict, query: dict) -> Any:
@@ -682,6 +814,8 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
 
     @route("POST", "/api/conversations")
     def new_conversation(body: dict, query: dict) -> Any:
+        if services.guard.locked():
+            return services.conversations.create(safe=True)
         return services.conversations.create(project_id=project_or_none(body.get("project_id")))
 
     @route("POST", "/api/conversations/(?P<conversation_id>c[0-9a-f]{12})")
@@ -969,6 +1103,12 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
             if not hmac.compare_digest(supplied.encode("utf-8"), token.encode("utf-8")):
                 self._json(HTTPStatus.FORBIDDEN, {"error": "Missing or wrong session token."})
                 return
+            if services.guard.locked():
+                if not services.allowed_while_locked(method, parts.path):
+                    self._json(423, {"error": "Sam is locked in safe mode. Ask a grown-up to unlock her.", "locked": True})
+                    return
+            else:
+                services.guard.seen()
             body: dict[str, Any] = {}
             raw = RAW_UPLOAD_ROUTES.get(parts.path) if method == "POST" else None
             if raw is not None:

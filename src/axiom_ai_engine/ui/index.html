@@ -73,6 +73,8 @@
         <button id="speak-toggle" class="ghost" type="button" aria-pressed="false" title="Read answers out loud">Voice replies off</button>
         <label for="model-picker" class="sr-only">Model</label>
         <select id="model-picker" class="model-picker" title="Pick the model the engine runs"><option value="">Pick a model…</option></select>
+        <span id="safe-pill" class="pill safe" hidden title="Sam is in kids' safe mode">Safe mode</span>
+        <button id="guard-toggle" class="ghost" type="button" hidden>Unlock</button>
         <span id="engine-status" class="pill" role="status">Engine stopped</span>
         <button id="engine-toggle" class="primary" type="button">Start engine</button>
       </div>
@@ -119,6 +121,16 @@
     </div>
   </aside>
 </div>
+
+<dialog id="unlock-dialog" aria-labelledby="unlock-title">
+  <form method="dialog" id="unlock-form">
+    <h2 id="unlock-title">Unlock Sam</h2>
+    <p class="hint">Sam is in kids' safe mode. Enter the PIN to use everything.</p>
+    <label>PIN<input id="unlock-pin" type="password" inputmode="numeric" autocomplete="current-password" maxlength="12"></label>
+    <p id="unlock-error" class="error" role="alert"></p>
+    <div class="dialog-actions"><button value="cancel" class="ghost" formnovalidate>Cancel</button><button id="unlock-go" class="primary" value="default">Unlock</button></div>
+  </form>
+</dialog>
 
 <div id="chat-menu" class="chat-menu" role="menu" aria-label="Chat actions" hidden></div>
 <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
@@ -286,6 +298,22 @@
       </label>
       <span class="row end"><span id="face-status" class="hint"></span><button id="face-save" type="button" class="ghost">Save live face</button></span>
       <p id="face-error" class="error" role="alert"></p>
+    </section>
+    <section class="card" id="guard-card">
+      <h3>Kids' safe mode</h3>
+      <p class="hint">With safe mode on, Sam opens locked. Anyone using her gets safe mode: she never gives advice, always encourages them to talk with their parents, uses no files or web, and every answer is checked before it is shown. Your chats, folders, memory and settings stay hidden until you unlock with your PIN. She locks again when the app restarts, when you press Lock, or after the minutes below with nothing done.</p>
+      <div id="guard-off-box">
+        <label>PIN (4 to 12 digits)<input id="guard-pin" type="password" inputmode="numeric" autocomplete="new-password" maxlength="12"></label>
+        <label>PIN again<input id="guard-pin2" type="password" inputmode="numeric" autocomplete="new-password" maxlength="12"></label>
+        <label>Lock again after this many minutes with nothing done<input id="guard-idle" type="number" min="1" max="1440" value="30"></label>
+        <span class="row end"><button id="guard-turn-on" type="button" class="primary">Turn on safe mode</button></span>
+      </div>
+      <div id="guard-on-box" hidden>
+        <p><b>Safe mode is on.</b> <span id="guard-idle-text"></span></p>
+        <label>Your PIN, to turn it off<input id="guard-off-pin" type="password" inputmode="numeric" autocomplete="current-password" maxlength="12"></label>
+        <span class="row end"><button id="guard-turn-off" type="button" class="danger">Turn off safe mode</button></span>
+      </div>
+      <p id="guard-error" class="error" role="alert"></p>
     </section>
     <p id="settings-error" class="error" role="alert"></p>
     <div class="dialog-actions"><button value="cancel" class="ghost" formnovalidate>Close</button><button id="settings-save" class="primary" value="default">Save</button></div>
