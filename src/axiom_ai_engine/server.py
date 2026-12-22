@@ -510,6 +510,21 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
         face_call(lambda: services.face.clock(session, seconds))
         return {"ok": True}
 
+    @route("POST", "/api/face/report")
+    def face_report(body: dict, query: dict) -> Any:
+        # How well her voice and face kept together in one reply: numbers only, kept in
+        # face-sync.log in the data folder for checking lip sync.
+        session = face_session(body, query)
+        fields = ("speaking", "held", "worstLag", "stalls", "stalledMs")
+        values = {}
+        for name in fields:
+            value = body.get(name, 0)
+            if not isinstance(value, int) or isinstance(value, bool) or not 0 <= value <= 10**7:
+                raise ApiError(400, f"{name} must be a whole number.")
+            values[name] = value
+        services.face.log_sync(session, values)
+        return {"ok": True}
+
     @route("GET", "/api/face/frames")
     def face_frames(body: dict, query: dict) -> Any:
         session = face_session({}, query)

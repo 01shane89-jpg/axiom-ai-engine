@@ -1680,7 +1680,7 @@ async function runSpeech(token) {
     if (live()) alertInline(`Could not speak the answer: ${error.message}`);
   } finally {
     if (face) AxiomSam.endReply(face);
-    if (live()) { voice.speaking = false; $("stop-speaking").hidden = true; AxiomSam.caption("", ""); AxiomSam.setMode("idle"); }
+    if (live()) { voice.speaking = false; $("stop-speaking").hidden = true; AxiomSam.caption("", ""); AxiomSam.setMode("idle"); AxiomSam.report(); }
   }
 }
 

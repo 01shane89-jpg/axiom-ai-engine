@@ -267,3 +267,13 @@ def test_end_can_come_before_the_last_piece_arrives(home, runtime):
 def test_end_rejects_a_bad_piece_count(app):  # noqa: F811
     server, *_ = app
     assert call(server, "POST", "/api/face/end", {"session": "f" + "0" * 16, "pieces": "all"})[0] == 400
+
+
+def test_sync_report_is_numbers_only(app):  # noqa: F811
+    server, services, _ = app
+    session = "f" + "1" * 16
+    assert call(server, "POST", "/api/face/report", {"session": session, "speaking": 250, "held": 3, "worstLag": 2, "stalls": 1, "stalledMs": 400})[0] == 200
+    line = json.loads((services.home / "face-sync.log").read_text().splitlines()[-1])
+    assert line["stalls"] == 1 and line["speaking"] == 250 and line["session"] == session
+    assert call(server, "POST", "/api/face/report", {"session": session, "held": "lots"})[0] == 400
+    assert call(server, "POST", "/api/face/report", {"session": "x", "held": 1})[0] == 400
