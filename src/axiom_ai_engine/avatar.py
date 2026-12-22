@@ -1,4 +1,7 @@
-"""The avatar picture: one image the user chose, kept in the app's data folder.
+"""The avatar pictures: images the user chose, kept in the app's data folder.
+
+Two slots: "picture" (her face, looking straight ahead) and "fullbody" (all of her, shown
+when the Sam panel is switched to full body).
 
 The picture is never part of the app's code (the repository is public), it stays on this
 computer. Only PNG, JPEG and WebP files up to 8 MB are taken, checked by their first bytes,
@@ -11,6 +14,7 @@ from pathlib import Path
 
 MAX_PICTURE_BYTES = 8 * 1024 * 1024
 KINDS = {"png": "image/png", "jpg": "image/jpeg", "webp": "image/webp"}
+SLOTS = ("picture", "fullbody")
 
 
 class AvatarError(Exception):
@@ -31,16 +35,22 @@ class AvatarStore:
     def __init__(self, home: Path) -> None:
         self.folder = home / "avatar"
 
-    def _current(self) -> Path | None:
+    @staticmethod
+    def _slot(slot: str) -> str:
+        if slot not in SLOTS:
+            raise ValueError(f"unknown avatar slot {slot!r}")
+        return slot
+
+    def _current(self, slot: str = "picture") -> Path | None:
         for kind in KINDS:
-            path = self.folder / f"picture.{kind}"
+            path = self.folder / f"{self._slot(slot)}.{kind}"
             if path.is_file():
                 return path
         return None
 
-    def load(self) -> dict[str, str | None]:
+    def load(self, slot: str = "picture") -> dict[str, str | None]:
         """The picture as a data: URL (the page only loads images from itself or data:)."""
-        path = self._current()
+        path = self._current(slot)
         if path is None:
             return {"picture": None}
         data = path.read_bytes()
@@ -49,7 +59,7 @@ class AvatarStore:
             return {"picture": None}
         return {"picture": f"data:{KINDS[kind]};base64,{base64.b64encode(data).decode('ascii')}"}
 
-    def set_from(self, source: str) -> str:
+    def set_from(self, source: str, slot: str = "picture") -> str:
         """Copy the chosen file in. Returns its kind."""
         path = Path(str(source or "").strip().strip('"'))
         if not str(path) or not path.is_file():
@@ -61,10 +71,10 @@ class AvatarStore:
         if kind is None:
             raise AvatarError("That file is not a PNG, JPEG or WebP picture.")
         self.folder.mkdir(parents=True, exist_ok=True)
-        self.remove()
-        (self.folder / f"picture.{kind}").write_bytes(data)
+        self.remove(slot)
+        (self.folder / f"{self._slot(slot)}.{kind}").write_bytes(data)
         return kind
 
-    def remove(self) -> None:
+    def remove(self, slot: str = "picture") -> None:
         for kind in KINDS:
-            (self.folder / f"picture.{kind}").unlink(missing_ok=True)
+            (self.folder / f"{self._slot(slot)}.{kind}").unlink(missing_ok=True)

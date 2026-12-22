@@ -2034,6 +2034,20 @@ $("avatar-remove").addEventListener("click", async () => {
 });
 loadAvatarPicture();
 
+// Her full-body picture, for the full body switch in her panel.
+async function loadBodyPicture() {
+  try { const result = await api("GET", "/api/avatar/fullbody"); AxiomSam.setFigure(result.picture); } catch (error) { /* shoulders up only */ }
+}
+$("avatar-body-use").addEventListener("click", async () => {
+  $("avatar-error").textContent = "";
+  try { const result = await api("POST", "/api/avatar/fullbody", { path: $("avatar-body-path").value }); AxiomSam.setFigure(result.picture); $("avatar-body-path").value = ""; }
+  catch (error) { $("avatar-error").textContent = error.message; }
+});
+$("avatar-body-remove").addEventListener("click", async () => {
+  $("avatar-error").textContent = "";
+  try { await api("DELETE", "/api/avatar/fullbody"); AxiomSam.setFigure(null); } catch (error) { $("avatar-error").textContent = error.message; }
+});
+
 // ---- Sam: the live face panel and the conversation stage ---------------------------
 // Conversation mode shows Sam big, over the chat, when her live face is on.
 function showStage(on) {
@@ -2071,6 +2085,7 @@ $("face-save").addEventListener("click", async () => {
 });
 $("open-settings").addEventListener("click", fillFaceSettings);
 AxiomSam.mount();
+loadBodyPicture();
 // ---- kids' safe mode (see guard.py) -------------------------------------------------
 // Locked: only safe chats show, and the owner's tools are hidden. The server enforces
 // all of it; this only keeps the page tidy and offers the PIN box.

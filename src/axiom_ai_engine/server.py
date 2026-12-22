@@ -125,6 +125,7 @@ LOCKED_ROUTES: list[tuple[str, re.Pattern[str], str]] = [
         ("POST", "/api/guard/unlock", ""),
         ("POST", "/api/guard/lock", ""),
         ("GET", "/api/avatar", ""),
+        ("GET", "/api/avatar/fullbody", ""),
         ("GET", "/api/face/(status|still|idle|frames)", ""),
         ("POST", "/api/face/(start|begin|end|cancel|clock)", ""),
         ("POST", "/api/engine/start", ""),
@@ -784,6 +785,26 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
         services.avatar.remove()
         services.audit.record("avatar_picture_removed")
         return services.avatar.load()
+
+    # Her full-body picture, shown when the Sam panel is switched to full body.
+    @route("GET", "/api/avatar/fullbody")
+    def get_avatar_fullbody(body: dict, query: dict) -> Any:
+        return services.avatar.load("fullbody")
+
+    @route("POST", "/api/avatar/fullbody")
+    def set_avatar_fullbody(body: dict, query: dict) -> Any:
+        try:
+            kind = services.avatar.set_from(str(body.get("path") or ""), "fullbody")
+        except AvatarError as error:
+            raise ApiError(400, str(error)) from error
+        services.audit.record("avatar_fullbody_set", kind=kind)
+        return services.avatar.load("fullbody")
+
+    @route("DELETE", "/api/avatar/fullbody")
+    def remove_avatar_fullbody(body: dict, query: dict) -> Any:
+        services.avatar.remove("fullbody")
+        services.audit.record("avatar_fullbody_removed")
+        return services.avatar.load("fullbody")
 
     def face_session(body: dict, query: dict) -> str:
         value = body.get("session") if body else (query.get("session") or [""])[0]
