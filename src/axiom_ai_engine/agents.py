@@ -24,6 +24,7 @@ Safety, whichever agent acts:
 from __future__ import annotations
 
 import json
+import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -612,7 +613,13 @@ class AgentTeam:
                 # made the server re-read the whole prompt: 8705 tokens, 3.4 s on the laptop). A
                 # server that ignores that still gets a call with no tools at all.
                 reply = call(tools, no_calls=True)
-                if reply["tool_calls"]:
+                # A model that can't call a tool may still write one out as text ("<tool_call>
+                # <function=read_file ..."). That is not an answer: cut it off, and if nothing is left,
+                # ask once with no tools at all.
+                cut = re.search(r"<tool_call>|<function=", reply["content"] or "")
+                if cut:
+                    reply = {**reply, "content": reply["content"][: cut.start()].rstrip()}
+                if reply["tool_calls"] or not (reply["content"] or "").strip():
                     reply = call([])
             assistant: dict[str, Any] = {"role": "assistant", "content": reply["content"]}
             if reply["tool_calls"]:

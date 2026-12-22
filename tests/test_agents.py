@@ -346,3 +346,17 @@ def test_each_model_call_records_where_the_time_went_without_words(parts, home):
     assert call["first_text_ms"] is not None and call["tool_calls"] == 0
     log = (home / "audit.jsonl").read_text(encoding="utf-8")
     assert "PRIVATE-ANSWER-WORDS" not in log and "PRIVATE-QUESTION" not in log
+
+
+def test_a_tool_call_written_as_text_on_the_last_step_is_not_the_answer(parts, workspace):
+    registry, *_ = parts
+    grant = registry.add(str(workspace), "read")
+    leaked = answer('<tool_call>\n<function=read_file>\n<parameter=path>fill.json</parameter>\n</function>\n</tool_call>')
+    client = ScriptedClient([tool_call("list_folder", call_id=str(i), folder_id=grant.id) for i in range(3)] + [leaked, answer("Here is where it stands.")])
+    run = Run("c000000000000")
+    _finish(make_team(parts, client, max_steps_per_turn=3), run)
+    assert run.final == "Here is where it stands." and client.calls[-1]["tools"] == []
+    kept = ScriptedClient([tool_call("list_folder", call_id=str(i), folder_id=grant.id) for i in range(3)] + [answer("Two fixes are left. <tool_call> <function=read_file")])
+    run = Run("c000000000001")
+    _finish(make_team(parts, kept, max_steps_per_turn=3), run)
+    assert run.final == "Two fixes are left." and len(kept.calls) == 4
