@@ -1610,13 +1610,14 @@ function addSpeech(text) {
   speechQueue.wake?.();
 }
 
-// The first piece of an answer, cut short so her voice starts quickly: after the first
+// The first piece of an answer, cut short so her voice starts quickly (but about 3 s or
+// more: her face needs that much sound before it shows a first frame): after the first
 // sentence, colon or semicolon (answers often open "Here are three tips:"), else at a
 // comma, else at a word near 160 characters.
 function firstSentence(text) {
   text = text || "";
   if (text.length <= 160) return [text];
-  const cut = /^(.{12,200}?[.!?:;])\s+(\S.*)$/s.exec(text) || /^(.{40,160}?,)\s+(\S.*)$/s.exec(text);
+  const cut = /^(.{40,200}?[.!?:;])\s+(\S.*)$/s.exec(text) || /^(.{50,160}?,)\s+(\S.*)$/s.exec(text);
   if (cut) return [cut[1], cut[2]];
   const space = text.lastIndexOf(" ", 160);
   return space > 60 ? [text.slice(0, space), text.slice(space + 1)] : [text];

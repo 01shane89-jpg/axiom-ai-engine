@@ -150,7 +150,7 @@ const AxiomSam = (() => {
 
   // Before a piece plays: wait (briefly) until her first frames for it are ready, so the
   // sound never starts ahead of her mouth.
-  async function ready(faceStart, waitMs = 2500) {
+  async function ready(faceStart, waitMs = 4000) {
     if (faceStart == null || !view.session) return;
     const until = performance.now() + waitMs;
     while (view.session && view.after < faceStart + 4 && performance.now() < until) await new Promise((resolve) => setTimeout(resolve, 40));
