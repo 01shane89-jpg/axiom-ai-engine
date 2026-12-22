@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="axiom-token" content="__AXIOM_TOKEN__">
+<title>Axiom AI Engine assist</title>
+<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/assist.css">
+<link rel="icon" href="data:,">
+</head>
+<body class="assist">
+<header class="a-head pywebview-drag-region">
+  <img id="a-face" class="a-face" src="/logo.png" alt="">
+  <div class="a-who"><strong id="a-name">Sam</strong><span id="a-status" class="a-status" role="status">Starting…</span></div>
+  <button id="a-fold" class="a-icon" type="button" aria-expanded="true" aria-label="Fold" title="Fold to a small bar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 14l6-6 6 6"/></svg></button>
+  <button id="a-gear" class="a-icon" type="button" aria-expanded="false" aria-label="Assist settings" title="Assist settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg></button>
+  <button id="a-close" class="a-icon" type="button" aria-label="Leave assist mode" title="Leave assist mode and open the full app"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+</header>
+<section id="a-settings" class="a-settings" aria-label="Assist settings" hidden>
+  <fieldset><legend>Side of the screen</legend>
+    <label><input type="radio" name="side" value="left"> Left</label>
+    <label><input type="radio" name="side" value="right"> Right</label></fieldset>
+  <fieldset><legend>Ask me before</legend>
+    <label><input type="radio" name="autonomy" value="risky"> Risky steps (send, delete, buy, install…)</label>
+    <label><input type="radio" name="autonomy" value="every"> Every click and all typing</label></fieldset>
+  <label class="a-check"><input id="a-need-name" type="checkbox"> <span>Only act when I say her name</span></label>
+  <label for="a-blocked">Keep out of these windows and websites</label>
+  <textarea id="a-blocked" rows="3" placeholder="For example: mybank, payroll"></textarea>
+  <label for="a-risky">High-risk websites she never opens</label>
+  <textarea id="a-risky" rows="3" placeholder="Endings or addresses, like .example, bad.example"></textarea>
+  <p class="a-hint">Always off limits: password boxes, password managers, terminals and system tools.</p>
+  <p id="a-settings-error" class="a-error" role="alert"></p>
+  <button id="a-save" class="primary" type="button">Save</button>
+</section>
+<main id="a-log" class="a-log" aria-live="polite">
+  <p id="a-empty" class="a-hint">Say “<span data-name>Sam</span>, …” or type. She can open apps, read the window you're in, click and type. Say “stop” to stop her.</p>
+</main>
+<div id="a-asks" class="a-asks" aria-live="assertive"></div>
+<section id="a-locked" class="a-locked" hidden><p>Sam is locked. Unlock her in the full app to use assist mode.</p><button id="a-open" class="primary" type="button">Open the full app</button></section>
+<form id="a-form" class="a-form">
+  <button id="a-mic" class="a-mic" type="button" aria-pressed="false" aria-label="Listen" title="Turn listening on or off"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
+  <label for="a-input" class="sr-only">Tell her what to do</label>
+  <input id="a-input" type="text" autocomplete="off" placeholder="Or type here">
+  <button id="a-send" class="primary" type="submit">Send</button>
+  <button id="a-stop" class="a-stop" type="button" hidden>Stop</button>
+</form>
+<script src="/vad.js"></script>
+<script src="/assist_core.js"></script>
+<script src="/assist.js"></script>
+</body>
+</html>

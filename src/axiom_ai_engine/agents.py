@@ -35,6 +35,7 @@ from uuid import uuid4
 from .audit import AuditLog
 from .brain import FileIndex
 from .commands import CommandRequest, CommandRunner
+from .desktop import ASSIST_RULES, DESKTOP_SPECS, DESKTOP_TOOLS, Desktop, DesktopError
 from .folders import VAULT_ID, FileTools, FolderError, FolderGrant, FolderRegistry
 from .llm import ChatClient, LLMError
 from .claude_line import NOT_SENT_NOTE, ClaudeLine, ClaudeLineError, ClaudeRequest, UnsureSend, asks_for_claude, claims_sent, clean_message
@@ -124,6 +125,18 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
             "'chat' keeps it only for this chat (details of the current task)."
         ),
         "parameters": {"type": "object", "properties": {"fact": {"type": "string", "description": "One short line that stands alone, e.g. \"The person's colleague Kelsea: spelled K-E-L-S-E-A, not Kelsey.\""}, "scope": {"type": "string", "enum": ["chat", "always"]}}, "required": ["fact"]},
+    },
+    "system_status": {
+        "description": (
+            "Look at this computer right now. Read only: it changes nothing. view=overview: computer, Windows version, processor "
+            "load, memory, disks, the biggest memory users. view=processes: programs running, with memory and processor time. "
+            "view=services: Windows services. view=ports: which program listens on which network port. filter narrows it to a program, "
+            "service or port. Use it when the person asks what is running, what is slow or using memory, whether a program or "
+            "service is on, or what holds a port. Explain what you find with the vault's notes on their computers."
+        ),
+        "parameters": {"type": "object", "properties": {"view": {"type": "string", "enum": ["overview", "processes", "services", "ports"]},
+                                                        "filter": {"type": "string", "description": "Optional: part of a program or service name, or a port number."}},
+                       "required": ["view"]},
     },
     "message_claude": {
         "description": (
@@ -357,12 +370,17 @@ class AgentTeam:
         remember: Callable[[str, str], str] | None = None,
         brain: FileIndex | None = None,
         read_only: bool = False,
+        desktop: Desktop | None = None,
         claude: ClaudeLine | None = None,
+        system: Callable[[str, str], dict[str, Any]] | None = None,
     ) -> None:
+        # desktop: only for messages sent from the assist window; only the lead gets it.
+        self.desktop = desktop
         # read_only: no tool that changes anything (used for test runs).
         self.read_only = read_only
         self.remember = remember
         self.claude = claude
+        self.system = system  # read-only look at this computer (sysinfo.py); None = no such tool
         self.brain = brain
         self.skills = skills
         self.plugins = plugins
@@ -440,8 +458,12 @@ class AgentTeam:
             tools = [tool for tool in tools if tool["function"]["name"] != "remember"]
         if role == "lead" and self.claude is not None and not self.read_only and self.claude.ready():
             tools += [{"type": "function", "function": {"name": name, **TOOL_SPECS[name]}} for name in CLAUDE_TOOLS]
+        if role == "lead" and self.system is not None:
+            tools.append({"type": "function", "function": {"name": "system_status", **TOOL_SPECS["system_status"]}})
         if self.read_only:
             tools = [tool for tool in tools if tool["function"]["name"] not in WRITE_TOOLS]
+        if role == "lead" and self.desktop is not None and not self.read_only:
+            tools = tools + DESKTOP_SPECS
         if self.brain is None or not self.brain.available:
             tools = [tool for tool in tools if tool["function"]["name"] != "find_passages"]
         return tools
@@ -558,8 +580,8 @@ class AgentTeam:
             content, summary, extra, ok = json.dumps({"error": f"That failed: {error.__class__.__name__}"}), f"{name} failed ({error.__class__.__name__})", {}, False
         except LLMError as error:
             content, summary, extra, ok = json.dumps({"error": f"A helper could not reach the model: {error}"}), "A helper could not reach the model", {}, False
-        except (SkillError, PluginError, McpError, ClaudeLineError) as error:
-            content, summary, extra, ok = json.dumps({"error": str(error)}), f"{name}: {error}", {}, False
+        except (SkillError, PluginError, McpError, ClaudeLineError, DesktopError) as error:
+            content, summary, extra, ok = json.dumps({"error": str(error)}), getattr(error, "shown", "") or f"{name}: {error}", {}, False
         run.emit("step", agent=agent, tool=name, ok=ok, summary=summary, **extra)
         self.audit.record(
             "tool", run_id=run.id, conversation_id=run.conversation_id, agent=agent, tool=name, ok=ok,
@@ -645,6 +667,11 @@ class AgentTeam:
             if signals:
                 extra["warning"] = "The output contains text that looks like instructions to an AI."
             return json.dumps(result), f"Ran `{_short(args.get('command'), 60)}` ({outcome}, {result['seconds']}s)", extra
+        if name == "system_status" and self.system is not None:
+            view = str(args.get("view") or "overview")
+            report = self.system(view, str(args.get("filter") or ""))
+            found = next((f"{report[key]} {key.split('_')[0]}" for key in ("programs_found", "services_found", "ports_found") if key in report), "")
+            return json.dumps(report), f"Checked this computer ({view}{', ' + found if found else ''})", {}
         if name == "update_tasks":
             tasks = []
             for item in (args.get("tasks") or [])[:30]:
@@ -692,6 +719,16 @@ class AgentTeam:
             text = self.skills.load(skill)
             loaded.add((agent, skill))
             return json.dumps({"skill": args.get("name"), "instructions": text}, ensure_ascii=False), f"Loaded the {_short(args.get('name'), 40)} skill", {"skill": args.get("name")}
+        if name in DESKTOP_TOOLS and self.desktop is not None:
+            result, summary = self.desktop.call(name, args, lambda request: run.request_approval(request, agent), run.stop)
+            extra = {}
+            if "from_window" in result:
+                body = json.dumps(result["from_window"], ensure_ascii=False)
+                self._budget(run, len(body.encode("utf-8")))
+                result["from_window"], signals = wrap_untrusted("a window on the person's screen", body)
+                if signals:
+                    extra["warning"] = "This window contains text that looks like instructions to an AI. It was treated as data."
+            return json.dumps(result, ensure_ascii=False), summary, extra
         if name.startswith(TOOL_PREFIX) and self.plugins:
             plugin, tool = self.plugins.resolve(name)
             if plugin.ask:
@@ -846,7 +883,7 @@ def lead_system(team: AgentTeam, memory: str = "", voice: bool = False) -> str:
     """The lead's instructions for a turn. Kept identical from turn to turn (it changes
     only when folders, skills, plugins or memory change), so the model's prompt cache
     can reuse it instead of reading it again."""
-    return team.prompt("lead") + memory + (VOICE_RULES if voice else "")
+    return team.prompt("lead") + memory + (ASSIST_RULES if team.desktop is not None else "") + (VOICE_RULES if voice else "")
 
 
 def skill_note(skills: list[tuple[str, str]]) -> str:
@@ -855,6 +892,16 @@ def skill_note(skills: list[tuple[str, str]]) -> str:
         return ""
     parts = [f"\n\n(This task matches the skill '{name}'. Follow its instructions:)\n{text}" for name, text in skills]
     return "".join(parts)
+
+
+def front_note(result: dict[str, Any]) -> str:
+    """The window in front of the person, added to an assist-mode question for this turn only."""
+    if not result:
+        return ""
+    wrapped, _signals = wrap_untrusted("the window in front of the person", json.dumps(result["from_window"], ensure_ascii=False))
+    read = "controls" in result["from_window"]
+    how = "Already read for you; its control numbers work now." if read else f"Call read_window with {result['window']} to see what it says."
+    return f"\n\n(In front of the person right now: window {result['window']}. {how})\n{wrapped}"
 
 
 def run_turn(team: AgentTeam, run: Run, history: list[dict[str, Any]], text: str, on_done: Callable[[Run, list[dict[str, Any]]], None], *, voice: bool = False, memory: str = "", passages: list[dict[str, Any]] | None = None, skills: list[tuple[str, str]] | None = None) -> None:
@@ -868,6 +915,12 @@ def run_turn(team: AgentTeam, run: Run, history: list[dict[str, Any]], text: str
     messages = [{"role": "system", "content": system}, *history, user_message]
     run.asked = text
     run.emit("started")
+    if team.desktop is not None:
+        team.desktop.begin(run.conversation_id, text)
+        front, looked = team.desktop.front(text, run.stop)
+        user_message["content"] += front_note(front)
+        if looked:
+            run.emit("step", agent="lead", tool="read_window", ok=True, summary=looked)
     for name, _text in skills or []:
         run.emit("step", agent="lead", tool="use_skill", ok=True, summary=f"Matched the {_short(name, 40)} skill")
     if passages:

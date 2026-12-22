@@ -716,7 +716,7 @@ class TurnView {
           event.request_kind === "claude" ? null : el("button", { type: "button", text: "Allow for this chat", onclick: () => decide("allow_session") }),
           el("button", { class: "danger", type: "button", text: event.request_kind === "claude" ? "Don't send" : "Deny", onclick: () => decide("deny") }));
     return el("div", { class: "approval", "data-approval": event.approval_id, role: "group", "aria-label": event.request_kind === "claude" ? "Message to Claude" : "Command approval" },
-      el("h3", { text: event.request_kind === "claude" ? `${assistantName() || "The assistant"} wants to send this to Claude, exactly as written` : event.request_kind === "plugin"
+      el("h3", { text: event.request_kind === "claude" ? `${assistantName() || "The assistant"} wants to send this to Claude, exactly as written` : event.request_kind === "desktop" ? `OK to do this in ${event.folder}?` : event.request_kind === "plugin"
         ? `${event.agent.charAt(0).toUpperCase()}${event.agent.slice(1)} wants to use the ${event.folder} plugin`
         : `${event.agent.charAt(0).toUpperCase()}${event.agent.slice(1)} wants to run a command in ${event.folder}${event.cwd && event.cwd !== "." ? "/" + event.cwd : ""}` }),
       el("pre", { text: event.command }), actions);
@@ -2058,6 +2058,14 @@ for (const id of ["open-settings", "open-memory", "open-extensions", "open-voice
     askUnlock();
   }, { capture: true });
 }
+
+// ---- assist mode: a small window beside your work (assist.html) ----------------------
+$("open-assist").addEventListener("click", async () => {
+  stopConversation();  // only one window listens at a time
+  stopSpeaking();
+  if (window.pywebview?.api?.open_assist) await window.pywebview.api.open_assist(state.data?.settings?.assist_side || "right");
+  else window.open("/assist.html", "axiom-assist", "width=360,height=600");
+});
 
 // ---- tool rail, chat search and shortcuts ------------------------------------------
 // The rail on the far left switches the list column between Chats, Folders and Jobs, and

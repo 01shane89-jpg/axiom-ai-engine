@@ -30,6 +30,7 @@ from .brain import FileIndex
 from .audit import AuditLog
 from .commands import CommandRunner
 from .config import SettingsError, SettingsStore
+from .desktop import open_desktop
 from .engine import EngineError, EngineManager, list_external_models
 from .folders import FileTools, FolderError, FolderRegistry
 from .avatar import AvatarError, AvatarStore
@@ -38,6 +39,7 @@ from .claude_line import ClaudeLine
 from .guard import Guard, GuardError, safe_reply
 from .remote import FallbackClient, ModelKey, RemoteModel
 from .prefsync import PrefSync
+from .sysinfo import SystemInfo
 from .selfcheck import Hooks, OverlaySkills, SelfCheck
 from .hardware import detect
 from .jobs import GpuArbiter, Handler, JobError, JobQueue
@@ -57,6 +59,10 @@ STATIC_FILES = {
     "/avatar.js": ("avatar.js", "text/javascript; charset=utf-8"),
     "/claude.js": ("claude.js", "text/javascript; charset=utf-8"),
     "/sam.js": ("sam.js", "text/javascript; charset=utf-8"),
+    "/assist.html": ("assist.html", "text/html; charset=utf-8"),
+    "/assist.js": ("assist.js", "text/javascript; charset=utf-8"),
+    "/assist_core.js": ("assist_core.js", "text/javascript; charset=utf-8"),
+    "/assist.css": ("assist.css", "text/css; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
     "/logo.png": ("logo.png", "image/png"),
     "/plex-sans.woff2": ("plex-sans.woff2", "font/woff2"),
@@ -144,6 +150,7 @@ class Services:
         self.face = LiveFace(home)
         self.conversations = ConversationStore(home)
         self.guard = Guard(home)
+        self.desktop = open_desktop(locked=self.guard.locked, settings=self.settings.load)
         self.claude = ClaudeLine(home, self.guard.locked)
         self.projects = ProjectStore(home)
         self.memory = MemoryStore(home, vault)
@@ -182,6 +189,7 @@ class Services:
             can_run=self.idle_for_self_check, audit=self.audit.record))
         self.selfcheck.start_schedule()
         self.prefsync = PrefSync(home, self.settings, self.audit.record)
+        self.system_info = SystemInfo()
 
     def model_client(self, settings: dict[str, Any]) -> Any:
         """The model to chat with: the other computer's when it is up (falling back to this
@@ -249,8 +257,8 @@ class Services:
         chat = self.conversations.memory(conversation_id) if conversation_id else ""
         return rules_block(self.rules()) + memory_block(self.memory.load(), chat)
 
-    def make_team(self, client: ChatClient, settings: dict[str, Any], remember: Callable[[str, str], str] | None, *, read_only: bool = False, skills: Any = None) -> AgentTeam:
-        return AgentTeam(client=client, folders=self.folders, files=self.files, commands=self.commands, audit=self.audit, settings=settings, skills=skills or self.skills, plugins=self.plugins, remember=remember, brain=self.brain, read_only=read_only, claude=self.claude)
+    def make_team(self, client: ChatClient, settings: dict[str, Any], remember: Callable[[str, str], str] | None, *, read_only: bool = False, skills: Any = None, assist: bool = False) -> AgentTeam:
+        return AgentTeam(client=client, folders=self.folders, files=self.files, commands=self.commands, audit=self.audit, settings=settings, skills=skills or self.skills, plugins=self.plugins, remember=remember, brain=self.brain, read_only=read_only, claude=self.claude, desktop=self.desktop if assist else None)
 
     # ---- self-check (see selfcheck.py) ----------------------------------------------------
     def _own_skills(self) -> dict[str, Path]:
@@ -548,7 +556,7 @@ class Services:
         except (ModelError, SettingsError, OSError) as error:
             self.switching = {"state": "failed", "name": self.switching.get("name", ""), "stage": "", "error": str(error)}
 
-    def start_chat(self, conversation_id: str, text: str, *, voice: bool = False) -> Run:
+    def start_chat(self, conversation_id: str, text: str, *, voice: bool = False, assist: bool = False) -> Run:
         text = str(text or "").strip()
         if not text:
             raise ApiError(400, "Type a message first.")
@@ -581,10 +589,13 @@ class Services:
             self.audit.record("memory_added", run_id=run.id, conversation_id=conversation_id, scope=scope, chars=len(fact))
             return saved
 
-        team = self.make_team(client, settings, remember)
+        if assist:
+            # Working an app takes a look and a check around every click.
+            settings = {**settings, "max_steps_per_turn": max(30, settings["max_steps_per_turn"])}
+        team = self.make_team(client, settings, remember, assist=assist and self.desktop.available)
         memory = self.instructions(conversation_id)
         passages = self.context_for(team, settings, text)
-        self.audit.record("turn_started", run_id=run.id, conversation_id=conversation_id, chars=len(text), voice=voice)
+        self.audit.record("turn_started", run_id=run.id, conversation_id=conversation_id, chars=len(text), voice=voice, assist=assist)
 
         def on_done(finished: Run, history: list[dict[str, Any]]) -> None:
             steps = [event for event in finished.events if event["type"] in ("step", "note", "tasks", "helper_started", "helper_finished", "approval_needed", "approval_answered", "error")]
@@ -607,20 +618,23 @@ class Services:
             answer, how = safe_reply(client, history, text, name=(settings.get("assistant_name") or "Sam"), danger_text=self.guard.danger_text())
             run.final = answer
             run.emit("final", text=answer)
-            with run._cond:
-                run.done = True
-                run._cond.notify_all()
-            run.emit("done")
             turn = {"run_id": run.id, "user": text, "final": answer, "events": [], "safe": how}
             new_history = [*history, {"role": "user", "content": text}, {"role": "assistant", "content": answer}]
-            self.conversations.save_turn(conversation_id, turn, _compact_history(new_history))
-            # Only how the answer was made goes in the log, never the words.
-            self.audit.record("turn_finished", run_id=run.id, conversation_id=conversation_id, safe=how)
+            try:
+                # Saved before "done": the next message may come at once and needs this one.
+                self.conversations.save_turn(conversation_id, turn, _compact_history(new_history))
+                # Only how the answer was made goes in the log, never the words.
+                self.audit.record("turn_finished", run_id=run.id, conversation_id=conversation_id, safe=how)
+            finally:
+                with run._cond:
+                    run.done = True
+                    run._cond.notify_all()
+                run.emit("done")
 
         threading.Thread(target=work, name="safe-turn", daemon=True).start()
         return run
 
-    def prime_chat(self, conversation_id: str, *, voice: bool = True) -> threading.Thread | None:
+    def prime_chat(self, conversation_id: str, *, voice: bool = True, assist: bool = False) -> threading.Thread | None:
         """Have the model read this chat's instructions and history now, in the background,
         so the first spoken question only needs its own words read (measured on the
         laptop: first word after 6.5 s cold, 0.08 s with the chat already read)."""
@@ -636,7 +650,7 @@ class Services:
             return None
         settings = self.settings.load()
         client = self.model_client(settings)
-        team = self.make_team(client, settings, lambda fact, scope: "")
+        team = self.make_team(client, settings, lambda fact, scope: "", assist=assist and self.desktop.available)
 
         def work() -> None:
             try:
@@ -726,6 +740,11 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
     @route("GET", "/api/state")
     def get_state(body: dict, query: dict) -> Any:
         return services.state()
+
+    @route("GET", "/api/assist")
+    def assist_status(body: dict, query: dict) -> Any:
+        # Not in LOCKED_ROUTES, and neither is anything assist mode does: locked means off.
+        return services.desktop.status()
 
     @route("GET", "/api/avatar")
     def get_avatar(body: dict, query: dict) -> Any:
@@ -1131,7 +1150,7 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
 
     @route("POST", "/api/conversations/(?P<conversation_id>c[0-9a-f]{12})/messages")
     def send_message(body: dict, query: dict, conversation_id: str) -> Any:
-        run = services.start_chat(conversation_id, str(body.get("text") or ""), voice=body.get("voice") is True)
+        run = services.start_chat(conversation_id, str(body.get("text") or ""), voice=body.get("voice") is True, assist=body.get("assist") is True)
         return {"run_id": run.id}
 
     @route("GET", "/api/runs/(?P<run_id>r[0-9a-f]{12})/events")
@@ -1218,7 +1237,7 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
             raise ApiError(400, str(error)) from error
         conversation_id = str(body.get("conversation_id") or "")
         if conversation_id:
-            services.prime_chat(conversation_id)
+            services.prime_chat(conversation_id, assist=body.get("assist") is True)
         return services.stt.status()
 
     @route("POST", "/api/voice/stop")
@@ -1329,7 +1348,7 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
             if method == "GET" and parts.path in STATIC_FILES:
                 name, kind = STATIC_FILES[parts.path]
                 data = resources.files("axiom_ai_engine").joinpath("ui", name).read_bytes()
-                if name == "index.html":
+                if name in ("index.html", "assist.html"):
                     data = data.replace(b"__AXIOM_TOKEN__", token.encode("ascii"))
                     theme = services.settings.load().get("theme", "light")
                     data = data.replace(b'data-theme="light"', f'data-theme="{theme}"'.encode("ascii"), 1)
@@ -1346,7 +1365,9 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
                 if not services.allowed_while_locked(method, parts.path):
                     self._json(423, {"error": "Sam is locked in safe mode. Ask a grown-up to unlock her.", "locked": True})
                     return
-            elif parts.path not in BACKGROUND_ROUTES:
+            elif parts.path not in BACKGROUND_ROUTES and self.headers.get("X-Axiom-Background") != "1":
+                # Background: the assist window hearing the room. That alone must not keep
+                # the app unlocked after the owner has walked away.
                 services.guard.seen()
             body: dict[str, Any] = {}
             raw = RAW_UPLOAD_ROUTES.get(parts.path) if method == "POST" else None
