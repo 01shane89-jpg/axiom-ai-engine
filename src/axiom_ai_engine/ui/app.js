@@ -915,6 +915,8 @@ function fillSettings() {
   $("remote_model_url").value = settings.remote_model_url || "";
   $("remote_model_name").value = settings.remote_model_name || "";
   $("remote_frees_gpu").checked = settings.remote_frees_gpu !== false;
+  $("share_preferences").checked = settings.share_preferences !== false;
+  renderShareStatus();
   $("model-key").value = "";
   renderRemoteStatus();
   for (const name of NUMBER_FIELDS) $(name).value = settings[name];
@@ -983,6 +985,17 @@ $("open-settings").addEventListener("click", async () => {
   } catch (error) { $("hardware-text").textContent = "Could not read the hardware."; }
 });
 $("engine-mode").addEventListener("change", toggleEngineRows);
+function renderShareStatus() {
+  const sync = state.data.prefsync || {};
+  let text = sync.on ? "On." : sync.why_not === "off" ? "Off." : `Not working: ${sync.why_not || "unknown"}.`;
+  const last = sync.last;
+  if (last && (last.keys?.length || last.skipped?.length)) {
+    const when = new Date(last.at).toLocaleString();
+    if (last.keys?.length) text += ` Last change from ${last.from}, ${when}: ${last.keys.join(", ")}.`;
+    if (last.skipped?.length) text += ` Not set up on this computer, so left as is: ${last.skipped.join(", ")}.`;
+  }
+  $("share-status").textContent = text;
+}
 function renderRemoteStatus() {
   const remote = state.data.remote_model || {};
   const key = state.data.model_key_set ? "A model key is set." : "No model key set.";
@@ -1034,6 +1047,7 @@ async function saveSettings() {
     remote_model_url: $("remote_model_url").value,
     remote_model_name: $("remote_model_name").value,
     remote_frees_gpu: $("remote_frees_gpu").checked,
+    share_preferences: $("share_preferences").checked,
     active_model_id: chosen ? chosen.value : state.data.settings.active_model_id,
   };
   for (const name of NUMBER_FIELDS) body[name] = Number($(name).value);

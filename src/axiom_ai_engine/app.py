@@ -180,6 +180,7 @@ def main(argv: list[str] | None = None) -> int:
     server = AppServer(services, args.port)
     server.start()
     services.brain.start()  # the file brain indexes approved folders in the background
+    services.prefsync.start()  # same voice and answers on all your computers (via the vault)
     autostart_engine(services)
     try:
         if not args.no_window:
