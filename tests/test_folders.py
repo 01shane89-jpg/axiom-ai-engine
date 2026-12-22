@@ -244,7 +244,7 @@ def test_a_repair_that_matches_twice_is_still_a_miss(parts, workspace):
 
 def test_an_edit_with_other_spaces_at_the_line_starts_matches_and_keeps_the_files_indent(parts, workspace):
     registry, files, *_ = parts
-    (workspace / "fill.json").write_text('{\n "gaps": [\n  "a",\n  "b"\n ],\n "x": 1\n}\n', encoding="utf-8")
+    (workspace / "fill.json").write_bytes(b'{\n "gaps": [\n  "a",\n  "b"\n ],\n "x": 1\n}\n')
     grant = registry.add(str(workspace), "code")
     result = files.edit_file(grant.id, "fill.json", '  "gaps": [\n    "a",\n    "b"\n  ],', '  "gaps": [\n    "a"\n  ],')
     assert (workspace / "fill.json").read_text(encoding="utf-8") == '{\n "gaps": [\n  "a"\n ],\n "x": 1\n}\n'
@@ -257,3 +257,14 @@ def test_escaped_line_breaks_and_quotes_are_both_repaired(parts, workspace):
     grant = registry.add(str(workspace), "code")
     files.edit_file(grant.id, "fill.json", ' \\"gaps\\": [\\n  \\"a\\"\\n ]', ' \\"gaps\\": []')
     assert (workspace / "fill.json").read_text(encoding="utf-8") == '{\n "gaps": []\n}\n'
+
+
+def test_indent_and_escape_repairs_keep_windows_line_endings(parts, workspace):
+    registry, files, *_ = parts
+    (workspace / "a.json").write_bytes(b'{\r\n "gaps": [\r\n  "a",\r\n  "b"\r\n ],\r\n "x": 1\r\n}\r\n')
+    (workspace / "b.json").write_bytes(b'{\r\n "gaps": [\r\n  "a"\r\n ]\r\n}\r\n')
+    grant = registry.add(str(workspace), "code")
+    files.edit_file(grant.id, "a.json", '  "gaps": [\n    "a",\n    "b"\n  ],', '  "gaps": [\n    "a"\n  ],')
+    files.edit_file(grant.id, "b.json", ' \\"gaps\\": [\\n  \\"a\\"\\n ]', ' \\"gaps\\": []')
+    assert (workspace / "a.json").read_bytes() == b'{\r\n "gaps": [\r\n  "a"\r\n ],\r\n "x": 1\r\n}\r\n'
+    assert (workspace / "b.json").read_bytes() == b'{\r\n "gaps": []\r\n}\r\n'

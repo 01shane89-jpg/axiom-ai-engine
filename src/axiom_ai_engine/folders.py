@@ -547,7 +547,7 @@ def _repair_copy(text: str, old_text: str, new_text: str) -> tuple[str, str, str
     for old, new, why in list(tries) + [(old_text, new_text, "")]:
         if '\\"' in old:
             # Written as if inside a string: the line breaks may be escaped as well.
-            unescape = (lambda value: value.replace('\\"', '"').replace("\\n", "\n")) if "\n" not in old else (lambda value: value.replace('\\"', '"'))
+            unescape = (lambda value: _line_ends(value.replace('\\"', '"').replace("\\n", "\n"), text)) if "\n" not in old else (lambda value: value.replace('\\"', '"'))
             tries.append((unescape(old), unescape(new), (why + " " if why else "") + 'The backslashes before the quotes were removed: the file has plain " quotes, so copy them without a backslash.'))
     for old, new, why in tries:
         if old.strip() and text.count(old) == 1:
@@ -559,9 +559,18 @@ def _repair_copy(text: str, old_text: str, new_text: str) -> tuple[str, str, str
     return None
 
 
+def _line_ends(value: str, text: str) -> str:
+    """value with the file's own line endings."""
+    value = value.replace("\r\n", "\n")
+    return value.replace("\n", "\r\n") if "\r\n" in text else value
+
+
 def _match_ignoring_indent(text: str, old_text: str, new_text: str) -> tuple[str, str] | None:
     """old_text matched line by line ignoring the spaces at each line's start; exactly one
-    place in the file. new_text is moved by the same number of spaces as old_text's first line."""
+    place in the file. new_text takes the file's indents (see below)."""
+    if "\r\n" in text:
+        found = _match_ignoring_indent(text.replace("\r\n", "\n"), old_text.replace("\r\n", "\n"), new_text.replace("\r\n", "\n"))
+        return (_line_ends(found[0], text), _line_ends(found[1], text)) if found else None
     wanted = old_text.split("\n")
     if len(wanted) < 2 or not any(line.strip() for line in wanted):
         return None
