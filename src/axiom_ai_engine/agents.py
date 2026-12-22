@@ -573,12 +573,20 @@ class AgentTeam:
             run.emit("thinking", agent=agent)
             repair_tool_history(messages)
             client = self._client(run)
+            asked_at, first = time.monotonic(), []
             if stream:
                 draft = DraftStream(run, agent)
-                reply = client.chat(messages, tools, on_text=draft.add)
+
+                def on_text(piece: str) -> None:
+                    if not first:
+                        first.append(time.monotonic())
+                    draft.add(piece)
+
+                reply = client.chat(messages, tools, on_text=on_text)
                 draft.finish(cleared=bool(reply["tool_calls"]))
             else:
                 reply = client.chat(messages, tools)
+            self._record_model_call(run, agent, _step, asked_at, first[0] if first else None, reply)
             assistant: dict[str, Any] = {"role": "assistant", "content": reply["content"]}
             if reply["tool_calls"]:
                 assistant["tool_calls"] = [
@@ -650,6 +658,21 @@ class AgentTeam:
             plugin=name.split("__")[0][len(TOOL_PREFIX):] if name.startswith(TOOL_PREFIX) else None,
         )
         return content
+
+    def _record_model_call(self, run: Run, agent: str, step: int, asked_at: float, first_text: float | None, reply: dict[str, Any]) -> None:
+        """Where a turn's time goes: counts and milliseconds only, never the words."""
+        timings = reply.get("timings") or {}
+
+        def number(key: str) -> int | None:
+            value = timings.get(key)
+            return round(value) if isinstance(value, (int, float)) else None
+
+        self.audit.record(
+            "model_call", run_id=run.id, conversation_id=run.conversation_id, agent=agent, step=step,
+            ms=int((time.monotonic() - asked_at) * 1000), first_text_ms=int((first_text - asked_at) * 1000) if first_text else None,
+            tool_calls=len(reply.get("tool_calls") or []), prompt_tokens=number("prompt_n"), cached_tokens=number("cache_n"),
+            prompt_ms=number("prompt_ms"), answer_tokens=number("predicted_n"), answer_ms=number("predicted_ms"),
+        )
 
     def _read_limit(self) -> int:
         """One read may fill about a quarter of the model's memory, so a big file can never crowd out the task."""

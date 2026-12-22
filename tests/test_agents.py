@@ -256,3 +256,17 @@ def test_a_broken_call_saved_in_an_old_chat_is_mended(parts):
     run_turn(make_team(parts, client), run, history, "again", lambda finished, saved: None)
     sent = client.calls[0]["messages"]
     assert [json.loads(c["function"]["arguments"]) for m in sent for c in (m.get("tool_calls") or [])] == [{}]
+
+
+def test_each_model_call_records_where_the_time_went_without_words(parts, home):
+    reply = answer("PRIVATE-ANSWER-WORDS here")
+    reply["timings"] = {"prompt_n": 812, "cache_n": 4100, "prompt_ms": 640.4, "predicted_n": 37, "predicted_ms": 900.2}
+    client = ScriptedClient([reply])
+    run = Run("c000000000000")
+    run_turn(make_team(parts, client), run, [], "PRIVATE-QUESTION", lambda *_: None, voice=True)
+    rows = [json.loads(line) for line in (home / "audit.jsonl").read_text(encoding="utf-8").splitlines()]
+    call = next(row for row in rows if row.get("event") == "model_call" or row.get("action") == "model_call" or "model_call" in json.dumps(row))
+    assert call["prompt_tokens"] == 812 and call["cached_tokens"] == 4100 and call["prompt_ms"] == 640 and call["answer_tokens"] == 37
+    assert call["first_text_ms"] is not None and call["tool_calls"] == 0
+    log = (home / "audit.jsonl").read_text(encoding="utf-8")
+    assert "PRIVATE-ANSWER-WORDS" not in log and "PRIVATE-QUESTION" not in log
