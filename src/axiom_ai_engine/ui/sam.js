@@ -45,6 +45,8 @@ const AxiomSam = (() => {
     document.body.classList.toggle("sam-on", view.enabled && !view.hidden);
     $("sam-show").hidden = !(view.enabled && view.hidden);
     if (!view.enabled) { setState("off", ""); return; }
+    // Turned off from her panel: leave the graphics card free until turned on again.
+    if (view.hidden) { setState("off", ""); return; }
     if (status.state === "off" || (status.state === "error" && !view.starting)) {
       if (status.state === "error") setState("error", status.error);
       if (status.state === "off") await start();
@@ -57,7 +59,12 @@ const AxiomSam = (() => {
   async function start() {
     if (view.starting) return view.starting;
     setState("loading", "");
-    view.starting = call("POST", "/api/face/start").then(() => { view.starting = null; setTimeout(refresh, 1500); })
+    view.starting = call("POST", "/api/face/start").then(() => {
+      view.starting = null;
+      // Turned off while she was starting: stop her again.
+      if (view.hidden) return call("POST", "/api/face/stop").catch(() => {});
+      setTimeout(refresh, 1500);
+    })
       .catch((error) => { view.starting = null; setState("error", error.message); });
     return view.starting;
   }
@@ -298,7 +305,12 @@ const AxiomSam = (() => {
   function hide(hidden) {
     view.hidden = hidden;
     try { localStorage.setItem("axiom-sam-hidden", hidden ? "1" : "0"); } catch (error) { /* not saved */ }
-    if (hidden) cancel();
+    if (hidden) {
+      cancel();
+      setState("off", "");
+      // Stop her face process so its graphics memory is free; chat and voice don't need it.
+      call("POST", "/api/face/stop").catch(() => { /* already off */ });
+    }
     document.body.classList.toggle("sam-on", view.enabled && !hidden);
     $("sam-show").hidden = !(view.enabled && hidden);
   }
