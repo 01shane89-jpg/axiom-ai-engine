@@ -116,6 +116,16 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "voice_fast_stt": True,
     # Conversation mode: talking over a spoken answer stops it and listens to you.
     "voice_barge_in": True,
+    # ---- assist mode: the small window beside your work (see desktop.py) ----
+    "assist_side": "right",  # right | left
+    # "risky": ask before sending, deleting, buying, installing and the like.
+    # "every": ask before each click and each bit of typing.
+    "assist_autonomy": "risky",
+    # Windows and websites to stay out of: words in a title, program name or web
+    # address, separated by commas or new lines.
+    "assist_blocked": "",
+    # Only act on what is said after her name (or right after she answered).
+    "assist_need_name": True,
 }
 
 VOICE_PATH_KEYS = ("voice_stt_path", "voice_stt_model", "voice_piper_path", "voice_piper_model", "voice_indonesian_model", "voice_kokoro_model", "voice_kokoro_voices", "voice_voicea_python", "voice_voicea_folder")
@@ -256,6 +266,15 @@ def validate_settings(value: dict[str, Any]) -> dict[str, Any]:
         raise SettingsError("The app icon must be the full path to a .ico file.")
     result["app_icon"] = icon
     _validate_voice(result)
+    if result["assist_side"] not in ("left", "right"):
+        raise SettingsError("The assist window goes on the left or the right.")
+    if result["assist_autonomy"] not in ("risky", "every"):
+        raise SettingsError("Assist mode asks before risky steps or before every step.")
+    if not isinstance(result["assist_need_name"], bool):
+        raise SettingsError("assist_need_name must be true or false.")
+    result["assist_blocked"] = str(result["assist_blocked"] or "").strip()
+    if len(result["assist_blocked"]) > 4000:
+        raise SettingsError("The keep-out list is too long.")
     return result
 
 
