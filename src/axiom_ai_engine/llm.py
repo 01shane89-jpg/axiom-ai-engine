@@ -83,7 +83,10 @@ class ChatClient:
             "model": self.model,
             "messages": messages,
             "temperature": self.temperature,
-            "max_tokens": self.max_tokens,
+            # With tools on, a single call can carry a whole file (write_file of a 5 KB fill.json
+            # needed 2,023-2,048 tokens on the laptop and was cut off at the 2,048 cap). The cap is
+            # only a ceiling: an ordinary answer stops on its own long before it.
+            "max_tokens": max(self.max_tokens, TOOL_CALL_TOKENS) if tools and not no_calls else self.max_tokens,
             "stream": on_text is not None,
             "chat_template_kwargs": {"enable_thinking": self.thinking},
         }
@@ -152,6 +155,7 @@ def _tool_calls(raw: list[Any]) -> list[dict[str, Any]]:
 
 
 MAX_STREAM_BYTES = 8 * 1024 * 1024
+TOOL_CALL_TOKENS = 4096
 
 
 def _read_stream(response: Any, on_text: Callable[[str], None]) -> dict[str, Any]:
