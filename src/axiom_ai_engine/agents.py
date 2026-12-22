@@ -81,8 +81,8 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
         "parameters": {"type": "object", "properties": {"folder_id": _FOLDER, "path": _PATH}, "required": ["folder_id"]},
     },
     "read_file": {
-        "description": "Read a text file, one part at a time. Big files: search first, then read from a line a little before the hit with start_line. Use next_line (or next_offset) from the result to read on.",
-        "parameters": {"type": "object", "properties": {"folder_id": _FOLDER, "path": _PATH, "start_line": {"type": "integer", "description": "Line to start at (1 = first line)."}, "offset": {"type": "integer", "description": "Byte to start at, when start_line is not given. Default 0."}}, "required": ["folder_id", "path"]},
+        "description": "Read a text, PDF or Word file, one part at a time. PDF and Word files come back as their text; PDFs have [page N] lines, and page jumps to a page. Big files: search first, then read from a line a little before the hit with start_line. Use next_line (or next_offset) from the result to read on.",
+        "parameters": {"type": "object", "properties": {"folder_id": _FOLDER, "path": _PATH, "page": {"type": "integer", "description": "PDF only: page to start at (as in a search hit's [page N])."}, "start_line": {"type": "integer", "description": "Line to start at (1 = first line)."}, "offset": {"type": "integer", "description": "Byte to start at, when start_line and page are not given. Default 0."}}, "required": ["folder_id", "path"]},
     },
     "search_files": {
         "description": "Search text files in a folder for words (or a regular expression). Also matches file names.",
@@ -683,12 +683,14 @@ class AgentTeam:
             start_line = args.get("start_line")
             line = int(start_line) if start_line not in (None, "") else None
             limit = self._read_limit()
-            result = self.files.read_file(folder, path, int(args.get("offset") or 0), limit, line)
+            page_arg = args.get("page")
+            page = int(page_arg) if page_arg not in (None, "") else None
+            result = self.files.read_file(folder, path, int(args.get("offset") or 0), limit, line, page)
             weight = _token_chars(result["text"])
             if weight > limit and result["bytes_read"] > 1024:
                 # text that costs more tokens per character (non-Latin scripts): read less of it
                 smaller = max(1024, int(result["bytes_read"] * limit / weight))
-                result = self.files.read_file(folder, path, int(args.get("offset") or 0), smaller, line)
+                result = self.files.read_file(folder, path, int(args.get("offset") or 0), smaller, line, page)
             self._budget(run, result["bytes_read"])
             wrapped, signals = wrap_untrusted(f"{result['folder']}/{result['path']}", result.pop("text"))
             result["content"] = wrapped
