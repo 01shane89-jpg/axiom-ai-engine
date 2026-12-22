@@ -1018,7 +1018,7 @@ def front_note(result: dict[str, Any]) -> str:
     return f"\n\n(In front of the person right now: window {result['window']}. {how})\n{wrapped}"
 
 
-def run_turn(team: AgentTeam, run: Run, history: list[dict[str, Any]], text: str, on_done: Callable[[Run, list[dict[str, Any]]], None], *, voice: bool = False, memory: str = "", passages: list[dict[str, Any]] | None = None, skills: list[tuple[str, str]] | None = None, language: str | None = None) -> None:
+def run_turn(team: AgentTeam, run: Run, history: list[dict[str, Any]], text: str, on_done: Callable[[Run, list[dict[str, Any]]], None], *, voice: bool = False, memory: str = "", passages: list[dict[str, Any]] | None = None, skills: list[tuple[str, str]] | None = None, language: str | None = None, exact_note: str = "") -> None:
     """Run the lead agent for one message. Called on a background thread."""
 
     system = lead_system(team, memory, voice)
@@ -1026,6 +1026,10 @@ def run_turn(team: AgentTeam, run: Run, history: list[dict[str, Any]], text: str
     # prompt, so a spoken turn also carries a short note. It is taken off again before
     # the conversation is saved.
     user_message = {"role": "user", "content": text + skill_note(skills or []) + context_note(passages or []) + (voice_note(language) if voice else "")}
+    if exact_note:
+        # A switched-on playbook's own note for exactly this message goes last, after the voice
+        # note, so the model reads it right before it answers.
+        user_message["content"] += f"\n\n({exact_note})"
     messages = [{"role": "system", "content": system}, *history, user_message]
     run.asked = text
     run.emit("started")

@@ -616,11 +616,18 @@ class PiperOnnx:
         return float_samples_to_wav(audio, int((self.config.get("audio") or {}).get("sample_rate", 22050)))
 
 
-_ENGLISH = re.compile(r"\b(the|and|you|your|is|are|to|of|it|that|this|can|with|what|how|for)\b", re.I)
+_ENGLISH = frozenset(
+    "the and you your is are to of it that this can with what how for only not an was were be have has had "
+    "my me we they on in at from by but or if so all more than as do does did will would should very about "
+    "there their our who when which".split()
+)
 
 
 def looks_english(text: str) -> bool:
-    return len(_ENGLISH.findall(text)) >= 2
+    """Two or more common English words, and more of them than Indonesian ones (none are in both lists)."""
+    words = re.findall(r"[a-zA-Z]+", str(text or "").lower())
+    english = sum(1 for word in words if word in _ENGLISH)
+    return english >= 2 and english > sum(1 for word in words if word in INDONESIAN_WORDS)
 
 
 def looks_indonesian(text: str) -> bool:

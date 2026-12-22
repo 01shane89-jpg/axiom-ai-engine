@@ -42,6 +42,23 @@ class Skill:
     path: str
     enabled: bool
     triggers: tuple[str, ...] = ()
+    # A whole message that is exactly one of these phrases gets the paired note, last in the
+    # turn: header line 'exact: tes selesai => The test is over. Give the feedback now.'
+    # (several pairs separated by ' || ').
+    exact: tuple[tuple[str, str], ...] = ()
+
+
+def _phrase(text: str) -> str:
+    return " ".join(_NON_WORD.sub(" ", str(text or "").lower()).split())
+
+
+def parse_exact(value: str) -> tuple[tuple[str, str], ...]:
+    pairs = []
+    for part in str(value or "").split("||")[:10]:
+        phrase, _arrow, note = part.partition("=>")
+        if _arrow and 2 <= len(_phrase(phrase)) <= 60 and note.strip():
+            pairs.append((_phrase(phrase), note.strip()[:400]))
+    return tuple(pairs)
 
 
 def parse_skill(text: str) -> tuple[dict[str, str], str]:
@@ -115,7 +132,7 @@ class SkillLibrary:
             # Built-ins start switched on; the person's own skills start off until they turn them on.
             enabled = state.get(name, source == "built-in")
             triggers = tuple(word.strip().lower() for word in header.get("triggers", "").split(",") if 2 <= len(word.strip()) <= 60)[:20]
-            skills[name] = Skill(name=name, description=header.get("description", "")[:300], source=source, path=str(file), enabled=enabled, triggers=triggers)
+            skills[name] = Skill(name=name, description=header.get("description", "")[:300], source=source, path=str(file), enabled=enabled, triggers=triggers, exact=parse_exact(header.get("exact", "")))
         return sorted(skills.values(), key=lambda skill: skill.name)
 
     def _find(self, name: str) -> Skill:
@@ -147,6 +164,19 @@ class SkillLibrary:
                 found.append((sum(len(hit) for hit in hits), skill))
         found.sort(key=lambda item: -item[0])
         return [skill for _count, skill in found[:limit]]
+
+    def exact_note(self, text: str) -> str:
+        """The note a switched-on skill pairs with this exact message, or "". A small model kept
+        missing a playbook's end word ("tes selesai" stayed in the mock interview), because the
+        playbook's rule sat above the voice note that said to reply in the same language."""
+        said = _phrase(text)
+        if not said:
+            return ""
+        for skill in self.enabled():
+            for phrase, note in skill.exact:
+                if said == phrase:
+                    return note
+        return ""
 
     def as_dicts(self) -> list[dict]:
         return [asdict(skill) for skill in self.list()]

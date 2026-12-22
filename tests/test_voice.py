@@ -272,6 +272,9 @@ def test_indonesian_chat_gets_the_indonesian_voice_for_lines_the_word_check_miss
     line = "Apa buktinya?"
     assert not looks_indonesian(line) and not looks_english(line)
     assert looks_english("You can open the map and pick a country.")
+    # The line the OPI feedback form always ends with went to the Indonesian voice on the laptop.
+    assert looks_english("Practice estimate: 1+ to 2. Practice estimate only, not an official rating.")
+    assert not looks_english("Tesnya sudah cukup.") and not looks_english("Apa yang Anda lakukan di sana?")
 
 
 def test_spoken_turn_note_names_the_language_heard():

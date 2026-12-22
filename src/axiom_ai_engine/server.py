@@ -629,7 +629,7 @@ class Services:
         language = self.turn_language.pop(conversation_id, None) if voice else None
         if voice:
             self.speaking_language = language or self.spoken_language.get(conversation_id)
-        thread = threading.Thread(target=run_turn, args=(team, run, list(conversation.get("history") or []), text, on_done), kwargs={"voice": voice, "memory": memory, "passages": passages, "skills": self.skills_for(text), "language": language}, daemon=True)
+        thread = threading.Thread(target=run_turn, args=(team, run, list(conversation.get("history") or []), text, on_done), kwargs={"voice": voice, "memory": memory, "passages": passages, "skills": self.skills_for(text), "language": language, "exact_note": self.skills.exact_note(text)}, daemon=True)
         thread.start()
         return run
 

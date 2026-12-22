@@ -235,3 +235,19 @@ def test_web_plugin_speaks_mcp():
     reply = plugin_web.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "fetch_url", "arguments": {"url": "http://127.0.0.1/"}}})
     assert reply["result"]["isError"] is True
     assert plugin_web.handle({"jsonrpc": "2.0", "method": "notifications/initialized"}) is None
+
+
+def test_a_playbook_note_for_an_exact_message(home):
+    library = SkillLibrary(home)
+    folder = home / "skills" / "mock-interview"
+    folder.mkdir(parents=True)
+    (folder / "SKILL.md").write_text(
+        "---\nname: mock-interview\ndescription: Practice interview.\ntriggers: mock\n"
+        "exact: tes selesai => The test is over. Give the feedback in English now. || stop test => Stop.\n---\nAsk questions.\n",
+        encoding="utf-8",
+    )
+    assert library.exact_note("Tes selesai!") == ""  # the person's own skills start off
+    library.set_enabled("mock-interview", True)
+    assert library.exact_note("Tes selesai!") == "The test is over. Give the feedback in English now."
+    assert library.exact_note("stop test") == "Stop."
+    assert library.exact_note("is the tes selesai?") == "" and library.exact_note("") == ""

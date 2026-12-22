@@ -323,3 +323,12 @@ def test_spoken_turns_follow_the_language_of_the_latest_message():
     # Language slips across turns: the latest message decides, never her own earlier replies.
     assert "same language as this message" in VOICE_NOTE
     assert "latest message only" in VOICE_RULES and "earlier replies" in VOICE_RULES
+
+
+def test_a_playbook_note_for_an_exact_message_comes_last_and_is_not_saved(parts):
+    saved = {}
+    client = ScriptedClient([answer("Your strongest answer was the beach story.")])
+    run_turn(make_team(parts, client), Run("c000000000001"), [], "tes selesai", lambda finished, history: saved.update(history=history), voice=True, language="id", exact_note="The test is over. Give the feedback in English now.")
+    sent = client.calls[0]["messages"][-1]["content"]
+    assert sent.startswith("tes selesai") and sent.endswith("(The test is over. Give the feedback in English now.)")
+    assert saved["history"][0] == {"role": "user", "content": "tes selesai"}
