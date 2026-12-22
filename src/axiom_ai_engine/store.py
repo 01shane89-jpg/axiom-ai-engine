@@ -198,9 +198,13 @@ class ConversationStore:
             raise KeyError("Unknown conversation.")
         return self.root / f"{conversation_id}.json"
 
-    def create(self, title: str = "New chat", project_id: str | None = None) -> dict[str, Any]:
+    def create(self, title: str = "New chat", project_id: str | None = None, *, safe: bool = False) -> dict[str, Any]:
+        """safe=True: a chat started while the app was locked. It stays in safe mode for good
+        (see guard.py); nothing in the page can turn that off."""
         now = datetime.now(timezone.utc).isoformat()
         conversation = {"id": f"c{uuid4().hex[:12]}", "title": title, "created_at": now, "updated_at": now, "project_id": project_id, "turns": [], "history": []}
+        if safe:
+            conversation["safe"] = True
         with self._lock:
             atomic_write_json(self._path(conversation["id"]), conversation)
         return conversation
@@ -218,7 +222,7 @@ class ConversationStore:
                 data = json.loads(path.read_text(encoding="utf-8"))
             except (OSError, json.JSONDecodeError):
                 continue
-            item = {"id": data["id"], "title": data.get("title", "Chat"), "updated_at": data.get("updated_at", ""), "project_id": data.get("project_id"), "section": data.get("section") or None}
+            item = {"id": data["id"], "title": data.get("title", "Chat"), "updated_at": data.get("updated_at", ""), "project_id": data.get("project_id"), "section": data.get("section") or None, "safe": bool(data.get("safe"))}
             item.update({flag: bool(data.get(flag)) for flag in CHAT_FLAGS})
             items.append(item)
         return sorted(items, key=lambda item: item["updated_at"], reverse=True)

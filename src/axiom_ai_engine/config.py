@@ -25,6 +25,18 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # Which model to use on the external server (its id, e.g. "qwen3.5-9b"). Empty = the
     # first one the server lists.
     "external_model": "",
+    # Chat with a model on another computer of yours (for example a second laptop at
+    # home): its numeric private address and port, e.g. http://192.168.1.50:8080. Empty =
+    # off. When that computer is away, chat uses this computer's own model. The model key
+    # is kept in its own file (Settings > Chat model on another computer), never here.
+    "remote_model_url": "",
+    "remote_model_name": "",
+    # While the other computer answers, unload this computer's own chat model to free its
+    # graphics card (for the face and hearing). It reloads by itself when that one is away.
+    "remote_frees_gpu": True,
+    # Keep personal choices (voice, names, how she answers) the same on every computer that
+    # runs Sam, through a small file in the memory vault. Never keys, addresses or paths.
+    "share_preferences": True,
     "theme": "light",  # light | gray | dark, the same three as OSAP
     # The assistant's own name (empty = no name). Used in chat and told to the model.
     "assistant_name": "Sam",
@@ -49,6 +61,12 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "auto_context": True,
     # Load the chat model when the app opens, so chat and conversation mode answer at once.
     "engine_autostart": True,
+    # Sam checks herself once a day while the computer is idle: her health, then her tests.
+    "self_check": False,
+    "self_check_hour": 3,  # local hour (0-23): the day's check may start in the 3 hours from then
+    # After a check, she may try one better version of one of YOUR playbooks and keeps it
+    # only if it clearly scores better (undo in Settings). App code never changes itself.
+    "self_improve": True,
     "memory_vault": "",
     # Sam's live face: a folder on this computer with the face runtime (Ditto, its model
     # files and her picture), for example C:\\AXIOM\\avatar-ditto. Nothing of it is in this
@@ -98,6 +116,19 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "voice_fast_stt": True,
     # Conversation mode: talking over a spoken answer stops it and listens to you.
     "voice_barge_in": True,
+    # ---- assist mode: the small window beside your work (see desktop.py) ----
+    "assist_side": "right",  # right | left
+    # "risky": ask before sending, deleting, buying, installing and the like.
+    # "every": ask before each click and each bit of typing.
+    "assist_autonomy": "risky",
+    # Windows and websites to stay out of: words in a title, program name or web
+    # address, separated by commas or new lines.
+    "assist_blocked": "",
+    # High-risk website endings and addresses (like .example or bad.example), the same way.
+    # Assist mode never opens these, follows a link to them or works in a window showing one.
+    "assist_risky_sites": "",
+    # Only act on what is said after her name (or right after she answered).
+    "assist_need_name": True,
 }
 
 VOICE_PATH_KEYS = ("voice_stt_path", "voice_stt_model", "voice_piper_path", "voice_piper_model", "voice_indonesian_model", "voice_kokoro_model", "voice_kokoro_voices", "voice_voicea_python", "voice_voicea_folder")
@@ -113,6 +144,7 @@ SETTING_LIMITS: dict[str, tuple[int, int]] = {
     "max_steps_per_turn": (1, 60),
     "parallel_agents": (1, 4),
     "max_bytes_read_per_turn": (64 * 1024, 64 * 1024 * 1024),
+    "self_check_hour": (0, 23),
 }
 
 
@@ -155,6 +187,14 @@ def validate_settings(value: dict[str, Any]) -> dict[str, Any]:
         # The app is offline by design: an engine on another computer would send your files
         # over the network.
         raise SettingsError("The external engine must run on this computer (127.0.0.1).")
+    from .remote import is_remote_model_url
+
+    result["remote_model_url"] = str(result["remote_model_url"] or "").strip().rstrip("/")
+    if result["remote_model_url"] and not is_remote_model_url(result["remote_model_url"]):
+        raise SettingsError("The other computer's address must be http://, a home-network or Tailscale number (like 192.168.1.50 or 100.x.x.x), and a port, e.g. http://192.168.1.50:8080.")
+    result["remote_model_name"] = str(result["remote_model_name"] or "").strip()
+    if len(result["remote_model_name"]) > 300:
+        raise SettingsError("That model name is too long.")
     result["engine_path"] = str(result["engine_path"] or "").strip()
     result["external_model"] = str(result["external_model"] or "").strip()
     if len(result["external_model"]) > 300:
@@ -181,6 +221,9 @@ def validate_settings(value: dict[str, Any]) -> dict[str, Any]:
         raise SettingsError("auto_context must be true or false.")
     if not isinstance(result["engine_autostart"], bool):
         raise SettingsError("engine_autostart must be true or false.")
+    for key in ("self_check", "self_improve", "remote_frees_gpu", "share_preferences"):
+        if not isinstance(result[key], bool):
+            raise SettingsError(f"{key} must be true or false.")
     if not isinstance(result["avatar_face"], bool):
         raise SettingsError("avatar_face must be true or false.")
     runtime = str(result.get("avatar_face_runtime") or "").strip().strip('"')
@@ -226,6 +269,18 @@ def validate_settings(value: dict[str, Any]) -> dict[str, Any]:
         raise SettingsError("The app icon must be the full path to a .ico file.")
     result["app_icon"] = icon
     _validate_voice(result)
+    if result["assist_side"] not in ("left", "right"):
+        raise SettingsError("The assist window goes on the left or the right.")
+    if result["assist_autonomy"] not in ("risky", "every"):
+        raise SettingsError("Assist mode asks before risky steps or before every step.")
+    if not isinstance(result["assist_need_name"], bool):
+        raise SettingsError("assist_need_name must be true or false.")
+    result["assist_blocked"] = str(result["assist_blocked"] or "").strip()
+    if len(result["assist_blocked"]) > 4000:
+        raise SettingsError("The keep-out list is too long.")
+    result["assist_risky_sites"] = str(result["assist_risky_sites"] or "").strip()
+    if len(result["assist_risky_sites"]) > 4000:
+        raise SettingsError("The high-risk website list is too long.")
     return result
 
 

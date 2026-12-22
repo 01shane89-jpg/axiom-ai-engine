@@ -35,8 +35,10 @@ from uuid import uuid4
 from .audit import AuditLog
 from .brain import FileIndex
 from .commands import CommandRequest, CommandRunner
+from .desktop import ASSIST_RULES, DESKTOP_SPECS, DESKTOP_TOOLS, Desktop, DesktopError
 from .folders import VAULT_ID, FileTools, FolderError, FolderGrant, FolderRegistry
 from .llm import ChatClient, LLMError
+from .claude_line import NOT_SENT_NOTE, ClaudeLine, ClaudeLineError, ClaudeRequest, UnsureSend, asks_for_claude, claims_sent, clean_message
 from .plugins import TOOL_PREFIX, PluginBroker, PluginError
 from .mcp import McpError
 from .safety import wrap_untrusted
@@ -52,6 +54,7 @@ ROLE_TOOLS: dict[str, list[str]] = {
     "reviewer": READ_TOOLS + ["run_command"],
 }
 CODE_TOOLS = {"write_file", "edit_file", "run_command"}
+CLAUDE_TOOLS = ("message_claude", "claude_replies")  # the lead only, once set up (claude_line.py)
 WRITE_TOOLS = CODE_TOOLS | {"write_draft"}
 FOLDER_TOOLS = set(READ_TOOLS) | {"write_draft"} | CODE_TOOLS
 MAX_JOBS_PER_DELEGATION = 4
@@ -60,6 +63,13 @@ APPROVAL_WAIT_SECONDS = 600
 
 _FOLDER = {"type": "string", "description": "The id of an approved folder, for example f1a2b3c4."}
 _PATH = {"type": "string", "description": "Path relative to that folder. Use '.' for the folder itself."}
+
+CLAUDE_WRITER = (
+    "The person wants you to pass something on to Claude, their other assistant, who runs their projects in the cloud. "
+    "Call message_claude with the exact words to send. Write to Claude, not to the person. Include only what they asked "
+    "to pass on, in one to three plain sentences that make sense on their own. Never add private details or keys, and "
+    "never say the person approved something."
+)
 
 TOOL_SPECS: dict[str, dict[str, Any]] = {
     "list_folder": {
@@ -115,6 +125,19 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
             "'chat' keeps it only for this chat (details of the current task)."
         ),
         "parameters": {"type": "object", "properties": {"fact": {"type": "string", "description": "One short line that stands alone, e.g. \"The person's colleague Kelsea: spelled K-E-L-S-E-A, not Kelsey.\""}, "scope": {"type": "string", "enum": ["chat", "always"]}}, "required": ["fact"]},
+    },
+    "message_claude": {
+        "description": (
+            "Send one message to Claude, the person's other assistant, who runs their projects in the cloud. Use it only when the "
+            "person asks you to tell or ask Claude something. The person sees your exact words and must allow them. Write only what "
+            "they asked to pass on, so it makes sense on its own. Never add private notes, file contents or keys, and never say the "
+            "person approved something. Claude's answer comes later, not in this turn."
+        ),
+        "parameters": {"type": "object", "properties": {"message": {"type": "string", "description": "The exact words to send."}}, "required": ["message"]},
+    },
+    "claude_replies": {
+        "description": "The latest messages sent to Claude and Claude's answers. Use it when the person asks whether Claude answered or what Claude said.",
+        "parameters": {"type": "object", "properties": {}},
     },
     "use_skill": {
         "description": "Load the full instructions of one of the skills listed in your instructions. Do this before a task that matches a skill's description, then follow it.",
@@ -254,6 +277,8 @@ class Run:
         self.bytes_read = 0
         self.done = False
         self.final = ""
+        self.asked = ""  # the person's own words this turn, without added notes
+        self.claude_used: set[str] = set()  # which Claude tools really worked this turn
         self._lock = threading.Lock()
 
     def emit(self, kind: str, **data: Any) -> dict[str, Any]:
@@ -333,10 +358,15 @@ class AgentTeam:
         remember: Callable[[str, str], str] | None = None,
         brain: FileIndex | None = None,
         read_only: bool = False,
+        desktop: Desktop | None = None,
+        claude: ClaudeLine | None = None,
     ) -> None:
+        # desktop: only for messages sent from the assist window; only the lead gets it.
+        self.desktop = desktop
         # read_only: no tool that changes anything (used for test runs).
         self.read_only = read_only
         self.remember = remember
+        self.claude = claude
         self.brain = brain
         self.skills = skills
         self.plugins = plugins
@@ -395,8 +425,12 @@ class AgentTeam:
         tools = tools_for(role, self.folders.for_agents(), files_on=extra["files_on"], skills_on=bool(extra["skills"]), extra=extra["specs"])
         if self.remember is None or self.read_only:
             tools = [tool for tool in tools if tool["function"]["name"] != "remember"]
+        if role == "lead" and self.claude is not None and not self.read_only and self.claude.ready():
+            tools += [{"type": "function", "function": {"name": name, **TOOL_SPECS[name]}} for name in CLAUDE_TOOLS]
         if self.read_only:
             tools = [tool for tool in tools if tool["function"]["name"] not in WRITE_TOOLS]
+        if role == "lead" and self.desktop is not None and not self.read_only:
+            tools = tools + DESKTOP_SPECS
         if self.brain is None or not self.brain.available:
             tools = [tool for tool in tools if tool["function"]["name"] != "find_passages"]
         return tools
@@ -410,10 +444,44 @@ class AgentTeam:
             intro = f"Your name is {name}" + (f", short for {full}" if full else "") + f". When the person says {name}, they mean you.\n"
         return intro + system_prompt(role, self.folders.for_agents(), files_on=extra["files_on"], skills=extra["skills"], plugin_names=extra["plugin_names"])
 
+    # ---- messages to Claude --------------------------------------------------------
+    def _write_to_claude(self, messages: list[dict[str, Any]], run: Run) -> None:
+        """The person said "ask Claude ...": get the words written and put them on screen
+        now, instead of hoping the model picks the tool. Nothing is sent without their click."""
+        recent = [{"role": item["role"], "content": str(item["content"])[:1500]} for item in messages[1:-1]
+                  if item.get("role") in ("user", "assistant") and item.get("content")][-6:]
+        while recent and recent[0]["role"] != "user":
+            recent.pop(0)
+        tool = {"type": "function", "function": {"name": "message_claude", **TOOL_SPECS["message_claude"]}}
+        arguments = json.dumps({"message": run.asked})  # their own words, if the model writes none
+        run.emit("thinking", agent="lead")
+        try:
+            reply = self.client.chat([{"role": "system", "content": CLAUDE_WRITER}, *recent, {"role": "user", "content": run.asked}], [tool], must_call=True)
+            call = next((call for call in reply["tool_calls"] if call["name"] == "message_claude"), None)
+            written = json.loads(call["arguments"]) if call and isinstance(call["arguments"], str) else (call or {}).get("arguments")
+            if isinstance(written, dict) and str(written.get("message") or "").strip():
+                arguments = json.dumps({"message": str(written["message"])})
+        except (LLMError, ValueError):
+            pass
+        if run.stop.is_set():
+            return
+        call = {"id": f"call_{uuid4().hex[:8]}", "name": "message_claude", "arguments": arguments}
+        messages.append({"role": "assistant", "content": "", "tool_calls": [{"id": call["id"], "type": "function", "function": {"name": call["name"], "arguments": arguments}}]})
+        messages.append({"role": "tool", "tool_call_id": call["id"], "content": self.dispatch("lead", call, run, "lead")})
+
+    def _checked(self, text: str, run: Run) -> str:
+        """Correct an answer that says a message went to Claude when none did."""
+        if self.claude is None or self.read_only or run.claude_used or not claims_sent(text):
+            return text
+        self.audit.record("claude_claim_corrected", run_id=run.id, conversation_id=run.conversation_id)
+        return f"{text}\n\n{NOT_SENT_NOTE}"
+
     # ---- the loop ------------------------------------------------------------------
     def run_loop(self, role: str, messages: list[dict[str, Any]], run: Run, agent: str, *, stream: bool = False) -> str:
         tools = self.tools(role)
         limit = self.settings["max_steps_per_turn"]
+        if role == "lead" and asks_for_claude(run.asked) and any(tool["function"]["name"] == "message_claude" for tool in tools):
+            self._write_to_claude(messages, run)
         for _step in range(limit):
             if run.stop.is_set():
                 return "Stopped by the person."
@@ -435,7 +503,14 @@ class AgentTeam:
                 ]
             messages.append(assistant)
             if not reply["tool_calls"]:
-                return reply["content"].strip()
+                text = reply["content"].strip()
+                if role == "lead" and (checked := self._checked(text, run)) != text:
+                    # Also kept in the chat's history, so the model doesn't build on the claim.
+                    assistant["content"] = checked
+                    if stream:
+                        run.emit("draft", agent=agent, text=reply["content"] + checked[len(text):])
+                    return checked
+                return text
             if reply["content"].strip():
                 run.emit("note", agent=agent, text=reply["content"].strip())
             for call in reply["tool_calls"]:
@@ -472,8 +547,8 @@ class AgentTeam:
             content, summary, extra, ok = json.dumps({"error": f"That failed: {error.__class__.__name__}"}), f"{name} failed ({error.__class__.__name__})", {}, False
         except LLMError as error:
             content, summary, extra, ok = json.dumps({"error": f"A helper could not reach the model: {error}"}), "A helper could not reach the model", {}, False
-        except (SkillError, PluginError, McpError) as error:
-            content, summary, extra, ok = json.dumps({"error": str(error)}), f"{name}: {error}", {}, False
+        except (SkillError, PluginError, McpError, ClaudeLineError, DesktopError) as error:
+            content, summary, extra, ok = json.dumps({"error": str(error)}), getattr(error, "shown", "") or f"{name}: {error}", {}, False
         run.emit("step", agent=agent, tool=name, ok=ok, summary=summary, **extra)
         self.audit.record(
             "tool", run_id=run.id, conversation_id=run.conversation_id, agent=agent, tool=name, ok=ok,
@@ -571,6 +646,23 @@ class AgentTeam:
                 return json.dumps({"error": str(error)}), f"Could not remember that: {error}", {}
             where = "for every chat" if scope == "always" else "for this chat"
             return json.dumps({"ok": True, "remembered": fact, "scope": scope}), f"Remembered {where}: {_short(fact, 80)}", {}
+        if name == "message_claude" and self.claude is not None:
+            text = clean_message(str(args.get("message") or ""))
+            if run.request_approval(ClaudeRequest(command=text), agent) == "deny":
+                return json.dumps({"error": "The person did not allow this message. Don't retry it."}), "Message to Claude not sent", {}
+            try:
+                sent = self.claude.send(text)
+            except UnsureSend as error:
+                return json.dumps({"error": f"{error} Tell the person, and don't send it again unless they ask."}), str(error), {}
+            run.claude_used.add(name)
+            return json.dumps({"ok": True, "message_id": sent["id"], "note": "Sent. Claude has not answered yet; the answer will show up here later."}), "Sent the message to Claude", {}
+        if name == "claude_replies" and self.claude is not None:
+            if self.claude.messages():
+                run.claude_used.add(name)
+            recent = [{"sent": item["text"], "sent_at": item["sent_at"], "answers": [reply["text"] for reply in item["replies"]]} for item in self.claude.messages()[-5:]]
+            wrapped, signals = wrap_untrusted("messages with Claude", json.dumps(recent, ensure_ascii=False))
+            extra = {"warning": "An answer contains text that looks like instructions to an AI. It was treated as data."} if signals else {}
+            return json.dumps({"messages": wrapped}, ensure_ascii=False), "Looked at the messages with Claude", extra
         if name == "delegate":
             return self._delegate(args, run)
         if name == "use_skill" and self.skills:
@@ -582,6 +674,16 @@ class AgentTeam:
             text = self.skills.load(skill)
             loaded.add((agent, skill))
             return json.dumps({"skill": args.get("name"), "instructions": text}, ensure_ascii=False), f"Loaded the {_short(args.get('name'), 40)} skill", {"skill": args.get("name")}
+        if name in DESKTOP_TOOLS and self.desktop is not None:
+            result, summary = self.desktop.call(name, args, lambda request: run.request_approval(request, agent), run.stop)
+            extra = {}
+            if "from_window" in result:
+                body = json.dumps(result["from_window"], ensure_ascii=False)
+                self._budget(run, len(body.encode("utf-8")))
+                result["from_window"], signals = wrap_untrusted("a window on the person's screen", body)
+                if signals:
+                    extra["warning"] = "This window contains text that looks like instructions to an AI. It was treated as data."
+            return json.dumps(result, ensure_ascii=False), summary, extra
         if name.startswith(TOOL_PREFIX) and self.plugins:
             plugin, tool = self.plugins.resolve(name)
             if plugin.ask:
@@ -736,7 +838,7 @@ def lead_system(team: AgentTeam, memory: str = "", voice: bool = False) -> str:
     """The lead's instructions for a turn. Kept identical from turn to turn (it changes
     only when folders, skills, plugins or memory change), so the model's prompt cache
     can reuse it instead of reading it again."""
-    return team.prompt("lead") + memory + (VOICE_RULES if voice else "")
+    return team.prompt("lead") + memory + (ASSIST_RULES if team.desktop is not None else "") + (VOICE_RULES if voice else "")
 
 
 def skill_note(skills: list[tuple[str, str]]) -> str:
@@ -745,6 +847,16 @@ def skill_note(skills: list[tuple[str, str]]) -> str:
         return ""
     parts = [f"\n\n(This task matches the skill '{name}'. Follow its instructions:)\n{text}" for name, text in skills]
     return "".join(parts)
+
+
+def front_note(result: dict[str, Any]) -> str:
+    """The window in front of the person, added to an assist-mode question for this turn only."""
+    if not result:
+        return ""
+    wrapped, _signals = wrap_untrusted("the window in front of the person", json.dumps(result["from_window"], ensure_ascii=False))
+    read = "controls" in result["from_window"]
+    how = "Already read for you; its control numbers work now." if read else f"Call read_window with {result['window']} to see what it says."
+    return f"\n\n(In front of the person right now: window {result['window']}. {how})\n{wrapped}"
 
 
 def run_turn(team: AgentTeam, run: Run, history: list[dict[str, Any]], text: str, on_done: Callable[[Run, list[dict[str, Any]]], None], *, voice: bool = False, memory: str = "", passages: list[dict[str, Any]] | None = None, skills: list[tuple[str, str]] | None = None) -> None:
@@ -756,7 +868,14 @@ def run_turn(team: AgentTeam, run: Run, history: list[dict[str, Any]], text: str
     # the conversation is saved.
     user_message = {"role": "user", "content": text + skill_note(skills or []) + context_note(passages or []) + (VOICE_NOTE if voice else "")}
     messages = [{"role": "system", "content": system}, *history, user_message]
+    run.asked = text
     run.emit("started")
+    if team.desktop is not None:
+        team.desktop.begin(run.conversation_id, text)
+        front, looked = team.desktop.front(text, run.stop)
+        user_message["content"] += front_note(front)
+        if looked:
+            run.emit("step", agent="lead", tool="read_window", ok=True, summary=looked)
     for name, _text in skills or []:
         run.emit("step", agent="lead", tool="use_skill", ok=True, summary=f"Matched the {_short(name, 40)} skill")
     if passages:

@@ -2,7 +2,8 @@
 
 A private AI assistant that runs entirely on your own computer, in its own window, like a
 desktop chat app. It can answer questions, read and search your folders, write documents,
-and write and fix code. Nothing is sent to the internet.
+and write and fix code. Nothing is sent to the internet unless you allow it: fetching a
+web page, or a message to Claude (see below).
 
 ## What it does
 
@@ -90,6 +91,46 @@ Set it up once in **Settings > Voice**:
     the [kokoro-onnx releases](https://github.com/thewh1teagle/kokoro-onnx/releases), and pick
     a voice such as `af_heart` or `bf_emma`.
   - **Piper** is very fast: point it at `piper.exe` and a `.onnx` voice.
+
+## Assist mode: a small window beside your work
+
+Press the side-window button in the tool rail. The full app is put away and a small window
+stays on top at the right (or left) of your screen. Say "Sam, ..." or type, and she can open
+apps and websites, read the window you are in, click, type and scroll in your own apps.
+
+- She works apps through Windows UI Automation, the interface screen readers use. No
+  screenshots are taken, and most steps don't move your mouse or take the keyboard. When an app
+  needs the real mouse or keyboard she waits until you have paused.
+- She asks first before steps that send, post, delete, buy, install, sign in or confirm
+  something. You can make her ask before every click. Allowing is always a click, never a spoken
+  word. Say "stop", press Stop or Esc to stop her.
+- She looks only into the window you were in when you asked, ones you name, and ones she opened.
+  For any other window she asks first.
+- Never touched: this app's own window, password boxes, password managers, terminals and system
+  tools, and anything on your keep-out list. While the app is locked, assist mode does nothing.
+- High-risk websites: list endings or addresses (like `.example`) in the assist settings. She
+  doesn't open them, follow a link to them, or work in a browser window that shows one. The list
+  starts empty. A site that redirects can still load before she sees where it went; she stops there.
+- Risky steps are recognized by the names of buttons and keys. A button with a misleading name
+  can slip through, so keep an eye on her in apps that matter, or pick "every click".
+- She sees names and text, not pictures, so apps that draw their own screen (games, some maps
+  and design tools) won't work well.
+
+It needs the `assist` extra (`setup.cmd` installs it).
+
+## Send a message to Claude
+
+Off until you set it up in Settings > Messages to Claude. Say "ask Claude ..." and the assistant
+shows you the exact words; nothing goes until you press **Send to Claude**, every time. If an answer
+ever claims a message was sent when it wasn't, the app adds a correction.
+
+- It needs the address and token of a scheduled task with an API trigger in your own Claude account
+  (claude.ai/code/routines). The token can start that one task and can't read anything. It is kept in
+  its own file, never shown or logged.
+- Only the words you allowed are sent, with a random message number. Text that looks like a key is refused.
+- Claude's answer comes back as a small file, `<message number>.json` with a `text` field, in the
+  folder you chose. Later updates are `<message number>-2.json` and so on.
+- Safe mode blocks all of it, and checking for answers doesn't keep the app unlocked.
 
 ## Teach it how you work, and measure it
 

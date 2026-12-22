@@ -14,6 +14,7 @@ async function api(method, path, body) {
   }
   const response = await fetch(path, options);
   const payload = await response.json().catch(() => ({}));
+  if (response.status === 423) { lockedNow(); throw new Error(payload.error || "Sam is locked in safe mode."); }
   if (!response.ok) throw new Error(payload.error || `Request failed (${response.status})`);
   return payload;
 }
@@ -203,6 +204,7 @@ for (const button of document.querySelectorAll("[data-theme-pick]")) {
 
 function renderEngine() {
   renderTheme();
+  renderGuard();
   const switching = state.data.switching || {};
   if (switching.state === "working") {
     const pill = $("engine-status");
@@ -220,6 +222,14 @@ function renderEngine() {
   const engine = state.data.engine;
   const pill = $("engine-status");
   pill.className = `pill ${engine.state}`;
+  const remote = state.data.remote_model || {};
+  if (remote.state === "up") {
+    pill.className = "pill ready";
+    pill.textContent = `Ready · ${remote.model} (other computer)`;
+    pill.title = `Chat runs on ${remote.url}. This computer's engine: ${engine.state}.`;
+    $("composer-hint").textContent = "";
+    return;
+  }
   const labels = { ready: `Ready · ${engine.model}`, starting: "Loading model…", failed: "Engine problem", stopped: "Engine stopped", paused: "Paused for a job" };
   pill.textContent = labels[engine.state] || engine.state;
   pill.title = engine.error || "";
@@ -243,7 +253,7 @@ function alertInline(message) {
 // Make sure the chat model is running. Starts it if it is stopped and waits (up to
 // about two minutes) until it is ready. Returns "" when ready, or what went wrong.
 async function ensureEngine({ timeoutMs = 120000 } = {}) {
-  if (state.data?.engine?.state === "ready") return "";
+  if (state.data?.engine?.state === "ready" || state.data?.remote_model?.state === "up") return "";
   if (state.data?.engine?.state === "paused") return "The graphics card is busy with a job. Chat comes back when it finishes.";
   if (state.data?.engine?.state !== "starting") {
     try { await api("POST", "/api/engine/start"); } catch (error) { return error.message; }
@@ -662,6 +672,8 @@ class TurnView {
       }
       case "approval_needed":
         this.approvals.append(this.approvalCard(event, replay));
+        // The full-window face would hide the question while it waits for your click.
+        if (!replay && !$("convo-stage").hidden) showStage(false);
         break;
       case "approval_auto":
         this.step(el("li", {}, this.agentTag(event.agent), el("span", { text: `Allowed for this chat: ${event.command}` })));
@@ -700,11 +712,11 @@ class TurnView {
     const actions = replay
       ? el("div", { class: "actions" }, el("span", { text: "Expired" }))
       : el("div", { class: "actions" },
-          el("button", { class: "primary", type: "button", text: "Allow once", onclick: () => decide("allow") }),
-          el("button", { type: "button", text: "Allow for this chat", onclick: () => decide("allow_session") }),
-          el("button", { class: "danger", type: "button", text: "Deny", onclick: () => decide("deny") }));
-    return el("div", { class: "approval", "data-approval": event.approval_id, role: "group", "aria-label": "Command approval" },
-      el("h3", { text: event.request_kind === "plugin"
+          el("button", { class: "primary", type: "button", text: event.request_kind === "claude" ? "Send to Claude" : "Allow once", onclick: () => decide("allow") }),
+          event.request_kind === "claude" ? null : el("button", { type: "button", text: "Allow for this chat", onclick: () => decide("allow_session") }),
+          el("button", { class: "danger", type: "button", text: event.request_kind === "claude" ? "Don't send" : "Deny", onclick: () => decide("deny") }));
+    return el("div", { class: "approval", "data-approval": event.approval_id, role: "group", "aria-label": event.request_kind === "claude" ? "Message to Claude" : "Command approval" },
+      el("h3", { text: event.request_kind === "claude" ? `${assistantName() || "The assistant"} wants to send this to Claude, exactly as written` : event.request_kind === "desktop" ? `OK to do this in ${event.folder}?` : event.request_kind === "plugin"
         ? `${event.agent.charAt(0).toUpperCase()}${event.agent.slice(1)} wants to use the ${event.folder} plugin`
         : `${event.agent.charAt(0).toUpperCase()}${event.agent.slice(1)} wants to run a command in ${event.folder}${event.cwd && event.cwd !== "." ? "/" + event.cwd : ""}` }),
       el("pre", { text: event.command }), actions);
@@ -909,10 +921,21 @@ function fillSettings() {
   $("engine-path").value = settings.engine_path;
   $("external-url").value = settings.external_url;
   $("external-model").value = settings.external_model || "";
+  $("remote_model_url").value = settings.remote_model_url || "";
+  $("remote_model_name").value = settings.remote_model_name || "";
+  $("remote_frees_gpu").checked = settings.remote_frees_gpu !== false;
+  $("share_preferences").checked = settings.share_preferences !== false;
+  renderShareStatus();
+  $("model-key").value = "";
+  renderRemoteStatus();
   for (const name of NUMBER_FIELDS) $(name).value = settings[name];
   $("model_thinking").checked = Boolean(settings.model_thinking);
   $("auto_context").checked = settings.auto_context !== false;
   $("engine_autostart").checked = settings.engine_autostart !== false;
+  $("self_check").checked = Boolean(settings.self_check);
+  $("self_improve").checked = settings.self_improve !== false;
+  $("self_check_hour").value = settings.self_check_hour ?? 3;
+  renderSelfCheck();
   $("assistant_name").value = settings.assistant_name || "";
   $("assistant_full_name").value = settings.assistant_full_name || "";
   $("app_icon").value = settings.app_icon || "";
@@ -971,6 +994,41 @@ $("open-settings").addEventListener("click", async () => {
   } catch (error) { $("hardware-text").textContent = "Could not read the hardware."; }
 });
 $("engine-mode").addEventListener("change", toggleEngineRows);
+function renderShareStatus() {
+  const sync = state.data.prefsync || {};
+  let text = sync.on ? "On." : sync.why_not === "off" ? "Off." : `Not working: ${sync.why_not || "unknown"}.`;
+  const last = sync.last;
+  if (last && (last.keys?.length || last.skipped?.length)) {
+    const when = new Date(last.at).toLocaleString();
+    if (last.keys?.length) text += ` Last change from ${last.from}, ${when}: ${last.keys.join(", ")}.`;
+    if (last.skipped?.length) text += ` Not set up on this computer, so left as is: ${last.skipped.join(", ")}.`;
+  }
+  $("share-status").textContent = text;
+}
+function renderRemoteStatus() {
+  const remote = state.data.remote_model || {};
+  const key = state.data.model_key_set ? "A model key is set." : "No model key set.";
+  const words = { off: "Off.", checking: "Checking…", up: `Connected: ${remote.model}.`, down: remote.error || "Not reachable." };
+  $("remote-status").textContent = `${words[remote.state] || ""} ${key}`;
+  $("model-key").placeholder = state.data.model_key_set ? "Set (hidden). Type a new one to replace it." : "Not set";
+}
+async function saveModelKey(key) {
+  try {
+    await api("POST", "/api/model-key", { key });
+    $("model-key").value = "";
+    await refresh();
+    renderRemoteStatus();
+    $("settings-error").textContent = "";
+  } catch (error) { $("settings-error").textContent = error.message; }
+}
+// One button saves both: the address (with the rest of Settings) and, if typed, the key.
+$("model-key-save").addEventListener("click", async () => {
+  if (!(await saveSettings())) return;
+  if ($("model-key").value) await saveModelKey($("model-key").value);
+  renderRemoteStatus();
+  if (!$("settings-error").textContent) flashSaved();
+});
+$("model-key-clear").addEventListener("click", () => saveModelKey(""));
 $("external-model-load").addEventListener("click", async () => {
   try {
     await api("POST", "/api/settings", { ...state.data.settings, engine_mode: "external", external_url: $("external-url").value });
@@ -1001,12 +1059,19 @@ async function saveSettings() {
     engine_path: $("engine-path").value,
     external_url: $("external-url").value,
     external_model: $("external-model").value,
+    remote_model_url: $("remote_model_url").value,
+    remote_model_name: $("remote_model_name").value,
+    remote_frees_gpu: $("remote_frees_gpu").checked,
+    share_preferences: $("share_preferences").checked,
     active_model_id: chosen ? chosen.value : state.data.settings.active_model_id,
   };
   for (const name of NUMBER_FIELDS) body[name] = Number($(name).value);
   body.model_thinking = $("model_thinking").checked;
   body.auto_context = $("auto_context").checked;
   body.engine_autostart = $("engine_autostart").checked;
+  body.self_check = $("self_check").checked;
+  body.self_improve = $("self_improve").checked;
+  body.self_check_hour = Number($("self_check_hour").value);
   body.assistant_name = $("assistant_name").value;
   body.assistant_full_name = $("assistant_full_name").value;
   body.app_icon = $("app_icon").value;
@@ -1021,10 +1086,69 @@ async function saveSettings() {
     return true;
   } catch (error) { $("settings-error").textContent = error.message; return false; }
 }
+// Enter in a Settings box saves (a plain form would press Close, the first button, and lose the change).
+$("settings-form").addEventListener("keydown", async (event) => {
+  if (event.key !== "Enter" || event.isComposing || event.shiftKey) return;
+  const field = event.target;
+  if (!(field instanceof HTMLInputElement) || ["checkbox", "radio", "button", "submit"].includes(field.type)) return;
+  event.preventDefault();
+  if (field.id.startsWith("guard")) return;  // PIN boxes: their own buttons, never a Settings save
+  if (field.id === "model-path") { $("model-add").click(); return; }
+  if (field.id === "model-key" || field.id === "remote_model_url" || field.id === "remote_model_name") { $("model-key-save").click(); return; }
+  if (await saveSettings()) flashSaved();
+});
+function flashSaved() {
+  $("settings-saved").textContent = "Saved.";
+  setTimeout(() => { $("settings-saved").textContent = ""; }, 2500);
+}
 $("settings-save").addEventListener("click", async (event) => {
   event.preventDefault();
   if (await saveSettings()) $("settings-dialog").close();
 });
+
+// ---- self-check (see selfcheck.py) ----------------------------------------------------
+let selfCheckTimer = null;
+async function renderSelfCheck() {
+  let data;
+  try { data = await api("GET", "/api/selfcheck"); } catch (error) { $("selfcheck-status").textContent = error.message; return; }
+  const running = data.state === "running";
+  $("selfcheck-run").hidden = running;
+  $("selfcheck-stop").hidden = !running;
+  const last = (data.reports || [])[0];
+  let line = running ? `Checking: ${data.stage}…` : last ? `Last check ${new Date(last.started).toLocaleString()}` : "No check yet.";
+  if (!running && last) {
+    const broken = (last.health || []).filter((item) => !item.ok).map((item) => `${item.name}${item.detail ? ` (${item.detail})` : ""}`);
+    line += broken.length ? `. Needs a look: ${broken.join("; ")}` : ". Everything healthy";
+    if (last.tests) line += `. Score ${pct(last.tests.score)}${last.change !== null && last.change !== undefined ? ` (${last.change >= 0 ? "+" : ""}${Math.round(last.change * 100)} points since the last check)` : ""}`;
+    if (last.stopped) line += ". Stopped early because you needed her";
+    if (last.error) line += `. ${last.error}`;
+    line += ".";
+  }
+  if (!running && data.due && !["off", "done today"].includes(data.due) && !String(data.due).startsWith("waits for")) line += ` Waiting: ${data.due}.`;
+  $("selfcheck-status").textContent = line;
+  const list = $("selfcheck-list");
+  list.replaceChildren();
+  for (const report of data.reports || []) {
+    const change = report.improvement;
+    if (!change || !change.skill) continue;
+    const text = `${new Date(report.started).toLocaleDateString()} · ${change.skill}: ${change.why}`;
+    const item = el("li", {}, el("span", { text }));
+    if (change.kept && change.change_id) {
+      item.append(el("button", { class: "link", type: "button", text: "Undo", onclick: async () => {
+        try { await api("POST", "/api/selfcheck/undo", { change_id: change.change_id }); $("selfcheck-status").textContent = `Put ${change.skill} back as it was.`; }
+        catch (error) { $("selfcheck-status").textContent = error.message; }
+      } }));
+    }
+    list.append(item);
+  }
+  clearTimeout(selfCheckTimer);
+  if (running && $("settings-dialog").open) selfCheckTimer = setTimeout(renderSelfCheck, 3000);
+}
+$("selfcheck-run").addEventListener("click", async () => {
+  try { await api("POST", "/api/selfcheck/run", {}); } catch (error) { $("selfcheck-status").textContent = error.message; return; }
+  renderSelfCheck();
+});
+$("selfcheck-stop").addEventListener("click", async () => { await api("POST", "/api/selfcheck/stop", {}); renderSelfCheck(); });
 
 // ---- rules and tests ----------------------------------------------------------------
 let testsTimer = null;
@@ -1910,6 +2034,79 @@ $("face-save").addEventListener("click", async () => {
 });
 $("open-settings").addEventListener("click", fillFaceSettings);
 AxiomSam.mount();
+// ---- kids' safe mode (see guard.py) -------------------------------------------------
+// Locked: only safe chats show, and the owner's tools are hidden. The server enforces
+// all of it; this only keeps the page tidy and offers the PIN box.
+function renderGuard() {
+  const guard = state.data?.guard || { enabled: false, locked: false };
+  document.body.classList.toggle("locked", Boolean(guard.locked));
+  $("safe-pill").hidden = !guard.locked;
+  $("guard-toggle").hidden = !guard.enabled;
+  $("guard-toggle").textContent = guard.locked ? "Unlock" : "Lock";
+  $("guard-toggle").title = guard.locked ? "Enter the PIN to use everything" : "Lock Sam into kids' safe mode now";
+  $("guard-off-box").hidden = Boolean(guard.enabled);
+  $("guard-on-box").hidden = !guard.enabled;
+  $("guard-idle-text").textContent = guard.enabled ? `It locks again after ${guard.idle_minutes} minutes with nothing done.` : "";
+}
+function lockedNow() {
+  if (state.data?.guard) state.data.guard.locked = true;
+  for (const dialog of document.querySelectorAll("dialog[open]")) if (dialog.id !== "unlock-dialog") dialog.close();
+  refresh().catch(() => {});
+}
+function askUnlock() {
+  $("unlock-error").textContent = "";
+  $("unlock-pin").value = "";
+  $("unlock-dialog").showModal();
+  $("unlock-pin").focus();
+}
+$("unlock-form").addEventListener("submit", async (event) => {
+  if (event.submitter && event.submitter.value === "cancel") return;
+  event.preventDefault();
+  try {
+    await api("POST", "/api/guard/unlock", { pin: $("unlock-pin").value });
+    $("unlock-pin").value = "";
+    $("unlock-dialog").close();
+    await refresh();
+  } catch (error) { $("unlock-error").textContent = error.message; $("unlock-pin").select(); }
+});
+$("guard-toggle").addEventListener("click", async () => {
+  if (state.data?.guard?.locked) { askUnlock(); return; }
+  try { await api("POST", "/api/guard/lock"); } catch (error) { /* locked anyway */ }
+  state.conversationId = null;
+  await refresh();
+  renderConversation(null);
+});
+$("guard-turn-on").addEventListener("click", async () => {
+  $("guard-error").textContent = "";
+  if ($("guard-pin").value !== $("guard-pin2").value) { $("guard-error").textContent = "The two PINs are different."; return; }
+  try {
+    await api("POST", "/api/guard/on", { pin: $("guard-pin").value, idle_minutes: Number($("guard-idle").value) || 30 });
+    $("guard-pin").value = ""; $("guard-pin2").value = "";
+    await refresh();
+  } catch (error) { $("guard-error").textContent = error.message; }
+});
+$("guard-turn-off").addEventListener("click", async () => {
+  $("guard-error").textContent = "";
+  try { await api("POST", "/api/guard/off", { pin: $("guard-off-pin").value }); $("guard-off-pin").value = ""; await refresh(); }
+  catch (error) { $("guard-error").textContent = error.message; }
+});
+// While locked, the owner's tools ask for the PIN instead of opening.
+for (const id of ["open-settings", "open-memory", "open-extensions", "open-voices", "open-activity"]) {
+  $(id).addEventListener("click", (event) => {
+    if (!document.body.classList.contains("locked")) return;
+    event.stopImmediatePropagation();
+    askUnlock();
+  }, { capture: true });
+}
+
+// ---- assist mode: a small window beside your work (assist.html) ----------------------
+$("open-assist").addEventListener("click", async () => {
+  stopConversation();  // only one window listens at a time
+  stopSpeaking();
+  if (window.pywebview?.api?.open_assist) await window.pywebview.api.open_assist(state.data?.settings?.assist_side || "right");
+  else window.open("/assist.html", "axiom-assist", "width=360,height=600");
+});
+
 // ---- tool rail, chat search and shortcuts ------------------------------------------
 // The rail on the far left switches the list column between Chats, Folders and Jobs, and
 // opens the other tools. Clicking the view that is already showing hides or shows the
