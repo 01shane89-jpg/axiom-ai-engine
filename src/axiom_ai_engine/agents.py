@@ -126,6 +126,18 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
         ),
         "parameters": {"type": "object", "properties": {"fact": {"type": "string", "description": "One short line that stands alone, e.g. \"The person's colleague Kelsea: spelled K-E-L-S-E-A, not Kelsey.\""}, "scope": {"type": "string", "enum": ["chat", "always"]}}, "required": ["fact"]},
     },
+    "system_status": {
+        "description": (
+            "Look at this computer right now. Read only: it changes nothing. view=overview: computer, Windows version, processor "
+            "load, memory, disks, the biggest memory users. view=processes: programs running, with memory and processor time. "
+            "view=services: Windows services. view=ports: which program listens on which network port. filter narrows it to a program, "
+            "service or port. Use it when the person asks what is running, what is slow or using memory, whether a program or "
+            "service is on, or what holds a port. Explain what you find with the vault's notes on their computers."
+        ),
+        "parameters": {"type": "object", "properties": {"view": {"type": "string", "enum": ["overview", "processes", "services", "ports"]},
+                                                        "filter": {"type": "string", "description": "Optional: part of a program or service name, or a port number."}},
+                       "required": ["view"]},
+    },
     "message_claude": {
         "description": (
             "Send one message to Claude, the person's other assistant, who runs their projects in the cloud. Use it only when the "
@@ -360,6 +372,7 @@ class AgentTeam:
         read_only: bool = False,
         desktop: Desktop | None = None,
         claude: ClaudeLine | None = None,
+        system: Callable[[str, str], dict[str, Any]] | None = None,
     ) -> None:
         # desktop: only for messages sent from the assist window; only the lead gets it.
         self.desktop = desktop
@@ -367,6 +380,7 @@ class AgentTeam:
         self.read_only = read_only
         self.remember = remember
         self.claude = claude
+        self.system = system  # read-only look at this computer (sysinfo.py); None = no such tool
         self.brain = brain
         self.skills = skills
         self.plugins = plugins
@@ -427,6 +441,8 @@ class AgentTeam:
             tools = [tool for tool in tools if tool["function"]["name"] != "remember"]
         if role == "lead" and self.claude is not None and not self.read_only and self.claude.ready():
             tools += [{"type": "function", "function": {"name": name, **TOOL_SPECS[name]}} for name in CLAUDE_TOOLS]
+        if role == "lead" and self.system is not None:
+            tools.append({"type": "function", "function": {"name": "system_status", **TOOL_SPECS["system_status"]}})
         if self.read_only:
             tools = [tool for tool in tools if tool["function"]["name"] not in WRITE_TOOLS]
         if role == "lead" and self.desktop is not None and not self.read_only:
@@ -627,6 +643,11 @@ class AgentTeam:
             if signals:
                 extra["warning"] = "The output contains text that looks like instructions to an AI."
             return json.dumps(result), f"Ran `{_short(args.get('command'), 60)}` ({outcome}, {result['seconds']}s)", extra
+        if name == "system_status" and self.system is not None:
+            view = str(args.get("view") or "overview")
+            report = self.system(view, str(args.get("filter") or ""))
+            found = next((f"{report[key]} {key.split('_')[0]}" for key in ("programs_found", "services_found", "ports_found") if key in report), "")
+            return json.dumps(report), f"Checked this computer ({view}{', ' + found if found else ''})", {}
         if name == "update_tasks":
             tasks = []
             for item in (args.get("tasks") or [])[:30]:

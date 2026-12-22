@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import stat
+import time
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -19,10 +20,24 @@ def atomic_write_bytes(path: Path, data: bytes) -> None:
             stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temporary, path)
+        _replace(temporary, path)
     finally:
         if temporary.exists():
             temporary.unlink()
+
+
+def _replace(source: Path, target: Path, attempts: int = 20) -> None:
+    """os.replace, retried briefly on Windows: while another thread is reading the target,
+    Windows refuses to replace it (Access is denied). Waiting a moment lets the read finish,
+    so a saved chat turn is never lost to a reader that happened to be looking at it."""
+    for attempt in range(attempts):
+        try:
+            os.replace(source, target)
+            return
+        except PermissionError:
+            if attempt == attempts - 1:
+                raise
+            time.sleep(0.025 * (attempt + 1))
 
 
 def atomic_write_json(path: Path, value: Any) -> None:
