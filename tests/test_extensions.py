@@ -298,3 +298,28 @@ def test_an_exact_note_can_depend_on_the_number_of_answers(home):
     assert library.exact_note("tes selesai", start + ["a", "b"]) == "2 answers: fixes only."
     assert library.exact_note("Tes selesai!", start + list("abcdefghij")) == "10 answers: give a range."
     assert library.exact_note("tes selesai [5+]", start) == ""
+
+
+def test_a_playbook_ending_has_its_quotes_checked_and_an_ordinary_chat_does_not(parts, home):
+    library = SkillLibrary(home)
+    folder = home / "skills" / "mock-interview"
+    folder.mkdir(parents=True)
+    (folder / "SKILL.md").write_text(
+        "---\nname: mock-interview\ndescription: Practice interview.\ntriggers: mock opi\n"
+        "exact: tes selesai [1+] => Give feedback.\nquote_check: on\nfix_codes: E1-E7\n---\nAsk.\n",
+        encoding="utf-8",
+    )
+    library.set_enabled("mock-interview", True)
+    check = library.exact_check("Tes selesai")
+    assert check == {"skill": "mock-interview", "codes": ("E1", "E2", "E3", "E4", "E5", "E6", "E7")}
+    assert library.exact_check("tes selesai please") is None
+
+    from axiom_ai_engine.agents import run_turn
+    history = [{"role": "user", "content": "mock opi"}, {"role": "assistant", "content": "Apa kabar?"}, {"role": "user", "content": "Saya suka merah mobil."}]
+    client = ScriptedClient([answer('Fixes:\n- E4: You said "merah mobil" -> Better "mobil merah"\n- E2: You said "tidak dokter" -> Better "bukan dokter"')])
+    team = make_team(parts, client)
+    run = Run("c000000000001")
+    saved = {}
+    run_turn(team, run, history, "tes selesai", lambda finished, items: saved.update(history=items), exact_note="Give feedback.", quote_check=check)
+    assert run.final == 'Fixes:\n- E4: You said "merah mobil" -> Better "mobil merah"'
+    assert saved["history"][-1]["content"] == run.final

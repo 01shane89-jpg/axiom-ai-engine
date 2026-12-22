@@ -41,6 +41,7 @@ from .llm import ChatClient, LLMError
 from .claude_line import NOT_SENT_NOTE, ClaudeLine, ClaudeLineError, ClaudeRequest, UnsureSend, asks_for_claude, claims_sent, clean_message
 from .plugins import TOOL_PREFIX, PluginBroker, PluginError
 from .mcp import McpError
+from .quotecheck import check_quotes
 from .safety import wrap_untrusted
 from .skills import SkillError, SkillLibrary
 
@@ -1018,8 +1019,11 @@ def front_note(result: dict[str, Any]) -> str:
     return f"\n\n(In front of the person right now: window {result['window']}. {how})\n{wrapped}"
 
 
-def run_turn(team: AgentTeam, run: Run, history: list[dict[str, Any]], text: str, on_done: Callable[[Run, list[dict[str, Any]]], None], *, voice: bool = False, memory: str = "", passages: list[dict[str, Any]] | None = None, skills: list[tuple[str, str]] | None = None, language: str | None = None, exact_note: str = "") -> None:
-    """Run the lead agent for one message. Called on a background thread."""
+def run_turn(team: AgentTeam, run: Run, history: list[dict[str, Any]], text: str, on_done: Callable[[Run, list[dict[str, Any]]], None], *, voice: bool = False, memory: str = "", passages: list[dict[str, Any]] | None = None, skills: list[tuple[str, str]] | None = None, language: str | None = None, exact_note: str = "", quote_check: dict | None = None) -> None:
+    """Run the lead agent for one message. Called on a background thread.
+
+    quote_check: from SkillLibrary.exact_check; the answer's quotes are checked against the
+    person's own messages in this chat before it is shown (quotecheck.py), so it is not streamed."""
 
     system = lead_system(team, memory, voice)
     # Models follow a reminder next to the question far better than one in the system
@@ -1052,7 +1056,17 @@ def run_turn(team: AgentTeam, run: Run, history: list[dict[str, Any]], text: str
     for problem in team.extras()["problems"]:
         run.emit("note", agent="lead", text=f"A plugin could not start: {problem}")
     try:
-        final = team.run_loop("lead", messages, run, "lead", stream=True)
+        final = team.run_loop("lead", messages, run, "lead", stream=quote_check is None)
+        if quote_check is not None:
+            said = [str(item.get("content") or "") for item in history if item.get("role") == "user"]
+            checked, changed = check_quotes(final, said, tuple(quote_check.get("codes") or ()))
+            if changed:
+                for item in reversed(messages):
+                    if item.get("role") == "assistant" and item.get("content") == final:
+                        item["content"] = checked
+                        break
+                run.emit("step", agent="lead", tool="check_quotes", ok=True, summary=f"Checked the quotes against your messages: {changed} line{'s' if changed != 1 else ''} changed")
+                final = checked
         run.final = final
         run.emit("final", text=final)
     except LLMError as error:
