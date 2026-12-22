@@ -310,3 +310,15 @@ def test_feedback_labels_keep_the_main_voice_in_an_indonesian_chat():
     for line in ["Apa buktinya?", "Bagus!", "Baik, terima kasih.", "Silakan coba dalam bahasa Indonesia.", "Tesnya sudah cukup."]:
         assert speak_indonesian(line, "id"), line
     assert not speak_indonesian("Held:", None) and speak_indonesian("Saya pergi ke pantai dengan teman saya.", None)
+
+def test_clean_for_speech_drops_emoji_and_symbols_read_aloud():
+    # Shane, 22 Dec: "sam reads emojies and also punchtuation". Kokoro/espeak read these as
+    # words ("smiling face with smiling eyes", "white heavy check mark", "asterisk", "slash").
+    spoken = clean_for_speech("Hello 😊 there! 👍🏽 Done ✅. Next → step *really* #tag yes/no ~5 km Wow!!! Hmm…")
+    assert spoken == "Hello there! Done. Next, step really tag yes or no about 5 km Wow! Hmm."
+    assert clean_for_speech("• item one\n• item two") == "Item one. Item two."
+    # Kept: contractions, real quotes, numbers with a slash, degrees, currency, percent.
+    kept = clean_for_speech("It's 24/7, 30°C, $5 and 50%. She said \"go\".")
+    assert kept == "It's 24/7, 30°C, $5 and 50%. She said \"go\"."
+    # Indonesian goes through the same cleaning.
+    assert clean_for_speech("Selamat pagi 🙂, apa kabar?") == "Selamat pagi, apa kabar?"
