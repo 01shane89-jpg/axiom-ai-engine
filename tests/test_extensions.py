@@ -251,3 +251,18 @@ def test_a_playbook_note_for_an_exact_message(home):
     assert library.exact_note("Tes selesai!") == "The test is over. Give the feedback in English now."
     assert library.exact_note("stop test") == "Stop."
     assert library.exact_note("is the tes selesai?") == "" and library.exact_note("") == ""
+
+
+def test_an_exact_note_can_carry_the_number_of_answers(home):
+    library = SkillLibrary(home)
+    folder = home / "skills" / "mock-interview"
+    folder.mkdir(parents=True)
+    (folder / "SKILL.md").write_text(
+        "---\nname: mock-interview\ndescription: Practice interview.\ntriggers: mock opi, tes selesai\n"
+        "exact: tes selesai => The person gave {answers} answers.\n---\nAsk questions.\n",
+        encoding="utf-8",
+    )
+    library.set_enabled("mock-interview", True)
+    chat = ["hello", "Mock OPI, level 2", "Saya tinggal di Jakarta.", "tes selesai", "Mock OPI again", "Saya lapar.", "Saya punya dua buku."]
+    assert library.exact_note("Tes selesai.", chat) == "The person gave 2 answers."
+    assert library.exact_note("tes selesai", []) == "The person gave 0 answers."

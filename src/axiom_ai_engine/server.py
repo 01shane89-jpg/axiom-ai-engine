@@ -405,7 +405,7 @@ class Services:
         run = Run("test")
         run.request_approval = lambda request, agent: "deny"  # type: ignore[method-assign]
         passages = self.context_for(team, settings, case.task)
-        worker = threading.Thread(target=run_turn, args=(team, run, [], case.task, lambda finished, history: None), kwargs={"memory": self.instructions(), "passages": passages, "skills": self.skills_for(case.task, skill_override)}, daemon=True)
+        worker = threading.Thread(target=run_turn, args=(team, run, [], case.task, lambda finished, history: None), kwargs={"memory": self.instructions(), "passages": passages, "skills": self.skills_for(case.task, skill_override), "exact_note": self.skills.exact_note(case.task)}, daemon=True)
         worker.start()
         while worker.is_alive():
             if stop.is_set():
@@ -629,7 +629,7 @@ class Services:
         language = self.turn_language.pop(conversation_id, None) if voice else None
         if voice:
             self.speaking_language = language or self.spoken_language.get(conversation_id)
-        thread = threading.Thread(target=run_turn, args=(team, run, list(conversation.get("history") or []), text, on_done), kwargs={"voice": voice, "memory": memory, "passages": passages, "skills": self.skills_for(text), "language": language, "exact_note": self.skills.exact_note(text)}, daemon=True)
+        thread = threading.Thread(target=run_turn, args=(team, run, list(conversation.get("history") or []), text, on_done), kwargs={"voice": voice, "memory": memory, "passages": passages, "skills": self.skills_for(text), "language": language, "exact_note": self.skills.exact_note(text, [str(item.get("content") or "") for item in conversation.get("history") or [] if item.get("role") == "user"])}, daemon=True)
         thread.start()
         return run
 

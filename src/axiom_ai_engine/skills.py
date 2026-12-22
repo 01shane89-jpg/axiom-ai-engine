@@ -165,18 +165,35 @@ class SkillLibrary:
         found.sort(key=lambda item: -item[0])
         return [skill for _count, skill in found[:limit]]
 
-    def exact_note(self, text: str) -> str:
+    def exact_note(self, text: str, earlier: list[str] | tuple[str, ...] = ()) -> str:
         """The note a switched-on skill pairs with this exact message, or "". A small model kept
         missing a playbook's end word ("tes selesai" stayed in the mock interview), because the
-        playbook's rule sat above the voice note that said to reply in the same language."""
+        playbook's rule sat above the voice note that said to reply in the same language.
+
+        earlier: the person's earlier messages in this chat, oldest first. "{answers}" in a note
+        becomes how many of them came after the last one with this skill's trigger words: the
+        model miscounted a mock interview's answers both ways (11 called "four", 2 given a level)."""
         said = _phrase(text)
         if not said:
             return ""
         for skill in self.enabled():
             for phrase, note in skill.exact:
                 if said == phrase:
-                    return note
+                    return note.replace("{answers}", str(self._answers_since(skill, earlier)))
         return ""
+
+    @staticmethod
+    def _answers_since(skill: Skill, earlier: list[str] | tuple[str, ...]) -> int:
+        ends = {phrase for phrase, _note in skill.exact}
+        count = 0
+        for message in reversed(list(earlier)):
+            words = " " + _phrase(message) + " "
+            if _phrase(message) in ends:
+                continue
+            if any(" " + _phrase(trigger) + " " in words for trigger in skill.triggers if _phrase(trigger) not in ends):
+                break
+            count += 1
+        return count
 
     def as_dicts(self) -> list[dict]:
         return [asdict(skill) for skill in self.list()]
