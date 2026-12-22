@@ -205,6 +205,15 @@
       </label>
       <p id="remote-status" class="hint" role="status"></p>
     </section>
+    <section class="card" id="claude-card">
+      <h3>Messages to Claude</h3>
+      <p class="hint">Say "tell Claude…" or "ask Claude…". You see the exact words and send them yourself, every time. Only those words leave this computer. A message from Sam never counts as your approval. Off while Sam is locked.</p>
+      <label>Task address<input id="claude-url" type="text" autocomplete="off" placeholder="https://api.anthropic.com/v1/claude_code/routines/…/fire"></label>
+      <label>Task token<input id="claude-token" type="password" autocomplete="off" placeholder="Not set"></label>
+      <label>Folder where Claude leaves answers<input id="claude-folder" type="text" autocomplete="off" placeholder="Full path to a folder"></label>
+      <span class="row"><button id="claude-save" type="button" class="ghost">Save</button><button id="claude-clear" type="button" class="ghost">Turn off</button><button id="claude-open" type="button" class="ghost">Show messages</button></span>
+      <p id="claude-status" class="hint" role="status"></p>
+    </section>
     <section class="card">
       <h3>Models</h3>
       <ul id="model-list" class="model-list"></ul>
@@ -375,6 +384,14 @@
   </form>
 </dialog>
 
+<dialog id="claude-dialog" aria-labelledby="claude-title" class="wide-dialog">
+  <form method="dialog">
+    <h2 id="claude-title">Messages with Claude</h2>
+    <div id="claude-messages" class="claude-messages"></div>
+    <div class="dialog-actions"><button class="primary" value="cancel">Close</button></div>
+  </form>
+</dialog>
+
 <dialog id="activity-dialog" aria-labelledby="activity-title" class="wide-dialog">
   <form method="dialog">
     <h2 id="activity-title">Activity log</h2>
@@ -387,5 +404,6 @@
 <script src="/avatar.js"></script>
 <script src="/sam.js"></script>
 <script src="/app.js"></script>
+<script src="/claude.js"></script>
 </body>
 </html>

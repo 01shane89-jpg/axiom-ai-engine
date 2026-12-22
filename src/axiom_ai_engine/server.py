@@ -32,6 +32,7 @@ from .engine import EngineError, EngineManager, list_external_models
 from .folders import FileTools, FolderError, FolderRegistry
 from .avatar import AvatarError, AvatarStore
 from .face_live import FaceError, LiveFace
+from .claude_line import ClaudeLine
 from .guard import Guard, GuardError, safe_reply
 from .remote import FallbackClient, ModelKey, RemoteModel
 from .hardware import detect
@@ -50,6 +51,7 @@ STATIC_FILES = {
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/vad.js": ("vad.js", "text/javascript; charset=utf-8"),
     "/avatar.js": ("avatar.js", "text/javascript; charset=utf-8"),
+    "/claude.js": ("claude.js", "text/javascript; charset=utf-8"),
     "/sam.js": ("sam.js", "text/javascript; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
     "/logo.png": ("logo.png", "image/png"),
@@ -72,6 +74,10 @@ class RawResponse:
         self.content_type = content_type
         self.headers = headers or {}
 
+
+# The page asks for these by itself, so they must not count as the owner being there:
+# otherwise safe mode would never lock again on its own.
+BACKGROUND_ROUTES = {"/api/claude-line/messages"}
 
 RAW_UPLOAD_ROUTES = {"/api/voice/transcribe": ("audio/wav", MAX_AUDIO_BYTES)}
 
@@ -134,6 +140,7 @@ class Services:
         self.face = LiveFace(home)
         self.conversations = ConversationStore(home)
         self.guard = Guard(home)
+        self.claude = ClaudeLine(home, self.guard.locked)
         self.projects = ProjectStore(home)
         self.memory = MemoryStore(home, vault)
         self.brain = FileIndex(home, self.folders, vault)
@@ -194,7 +201,7 @@ class Services:
         return rules_block(self.rules()) + memory_block(self.memory.load(), chat)
 
     def make_team(self, client: ChatClient, settings: dict[str, Any], remember: Callable[[str, str], str] | None, *, read_only: bool = False) -> AgentTeam:
-        return AgentTeam(client=client, folders=self.folders, files=self.files, commands=self.commands, audit=self.audit, settings=settings, skills=self.skills, plugins=self.plugins, remember=remember, brain=self.brain, read_only=read_only)
+        return AgentTeam(client=client, folders=self.folders, files=self.files, commands=self.commands, audit=self.audit, settings=settings, skills=self.skills, plugins=self.plugins, remember=remember, brain=self.brain, read_only=read_only, claude=self.claude)
 
     def context_for(self, team: AgentTeam, settings: dict[str, Any], text: str) -> list[dict[str, Any]]:
         """Passages from the file brain for this question (setting auto_context)."""
@@ -743,6 +750,22 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
         services.remote.recheck()
         return {"model_key_set": services.model_key.is_set()}
 
+    @route("GET", "/api/claude-line")
+    def claude_line_status(body: dict, query: dict) -> Any:
+        return services.claude.status()
+
+    @route("POST", "/api/claude-line")
+    def claude_line_set_up(body: dict, query: dict) -> Any:
+        """Set or clear the address, token and answers folder. The token is never sent back."""
+        services.claude.set_up(**{key: str(body[key] or "") for key in ("url", "token", "folder") if key in body})
+        status = services.claude.status()
+        services.audit.record("claude_line_set_up", on=status["ready"])
+        return status
+
+    @route("GET", "/api/claude-line/messages")
+    def claude_line_messages(body: dict, query: dict) -> Any:
+        return {"ready": services.claude.ready(), "messages": services.claude.messages()}
+
     @route("POST", "/api/engine/start")
     def engine_start(body: dict, query: dict) -> Any:
         return services.engine.start(services.settings.load())
@@ -1150,7 +1173,7 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
                 if not services.allowed_while_locked(method, parts.path):
                     self._json(423, {"error": "Sam is locked in safe mode. Ask a grown-up to unlock her.", "locked": True})
                     return
-            else:
+            elif parts.path not in BACKGROUND_ROUTES:
                 services.guard.seen()
             body: dict[str, Any] = {}
             raw = RAW_UPLOAD_ROUTES.get(parts.path) if method == "POST" else None

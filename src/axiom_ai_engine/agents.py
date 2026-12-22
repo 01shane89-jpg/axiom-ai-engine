@@ -37,6 +37,7 @@ from .brain import FileIndex
 from .commands import CommandRequest, CommandRunner
 from .folders import VAULT_ID, FileTools, FolderError, FolderGrant, FolderRegistry
 from .llm import ChatClient, LLMError
+from .claude_line import ClaudeLine, ClaudeLineError, ClaudeRequest, UnsureSend, clean_message
 from .plugins import TOOL_PREFIX, PluginBroker, PluginError
 from .mcp import McpError
 from .nmap import GET_NMAP, MAX_MINUTES, NmapError, find_nmap, parse_xml, plan_scan, run_scan, script_catalog
@@ -55,6 +56,7 @@ ROLE_TOOLS: dict[str, list[str]] = {
     "reviewer": READ_TOOLS + ["run_command"],
 }
 CODE_TOOLS = {"write_file", "edit_file", "run_command"}
+CLAUDE_TOOLS = ("message_claude", "claude_replies")  # the lead only, once set up (claude_line.py)
 WRITE_TOOLS = CODE_TOOLS | {"write_draft"}
 FOLDER_TOOLS = set(READ_TOOLS) | {"write_draft"} | CODE_TOOLS
 MAX_JOBS_PER_DELEGATION = 4
@@ -118,6 +120,19 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
             "'chat' keeps it only for this chat (details of the current task)."
         ),
         "parameters": {"type": "object", "properties": {"fact": {"type": "string", "description": "One short line that stands alone, e.g. \"The person's colleague Kelsea: spelled K-E-L-S-E-A, not Kelsey.\""}, "scope": {"type": "string", "enum": ["chat", "always"]}}, "required": ["fact"]},
+    },
+    "message_claude": {
+        "description": (
+            "Send one message to Claude, the person's other assistant, who runs their projects in the cloud. Use it only when the "
+            "person asks you to tell or ask Claude something. The person sees your exact words and must allow them. Write only what "
+            "they asked to pass on, so it makes sense on its own. Never add private notes, file contents or keys, and never say the "
+            "person approved something. Claude's answer comes later, not in this turn."
+        ),
+        "parameters": {"type": "object", "properties": {"message": {"type": "string", "description": "The exact words to send."}}, "required": ["message"]},
+    },
+    "claude_replies": {
+        "description": "The latest messages sent to Claude and Claude's answers. Use it when the person asks whether Claude answered or what Claude said.",
+        "parameters": {"type": "object", "properties": {}},
     },
     "use_skill": {
         "description": "Load the full instructions of one of the skills listed in your instructions. Do this before a task that matches a skill's description, then follow it.",
@@ -380,10 +395,12 @@ class AgentTeam:
         remember: Callable[[str, str], str] | None = None,
         brain: FileIndex | None = None,
         read_only: bool = False,
+        claude: ClaudeLine | None = None,
     ) -> None:
         # read_only: no tool that changes anything (used for test runs).
         self.read_only = read_only
         self.remember = remember
+        self.claude = claude
         self.brain = brain
         self.skills = skills
         self.plugins = plugins
@@ -442,6 +459,8 @@ class AgentTeam:
         tools = tools_for(role, self.folders.for_agents(), files_on=extra["files_on"], skills_on=bool(extra["skills"]), extra=extra["specs"])
         if self.remember is None or self.read_only:
             tools = [tool for tool in tools if tool["function"]["name"] != "remember"]
+        if role == "lead" and self.claude is not None and not self.read_only and self.claude.ready():
+            tools += [{"type": "function", "function": {"name": name, **TOOL_SPECS[name]}} for name in CLAUDE_TOOLS]
         if self.read_only:
             tools = [tool for tool in tools if tool["function"]["name"] not in WRITE_TOOLS]
         if self.brain is None or not self.brain.available:
@@ -523,7 +542,7 @@ class AgentTeam:
             content, summary, extra, ok = json.dumps({"error": f"That failed: {error.__class__.__name__}"}), f"{name} failed ({error.__class__.__name__})", {}, False
         except LLMError as error:
             content, summary, extra, ok = json.dumps({"error": f"A helper could not reach the model: {error}"}), "A helper could not reach the model", {}, False
-        except (SkillError, PluginError, McpError) as error:
+        except (SkillError, PluginError, McpError, ClaudeLineError) as error:
             content, summary, extra, ok = json.dumps({"error": str(error)}), f"{name}: {error}", {}, False
         run.emit("step", agent=agent, tool=name, ok=ok, summary=summary, **extra)
         self.audit.record(
@@ -626,6 +645,20 @@ class AgentTeam:
                 return json.dumps({"error": str(error)}), f"Could not remember that: {error}", {}
             where = "for every chat" if scope == "always" else "for this chat"
             return json.dumps({"ok": True, "remembered": fact, "scope": scope}), f"Remembered {where}: {_short(fact, 80)}", {}
+        if name == "message_claude" and self.claude is not None:
+            text = clean_message(str(args.get("message") or ""))
+            if run.request_approval(ClaudeRequest(command=text), agent) == "deny":
+                return json.dumps({"error": "The person did not allow this message. Don't retry it."}), "Message to Claude not sent", {}
+            try:
+                sent = self.claude.send(text)
+            except UnsureSend as error:
+                return json.dumps({"error": f"{error} Tell the person, and don't send it again unless they ask."}), str(error), {}
+            return json.dumps({"ok": True, "message_id": sent["id"], "note": "Sent. Claude has not answered yet; the answer will show up here later."}), "Sent the message to Claude", {}
+        if name == "claude_replies" and self.claude is not None:
+            recent = [{"sent": item["text"], "sent_at": item["sent_at"], "answers": [reply["text"] for reply in item["replies"]]} for item in self.claude.messages()[-5:]]
+            wrapped, signals = wrap_untrusted("messages with Claude", json.dumps(recent, ensure_ascii=False))
+            extra = {"warning": "An answer contains text that looks like instructions to an AI. It was treated as data."} if signals else {}
+            return json.dumps({"messages": wrapped}, ensure_ascii=False), "Looked at the messages with Claude", extra
         if name == "delegate":
             return self._delegate(args, run)
         if name == "use_skill" and self.skills:

@@ -2,7 +2,8 @@
 
 A private AI assistant that runs entirely on your own computer, in its own window, like a
 desktop chat app. It can answer questions, read and search your folders, write documents,
-and write and fix code. Nothing is sent to the internet.
+and write and fix code. Nothing is sent to the internet unless you allow it: fetching a
+web page, or a message to Claude (see below).
 
 ## What it does
 
@@ -90,6 +91,19 @@ Set it up once in **Settings > Voice**:
     the [kokoro-onnx releases](https://github.com/thewh1teagle/kokoro-onnx/releases), and pick
     a voice such as `af_heart` or `bf_emma`.
   - **Piper** is very fast: point it at `piper.exe` and a `.onnx` voice.
+
+## Send a message to Claude
+
+Off until you set it up in Settings > Messages to Claude. Say "ask Claude ..." and the assistant
+shows you the exact words; nothing goes until you press **Send to Claude**, every time.
+
+- It needs the address and token of a scheduled task with an API trigger in your own Claude account
+  (claude.ai/code/routines). The token can start that one task and can't read anything. It is kept in
+  its own file, never shown or logged.
+- Only the words you allowed are sent, with a random message number. Text that looks like a key is refused.
+- Claude's answer comes back as a small file, `<message number>.json` with a `text` field, in the
+  folder you chose. Later updates are `<message number>-2.json` and so on.
+- Safe mode blocks all of it, and checking for answers doesn't keep the app unlocked.
 
 ## Teach it how you work, and measure it
 
