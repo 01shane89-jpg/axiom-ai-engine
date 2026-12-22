@@ -537,6 +537,11 @@ def _near_miss(text: str, old_text: str) -> str:
         if wanted:
             return " Each line is in the file, but not together like this (check the line breaks, spaces and order): read that part again and copy it exactly."
         return ""
+    bare = missing.rstrip(",; ")
+    for number, line in enumerate(plain, 1):
+        if bare and line.rstrip(",; ") == bare and line != missing:
+            ends = "has no comma at the end" if not line.endswith(",") else "ends with a comma"
+            return f" Line {number} is the same except that it {ends}: copy it exactly as it is."
     flat = " ".join(missing.translate(_SAME).split())
     for number, line in enumerate(lines, 1):
         if flat and flat in " ".join(line.translate(_SAME).split()):

@@ -203,3 +203,12 @@ def test_a_missed_block_points_at_the_wrong_line_not_at_its_opening_brace(parts,
     with pytest.raises(FolderError) as caught:
         files.edit_file(grant.id, "fill.json", '{\n "bluf": "Manila Bulletin reported a truce.",', "x")
     assert "closest line is 2" in str(caught.value) and "Manila" not in str(caught.value)
+
+
+def test_a_missed_edit_names_a_comma_difference(parts, workspace):
+    registry, files, *_ = parts
+    (workspace / "fill.json").write_text(' "items": [\n  {"id": "S8", "text": "a"},\n  {"id": "S7", "text": "b"}\n ]\n', encoding="utf-8")
+    grant = registry.add(str(workspace), "code")
+    with pytest.raises(FolderError) as caught:
+        files.edit_file(grant.id, "fill.json", '  {"id": "S7", "text": "b"},', "")
+    assert "Line 3 is the same except that it has no comma at the end" in str(caught.value)
