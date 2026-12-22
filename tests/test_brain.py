@@ -159,3 +159,33 @@ def test_the_engines_own_data_folder_is_never_indexed(tmp_path):
     brain = FileIndex(home, registry)
     brain.refresh_all()
     assert [hit["path"] for hit in brain.search("harbour drone")] == ["notes.md"]
+
+
+def test_a_note_just_added_to_the_vault_is_found_on_the_next_search(home, tmp_path):
+    # Found on the ROG: lessons copied into the vault weren't searchable until the background rescan, so an exam
+    # run straight after the copy answered without them.
+    import axiom_ai_engine.brain as brain_module
+    vault = tmp_path / "vault"
+    write(vault / "Axiom Knowledge" / "old.md", "Ramen shops open at eleven.\n")
+    brain = FileIndex(home, FolderRegistry(home), vault=lambda: str(vault))
+    assert brain.search("ramen shops")  # first search indexes the vault
+    write(vault / "Axiom Knowledge" / "OSAP" / "Lessons" / "Account and plans.md", "Plans sheet. Menu path: Settings > Plan and sign-in. Plan: Free.\n")
+    brain._vault_checked = float("-inf")  # as if the 30 s since the last check have passed
+    hits = brain.search("plans sheet menu path")
+    assert hits and hits[0]["path"].endswith("Account and plans.md")
+    write(vault / "Axiom Knowledge" / "OSAP" / "new.md", "Harbour drone ban.\n")
+    assert not brain.search("harbour drone ban")  # within 30 s: no re-walk on every search
+    assert brain_module.VAULT_FRESH_SECONDS == 30
+
+
+def test_writing_a_file_asks_the_index_to_look_again(parts, home, workspace):
+    registry = parts[0]
+    grant = registry.add(str(workspace), "code")
+    client = ScriptedClient([tool_call("write_file", folder_id=grant.id, path="note.md", content="hello"), answer("Saved.")])
+    team = make_team(parts, client)
+    team.brain = FileIndex(home, registry)
+    pokes = []
+    team.brain.poke = lambda: pokes.append(1)
+    messages = [{"role": "system", "content": "s"}, {"role": "user", "content": "save a note"}]
+    team.run_loop("lead", messages, Run("c000000000000"), "lead")
+    assert (workspace / "note.md").read_text(encoding="utf-8") == "hello" and pokes == [1]

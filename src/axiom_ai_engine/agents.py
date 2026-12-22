@@ -632,6 +632,8 @@ class AgentTeam:
         try:
             content, summary, extra = self._call(name, args, run, agent)
             ok = True
+            if name in ("write_draft", "write_file", "edit_file", "remember") and self.brain is not None:
+                self.brain.poke()  # re-index now, so what was just written can be found in this chat
         except FolderError as error:
             content, summary, extra, ok = json.dumps({"error": str(error)}), f"{name}: {error}", {}, False
         except (OSError, UnicodeDecodeError) as error:

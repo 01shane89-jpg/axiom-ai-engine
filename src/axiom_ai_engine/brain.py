@@ -42,6 +42,7 @@ MAX_FILES_PER_FOLDER = 20_000
 PASSAGE_CHARS = 1000
 WIKILINK = re.compile(r"\[\[([^\]|#\n]{1,120})(?:[#|][^\]\n]*)?\]\]")
 RESCAN_SECONDS = 120
+VAULT_FRESH_SECONDS = 30  # a search re-checks the vault (small, mtime-only) at most this often
 STOPWORDS = set(
     "the and for are but not you your yours with this that these those from have has had was were will would "
     "can could should what when where which who whom why how all any about into over than then them they their "
@@ -102,6 +103,7 @@ class FileIndex:
         self._wake = threading.Event()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self._vault_checked = float("-inf")
         self.progress: dict[str, dict[str, Any]] = {}
         self.available = True
         try:
@@ -242,6 +244,18 @@ class FileIndex:
         progress.update(state="ready", done=len(changed))
         return {"files": len(seen), "changed": len(changed), "skipped": skipped}
 
+    def _fresh_vault(self, grant: FolderGrant | None) -> None:
+        """Notes just added to the vault (by Sam, Obsidian or a copy) are found on the next search, not after the
+        next background rescan. Only the vault: it is small and only changed files are re-read."""
+        now = time.monotonic()
+        if grant is None or now - self._vault_checked < VAULT_FRESH_SECONDS:
+            return
+        self._vault_checked = now
+        try:
+            self.refresh(grant)
+        except Exception:  # a search must never fail because the index could not be updated
+            pass
+
     @staticmethod
     def _read(path: Path) -> str | None:
         try:
@@ -265,6 +279,7 @@ class FileIndex:
             allowed = {key: value for key, value in allowed.items() if key in folder_ids}
         if not allowed:
             return []
+        self._fresh_vault(allowed.get(VAULT_ID))
         match = " OR ".join(f'"{term}"' for term in terms)
         marks = ",".join("?" for _ in allowed)
         try:
