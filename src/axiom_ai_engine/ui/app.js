@@ -732,6 +732,12 @@ async function follow(runId) {
   state.runId = runId;
   state.after = 0;
   const view = new TurnView(runId);
+  // With her live face on and the answer to be spoken, the text appears as she starts
+  // talking, not seconds before (writing is much faster than speaking).
+  if (AxiomSam.live() && (convo.on || state.data?.settings?.voice_speak_replies)) {
+    view.root.classList.add("await-voice");
+    setTimeout(revealAnswers, 30000);  // never hide an answer for long
+  }
   $("messages").append(view.root);
   setBusy(true);
   let final = "";
@@ -783,7 +789,10 @@ async function follow(runId) {
     }
     if (speaking) await endSpeech();
     if (convo.phase === "thinking" || convo.phase === "speaking") resumeListening();
-  } else if (final && state.data?.settings?.voice_speak_replies) speak(final);
+  } else if (final && state.data?.settings?.voice_speak_replies) {
+    speak(final);  // shows the text when her voice starts
+  } else revealAnswers();
+  if (talking && convo.on) revealAnswers();
   await refresh();
   const current = state.data.conversations.find((chat) => chat.id === state.conversationId);
   if (current) $("chat-title").textContent = current.title;
@@ -1468,8 +1477,11 @@ function resumeListening() {
 function onConvoAudio(frame, rate) {
   if (!convo.on || !convo.detector || convo.muted || Date.now() < convo.ignoreUntil) return;
   if (convo.phase === "speaking") {
-    // Interrupt: clearly louder than the room for about a quarter second.
+    // Interrupt: clearly louder than the room for about a quarter second, and only while
+    // her voice is really playing (not while the answer is still being prepared, when
+    // the end of your own sentence or a noise used to cut her off before she began).
     if (!state.data?.settings?.voice_barge_in) return;
+    if (!voice.audio || voice.audio.paused || !voice.playingSince || Date.now() - voice.playingSince < 600) { convo.loudRun = 0; return; }
     const loud = SpeechDetector.rms(frame) > Math.max(0.05, convo.detector.floor * 8);
     convo.loudRun = loud ? convo.loudRun + 1 : 0;
     if (convo.loudRun >= 6) {
@@ -1582,6 +1594,7 @@ function playBlob(blob, faceStart = null) {
     voice.audio = new Audio(voice.url);
     AxiomAvatar.follow(voice.audio);
     AxiomSam.follow(voice.audio, faceStart);
+    voice.audio.addEventListener("playing", () => { if (!voice.playingSince) voice.playingSince = Date.now(); revealAnswers(); });
     voice.audioDone = resolve;
     voice.audio.onended = resolve;
     voice.audio.onerror = resolve;
@@ -1594,8 +1607,13 @@ function playBlob(blob, faceStart = null) {
 // of it has been said (or speaking was stopped).
 const speechQueue = { pending: [], closed: true, wake: null, done: Promise.resolve() };
 
+function revealAnswers() {
+  for (const node of document.querySelectorAll(".turn.await-voice")) node.classList.remove("await-voice");
+}
+
 function beginSpeech() {
   stopSpeaking();
+  voice.playingSince = 0;
   speechQueue.pending = [];
   speechQueue.closed = false;
   speechQueue.wake = null;
@@ -1680,6 +1698,7 @@ async function runSpeech(token) {
     if (live()) alertInline(`Could not speak the answer: ${error.message}`);
   } finally {
     if (face) AxiomSam.endReply(face);
+    revealAnswers();
     if (live()) { voice.speaking = false; $("stop-speaking").hidden = true; AxiomSam.caption("", ""); AxiomSam.setMode("idle"); AxiomSam.report(); }
   }
 }
