@@ -70,8 +70,13 @@ class WindowsBackend:
         self._callback = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
         self.user32.EnumWindows.argtypes = (self._callback, wintypes.LPARAM)
         self.user32.EnumChildWindows.argtypes = (wintypes.HWND, self._callback, wintypes.LPARAM)
+        self.user32.FindWindowExW.restype = wintypes.HWND
+        self.user32.FindWindowExW.argtypes = (wintypes.HWND, wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR)
+        self.user32.PostMessageW.argtypes = (wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
+        self.kernel32.TerminateProcess.argtypes = (wintypes.HANDLE, wintypes.UINT)
         self._apps: list[tuple[str, str]] = []
         self._apps_at = 0.0
+        self._page_parts = 0
 
     # ---- windows ---------------------------------------------------------------------
     def _pid(self, handle: int) -> int:
@@ -168,12 +173,13 @@ class WindowsBackend:
         controls, text = self._read_once(window)
         if window.app in BROWSERS:
             # A page that is still loading shows only part of itself: read until two reads agree.
-            deadline = time.monotonic() + 3
-            while time.monotonic() < deadline:
+            # One that has just been opened may show nothing yet but the browser's own buttons.
+            started = time.monotonic()
+            while time.monotonic() - started < (3 if self._page_parts else 8):
                 size = (len(controls), len(text))
                 time.sleep(0.4)
                 controls, text = self._read_once(window)
-                if size == (len(controls), len(text)) and self.address(window):
+                if self._page_parts and size == (len(controls), len(text)) and self.address(window):
                     break
         return controls, text
 
@@ -183,9 +189,15 @@ class WindowsBackend:
         controls: list[Control] = []
         text: list[str] = []
         size = 0
+        page_at = None
+        self._page_parts = 0  # named things inside a browser's page, which come after the page itself
         for i in range(min(found.Length, MAX_ELEMENTS)):
             element = found.GetElement(i)
             kind_id = element.GetCachedPropertyValue(P_TYPE)
+            if page_at is None and KINDS.get(kind_id) == "document":
+                page_at = i
+            elif page_at is not None and element.GetCachedPropertyValue(P_NAME):
+                self._page_parts += 1
             name = " ".join(str(element.GetCachedPropertyValue(P_NAME) or "").split())
             if kind_id == TEXT_TYPE:
                 if name and size < 6000 and (not text or text[-1] != name):
@@ -430,3 +442,46 @@ class WindowsBackend:
 
     def open_url(self, url: str) -> None:
         os.startfile(url)  # type: ignore[attr-defined]
+
+    # ---- her own browser window ------------------------------------------------------------
+    def own_pid(self, profile: str) -> int:
+        """The browser running on her profile folder. Chromium browsers keep one hidden window
+        per profile folder, named after it; that is how they find themselves, too."""
+        handle = self.user32.FindWindowExW(-3, None, "Chrome_MessageWindow", profile)  # -3: message-only windows
+        return self._pid(handle) if handle else 0
+
+    def _own_browser(self) -> str:
+        """Chrome first: Edge can sign a new profile in with the person's Windows account."""
+        import winreg
+
+        for name in ("chrome.exe", "msedge.exe"):
+            for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+                try:
+                    path = winreg.QueryValue(hive, rf"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{name}").strip('"')
+                except OSError:
+                    continue
+                if os.path.isfile(path):
+                    return path
+        raise DesktopError("My own window needs Chrome or Edge, and I found neither on this computer.")
+
+    def open_own(self, url: str, profile: str) -> None:
+        browser = self._own_browser()
+        os.makedirs(profile, exist_ok=True)
+        subprocess.Popen([
+            browser, f"--app={url}", f"--user-data-dir={profile}", "--no-first-run", "--no-default-browser-check", "--disable-sync",
+            "--disable-extensions", "--disable-background-mode", "--disable-features=msImplicitSignin", "--force-renderer-accessibility",
+        ], close_fds=True)
+
+    def close_own(self, profile: str) -> None:
+        pid = self.own_pid(profile)
+        if not pid:
+            return
+        for window in self.windows():
+            if window.pid == pid:
+                self.user32.PostMessageW(window.handle, 0x0010, 0, 0)  # close
+        if wait_until(lambda: self.own_pid(profile) != pid, 2):
+            return
+        process = self.kernel32.OpenProcess(0x0001, False, pid)  # a page asking "leave?" must not keep it open
+        if process:
+            self.kernel32.TerminateProcess(process, 0)
+            self.kernel32.CloseHandle(process)

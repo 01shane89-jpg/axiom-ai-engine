@@ -52,7 +52,90 @@ const AssistCore = (() => {
     return buffer;
   }
 
-  return { addressed, isStop, downsample, encodeWav };
+  // ---- speaking while the answer is still being written ------------------------------
+  // The next words to say from the text so far: whole sentences only, and never a bare list
+  // number or a scrap that would be followed by a gap. Returns [words, how far it has got].
+  function nextWords(draft, said, takeSentences, shortest = 25) {
+    const fresh = draft.slice(said);
+    const [sentences, rest] = takeSentences(fresh);
+    let end = fresh.length - rest.length;
+    if (/^\d+[.)]$/.test(sentences[sentences.length - 1] || "")) end = fresh.lastIndexOf(sentences.pop(), end - 1);
+    const words = sentences.join(" ");
+    return words.length < shortest ? ["", said] : [words, said + end];
+  }
+
+  // Short pieces join a neighbour, so her voice doesn't stop and start.
+  function joinShort(pieces, shortest = 40) {
+    const out = [];
+    for (const piece of pieces) {
+      if (out.length && (out[out.length - 1].length < shortest || piece.length < shortest)) out[out.length - 1] += ` ${piece}`;
+      else out.push(piece);
+    }
+    return out;
+  }
+
+  // A long first piece takes long to turn into sound, so it is cut: after a sentence or
+  // clause, else at a word.
+  function splitFirst(text, longest = 90) {
+    if (text.length <= longest) return [text];
+    const cut = /^(.{20,120}?[.!?:;,])\s+(\S.*)$/s.exec(text);
+    if (cut) return [cut[1], cut[2]];
+    const space = text.lastIndexOf(" ", longest);
+    return space > 20 ? [text.slice(0, space), text.slice(space + 1)] : [text];
+  }
+
+  // One answer being spoken: text goes in as it is written, sound is made one piece at a
+  // time in the background, and pieces play in order without waiting for each other.
+  //   chunk(text) -> pieces, make(piece) -> sound, play(sound) -> when it has played
+  class Talk {
+    constructor({ chunk, make, play, live }) {
+      Object.assign(this, { chunk, make, play, live });
+      this.first = true;
+      this.ended = false;
+      this.wake = null;
+      this.texts = Promise.resolve();  // pieces stay in the order they were written
+      this.making = Promise.resolve();
+      this.sounds = [];
+      this.waiting = 0;
+      this.done = this.run();
+    }
+
+    add(text) {
+      if (this.ended || !String(text || "").trim()) return;
+      this.waiting += 1;
+      const pieces = Promise.resolve(this.chunk(text));
+      pieces.catch(() => {});
+      this.texts = this.texts.then(async () => {
+        let error = null, ready = [];
+        try { ready = joinShort(await pieces); } catch (problem) { error = problem; }
+        if (this.first && ready.length) { this.first = false; ready.splice(0, 1, ...splitFirst(ready[0])); }
+        for (const piece of ready) {
+          const sound = this.making.then(() => (this.live() ? this.make(piece) : null));
+          sound.catch(() => {});
+          this.making = sound.catch(() => {});
+          this.sounds.push(sound);
+        }
+        if (error) this.sounds.push(Promise.reject(error)), this.sounds[this.sounds.length - 1].catch(() => {});
+        this.waiting -= 1;
+        this.nudge();
+      });
+    }
+
+    end() { this.ended = true; this.nudge(); return this.done; }
+    nudge() { const wake = this.wake; this.wake = null; wake?.(); }
+
+    async run() {
+      while (this.live()) {
+        if (this.sounds.length) {
+          const sound = await this.sounds.shift();
+          if (this.live() && sound) await this.play(sound);
+        } else if (this.ended && !this.waiting) return;
+        else await new Promise((resolve) => { this.wake = resolve; });
+      }
+    }
+  }
+
+  return { addressed, isStop, downsample, encodeWav, nextWords, joinShort, splitFirst, Talk };
 })();
 
 if (typeof module !== "undefined") module.exports = AssistCore;

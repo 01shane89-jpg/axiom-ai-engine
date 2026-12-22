@@ -19,6 +19,9 @@ Rules held here in code, whatever the model says:
 - A control is checked again right before it is used: if it changed since it was read,
   the step is refused.
 - Nothing runs while the app is locked (guard.py) or after Stop.
+- Her own website (setting assist_own_site): she works it only in a browser window of her own,
+  with her own sign-in, and never in the person's windows that show it. What she reads there
+  stays on this computer: the chat becomes private (see agents.PRIVATE_TOOLS).
 """
 
 from __future__ import annotations
@@ -87,6 +90,10 @@ class Backend(Protocol):
     def apps(self) -> list[tuple[str, str]]: ...  # (name, launch id)
     def launch(self, app_id: str) -> None: ...
     def open_url(self, url: str) -> None: ...
+    # Her own browser window: a separate browser profile, kept in the folder given.
+    def own_pid(self, profile: str) -> int: ...  # 0 when it isn't running
+    def open_own(self, url: str, profile: str) -> None: ...
+    def close_own(self, profile: str) -> None: ...
 
 
 # ---- what is off limits ------------------------------------------------------------------
@@ -119,6 +126,17 @@ _RISKY_WORDS = (
 )
 RISKY = re.compile(rf"(?<![\w])(?:{_RISKY_WORDS})(?![\w])", re.I)
 RISKY_JA = re.compile("送信|投稿|公開|共有|返信|削除|消去|破棄|購入|支払|注文|予約|申し?込|確定|確認|同意|承認|許可|実行|インストール|ログイン|ログアウト|サインイン|はい|適用|登録|退会|再起動")
+# On her own website, also: whatever makes, keeps, changes or hands out something there.
+OWN_RISKY = re.compile(
+    r"(?<!\w)(?:save|new|create|add|edit|rename|move|split|pin|mark|record|import|upload|download|export|print|copy|"
+    r"pdf|kml|gpx|geojson|csv|powerpoint|package|draft|watch|alerts?|notification|sync(?:ing)?|withdraw|retract|issue|undo)(?!\w)", re.I)
+# Getting around there, though the words above (or RISKY) are in the name.
+OWN_FREE = re.compile(r"reports?|show [\w ]{1,40}|open (?:the |a |my )?\w+(?: tab| workspace)?|add layers|turn (?:on|off) all layers|clear(?: filters| point)?|what.s new", re.I)
+# And what only the person does there: signing in, the account and paying.
+OWN_BLOCKED = re.compile(
+    r"(?<!\w)(?:(?:sign|log)[ -]?(?:in|out|up)|accounts?|passwords?|passphrase|billing|payments?|pay|checkout|subscribe|subscription|"
+    r"upgrade|see plans|use code|api keys?|unlock|turn the lock off|face id)(?!\w)", re.I)
+OWN_BLOCKED_TEXT = "Signing in, the account and paying are for the person only. Ask them to do it."
 # Every click here changes how the computer works.
 ASK_ALWAYS_APPS = {"systemsettings.exe", "control.exe", "msiexec.exe"}
 
@@ -128,6 +146,8 @@ FREE_KEYS = {
     "ctrl+b", "ctrl+i", "ctrl+u", "ctrl+tab", "ctrl+home", "ctrl+end", "f5",
 }
 ASK_KEYS = {"enter", "ctrl+enter", "space", "delete", "ctrl+w", "ctrl+p"}
+ADDRESS_BAR = re.compile(r"address (?:and search )?bar", re.I)  # an app window has one too, hidden
+OWN_ASK_KEYS = {"ctrl+s", "ctrl+c", "ctrl+x", "ctrl+v"}  # these too, on her own website
 # What text can go into. On a button, a typed space would be a click nobody was asked about.
 TAKES_TEXT = {"box", "document", "drop-down", "row"}
 # Sums for a calculator or numbers for a grid: these keys can't send or remove anything.
@@ -144,6 +164,18 @@ def risk_click(window: Window, control: Control) -> str:
         return "it changes this computer's settings"
     found = RISKY.search(name) or RISKY_JA.search(name)
     return f"“{found.group(0)}” may not be undoable" if found else ""
+
+
+def risk_own(window: Window, control: Control) -> str:
+    """The same on her own website. Long names are headlines and list rows, not buttons."""
+    if OWN_FREE.fullmatch(control.name.strip()):
+        return ""
+    found = OWN_RISKY.search(control.name) if len(control.name) <= 60 else None
+    return risk_click(window, control) or (f"“{found.group(0)}” may make, change or hand out something" if found else "")
+
+
+def own_blocked(control: Control) -> bool:
+    return len(control.name) <= 60 and bool(OWN_BLOCKED.search(control.name))
 
 
 def risk_keys(combo: str) -> str:
@@ -215,7 +247,7 @@ class DesktopRequest:
 class Desktop:
     """The checked way in: every tool call goes through here, never straight to the backend."""
 
-    def __init__(self, backend: Backend | None = None, problem: str = "", *, locked: Callable[[], bool] = lambda: False, settings: Callable[[], dict[str, Any]] = dict) -> None:
+    def __init__(self, backend: Backend | None = None, problem: str = "", *, locked: Callable[[], bool] = lambda: False, settings: Callable[[], dict[str, Any]] = dict, own_profile: str = "") -> None:
         self._backend = backend
         self.problem = problem
         self.locked = locked
@@ -229,6 +261,9 @@ class Desktop:
         self._chat = ""
         self._request = ""
         self._welcome: set[int] = set()
+        self._own_profile = own_profile  # where her own browser window keeps its sign-in
+        self._private: set[str] = set()  # chats in which she has used her own website
+        self._guarding = False
         self._front = 0
         self._lock = threading.RLock()
 
@@ -249,6 +284,81 @@ class Desktop:
             raise DesktopError("The person pressed Stop.")
         return self._backend
 
+    # ---- her own website ---------------------------------------------------------------
+    @property
+    def own_site(self) -> str:
+        return str(self.settings().get("assist_own_site") or "") if self._own_profile else ""
+
+    def is_own(self, window: Window) -> bool:
+        return bool(self.own_site and window.app in BROWSERS and self._backend and window.pid == self._backend.own_pid(self._own_profile))
+
+    def private(self) -> bool:
+        """Has she used her own website in this chat? Then what was said stays on this computer."""
+        return self._chat in self._private
+
+    def own_rule(self) -> str:
+        site = self.own_site
+        return (
+            f"\n- You have your own sign-in on {site}. To use it, call open_website with https://{site} and work only in the window that gives you. "
+            "The person's own windows on that site are off limits. Only the person signs in there. What you read there stays on this computer: "
+            "in that chat you can't write files, remember facts, message Claude, run commands or use plugins, so give the answer in the chat."
+        ) if site else ""
+
+    def guard_own(self) -> None:
+        """Shut her signed-in window whenever the app is locked, also one left open from before."""
+        if self._guarding or not self._backend or not self._own_profile:
+            return
+        self._guarding = True
+
+        def watch() -> None:
+            while True:
+                try:
+                    self.shut_own_if_locked()
+                except Exception:  # noqa: BLE001  - for example the settings file being saved; try again
+                    pass
+                time.sleep(3)
+
+        threading.Thread(target=watch, name="own-window-guard", daemon=True).start()
+
+    def shut_own_if_locked(self) -> None:
+        if self.own_site and self.locked() and self._backend.own_pid(self._own_profile):  # type: ignore[union-attr]
+            self._backend.close_own(self._own_profile)  # type: ignore[union-attr]
+
+    def _open_own(self, backend: Backend, url: str, approve: Any, stop: Any) -> tuple[dict[str, Any], str]:
+        site = self.own_site
+        parts = urlsplit(url)
+        self._ask(approve, f"Open {url} in {site}, signed in as me", "my own browser window", risk_url(url), step=False)
+        self._ready(stop)
+        self._private.add(self._chat)
+        plain = parts.path in ("", "/") and not parts.query and not parts.fragment
+
+        def usable() -> Window | None:
+            return next((window for window in backend.windows() if self.is_own(window) and (window.minimized or not self._off_limits(window))), None)
+
+        window = usable() if plain else None
+        if window is None:
+            before = {item.handle for item in backend.windows()}
+            backend.open_own("https://" + url.split("://", 1)[1], self._own_profile)
+            found: list[Window] = []
+
+            def appeared() -> bool:
+                found[:] = [item for item in backend.windows() if item.handle not in before and self.is_own(item)]
+                return bool(found) or (stop is not None and stop.is_set())
+
+            wait_until(appeared, OPEN_SECONDS * 2, 0.25)
+            if not found:
+                return {"ok": True, "note": "My window hasn't shown up yet. Call list_windows in a moment."}, f"Asked for my window on {site}, but it hasn't shown up yet"
+            window = found[0]
+            # A browser that has just started doesn't say which page it shows for some seconds.
+            wait_until(lambda: "://" in (backend.address(window) or "") or (stop is not None and stop.is_set()), 12, 0.25)
+        self._current = self._id_for(window.handle)
+        self._welcome.add(window.handle)
+        try:
+            backend.bring_to_front(window)
+        except DesktopError:
+            pass
+        return {"ok": True, "window": self._current, "note": "This is your own window. Read it with this id. If it shows a sign-in form, ask the person to sign you in there."}, f"Opened {site} in my own window"
+
     def _off_limits(self, window: Window) -> str:
         if window.pid == os.getpid() or OWN_TITLE.lower() in window.title.lower():
             return "That is my own window. Only the person uses it."
@@ -258,18 +368,28 @@ class Desktop:
             return "Terminals, system tools and password managers are off limits."
         words = blocked_words(self.settings().get("assist_blocked", ""))
         risky = str(self.settings().get("assist_risky_sites") or "")
-        if not words and not risky:
+        own = self.own_site
+        name = own.split(".")[0]
+        if len(name) > 3 and window.app not in BROWSERS and name in window.app:
+            return f"That is the person's own {own} app. I use my own window: open_website https://{own}."
+        if not words and not risky and not own:
             return ""
         seen = f"{window.title}\n{window.app}".lower()
         if window.app in BROWSERS:
             address = self._backend.address(window) if self._backend and not window.minimized else None
             if address is None:
-                return "I can't see which website this browser window is on, so I'm leaving it alone (there is a keep-out list)."
+                return "I can't see which website this browser window is on, so I'm leaving it alone (some are off limits)."
             seen += "\n" + address.lower()
             # Only the sites themselves: a search for a site has its name in the address too.
             site = next(filter(None, (risky_site(line.split("?")[0].split("#")[0], risky) for line in address.splitlines())), "")
             if site:
                 return RISKY_SITE.format(site)
+            if self.is_own(window):
+                page = urlsplit(address.splitlines()[0])  # the page itself comes before anything inside it
+                if page.scheme != "https" or plain_host(page.hostname or "") != own:
+                    return f"My own window is only for {own}, and it shows something else now."
+            elif own and any(risky_site(line, own) for line in address.splitlines()):
+                return f"That is the person's own signed-in window for {own}. I use my own: open_website https://{own}."
         return "This window is on the person's keep-out list." if any(word in seen for word in words) else ""
 
     def _window(self, window_id: str) -> Window:
@@ -289,6 +409,9 @@ class Desktop:
         reason = self._off_limits(window)
         if reason:
             raise DesktopError(reason)
+        if self.is_own(window):
+            self._welcome.add(window.handle)
+            self._private.add(self._chat)
         return window
 
     def _safe_site(self, address: str) -> None:
@@ -338,9 +461,11 @@ class Desktop:
         if approve(DesktopRequest(command=what + (f"\n({reason})" if reason else ""), folder_label=app)) == "deny":
             raise DesktopError("The answer to this step was no. Don't retry it or look for another way to do it. Ask: what would you like me to do instead?", shown="You said no, so she left it alone")
 
-    def begin(self, chat: str, text: str) -> None:
+    def begin(self, chat: str, text: str, private: bool = False) -> None:
         """A new request. Windows she was let into stay open to her for the rest of the chat."""
         with self._lock:
+            if private:
+                self._private.add(chat)
             if chat != self._chat:
                 self._welcome.clear()
                 self._chat, self._current = chat, ""
@@ -363,8 +488,11 @@ class Desktop:
         try:
             with self._lock:
                 self._ready(stop)
+                private = self.private()
                 window = self._window("")
                 self._front = window.handle
+                if not private and not POINTS_AT_SCREEN.search(text):
+                    self._private.discard(self._chat)  # only its name so far
                 if POINTS_AT_SCREEN.search(text):
                     return self._do_read_window(self._backend, {"window": window.id}, None, stop)  # type: ignore[arg-type]
                 return {"window": window.id, "from_window": {"title": window.title[:150], "app": window.app}}, ""
@@ -388,7 +516,7 @@ class Desktop:
             if self._off_limits(window):
                 hidden += window.pid != os.getpid()
                 continue
-            rows.append({"window": window.id, "title": window.title[:120], "app": window.app, **({"minimized": True} if window.minimized else {})})
+            rows.append({"window": window.id, "title": window.title[:120], "app": window.app, **({"mine": True} if self.is_own(window) else {}), **({"minimized": True} if window.minimized else {})})
         return {"from_window": rows[:30], "off_limits": hidden, "note": "Front to back: the first one is where the person is working."}, f"Looked at the open windows ({len(rows)})"
 
     def _do_read_window(self, backend: Backend, args: dict[str, Any], approve: Any, stop: Any) -> tuple[dict[str, Any], str]:
@@ -417,8 +545,11 @@ class Desktop:
     def _do_press(self, backend: Backend, args: dict[str, Any], approve: Any, stop: Any) -> tuple[dict[str, Any], str]:
         window, control = self._control(str(args.get("control") or ""))
         self._safe_site(control.value)  # a link's value is where it goes
+        own = self.is_own(window)
+        if own and own_blocked(control):
+            raise DesktopError(OWN_BLOCKED_TEXT)
         what = f"Click the {control.kind} “{control.name[:90]}” in {friendly(window)}"
-        self._ask(approve, what, friendly(window), risk_click(window, control))
+        self._ask(approve, what, friendly(window), risk_own(window, control) if own else risk_click(window, control))
         self._ready(stop)
         window, control = self._control(str(args.get("control") or ""))  # it may have changed while the person decided
         self._safe_site(control.value)
@@ -434,6 +565,10 @@ class Desktop:
             raise DesktopError("That looks like a terminal. I don't type in terminals.")
         if control.kind not in TAKES_TEXT:
             raise DesktopError(f"“{control.name[:60]}” is a {control.kind}, not a box to type in. To click it use press; for a sum use press_keys, like 48*7=.")
+        if self.private() and not self.is_own(window):
+            raise DesktopError(f"This chat holds things from {self.own_site or 'my own website'}, so I don't type in other windows. Give the text in the chat instead.")
+        if self.is_own(window) and ADDRESS_BAR.search(control.name):
+            raise DesktopError("I don't type in the address bar of my own window. Use open_website, or the buttons on the page.")
         replace = args.get("replace") is True
         if window.app in BROWSERS:
             self._safe_typed(text if replace else control.value + text)
@@ -455,8 +590,11 @@ class Desktop:
             raise DesktopError(f"{combo} is a control number from your last read. To click it use press. To enter a number use type_text, or give the whole sum here, like 48*7=.")
         window = self._working_window(args)
         self._look_into(window, approve, stop)
+        own = self.is_own(window)
+        if self.private() and not own and combo == "ctrl+v":
+            raise DesktopError("This chat holds things from my own website, so I don't paste into other windows.")
         self._check_focus(backend, window)
-        self._ask(approve, f"Press {combo} in {friendly(window)}", friendly(window), risk_keys(combo) or ("it changes this computer's settings" if window.app in ASK_ALWAYS_APPS else ""))
+        self._ask(approve, f"Press {combo} in {friendly(window)}", friendly(window), risk_keys(combo) or ("it can save, copy or paste something" if own and combo in OWN_ASK_KEYS else "") or ("it changes this computer's settings" if window.app in ASK_ALWAYS_APPS else ""))
         self._ready(stop)
         window = self._window(window.id)
         if window.app in BROWSERS and combo in ASK_KEYS and backend.focused(window) is None:
@@ -469,6 +607,8 @@ class Desktop:
         focused = backend.focused(window)
         if focused is not None and (focused.password or TERMINAL_NAME.search(focused.name)):
             raise DesktopError("The cursor is in a password box or a terminal, so I'm not pressing keys there.")
+        if focused is not None and self.is_own(window) and own_blocked(focused):
+            raise DesktopError(OWN_BLOCKED_TEXT)
         if focused is not None and window.app in BROWSERS:
             self._safe_typed(focused.value)  # Enter would go there
 
@@ -525,6 +665,10 @@ class Desktop:
         if any(word in url.lower() for word in blocked_words(self.settings().get("assist_blocked", ""))):
             raise DesktopError("That website is on the person's keep-out list.")
         self._safe_site(url)
+        if self.own_site and plain_host(urlsplit(url).hostname or "") == self.own_site:
+            return self._open_own(backend, url, approve, stop)
+        if self.private() and re.sub(r"^[a-z]+://[^/?#]+/?", "", url, flags=re.I):
+            raise DesktopError("This chat holds things from my own website, so I only open plain addresses here, like https://example.com.")
         self._ask(approve, f"Open {url}", "your web browser", risk_url(url), step=False)
         self._ready(stop)
         backend.open_url(url)

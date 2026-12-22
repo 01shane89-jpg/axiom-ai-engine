@@ -19,7 +19,8 @@ const AxiomSam = (() => {
     starting: null, source: "idle", fadeFrom: null, fadeAt: 0,
     // For checking smoothness: frames drawn while she talks, and how many of those had
     // to repeat an older frame because the right one had not arrived yet.
-    stats: { speaking: 0, held: 0, worstLag: 0 },
+    stats: { speaking: 0, held: 0, worstLag: 0, stalls: 0, stalledMs: 0 },
+    stalled: null,  // { audio, since } while her voice waits for her face to catch up
   };
   const FADE_MS = 220;
 
@@ -44,6 +45,8 @@ const AxiomSam = (() => {
     document.body.classList.toggle("sam-on", view.enabled && !view.hidden);
     $("sam-show").hidden = !(view.enabled && view.hidden);
     if (!view.enabled) { setState("off", ""); return; }
+    // Turned off from her panel: leave the graphics card free until turned on again.
+    if (view.hidden) { setState("off", ""); return; }
     if (status.state === "off" || (status.state === "error" && !view.starting)) {
       if (status.state === "error") setState("error", status.error);
       if (status.state === "off") await start();
@@ -56,7 +59,12 @@ const AxiomSam = (() => {
   async function start() {
     if (view.starting) return view.starting;
     setState("loading", "");
-    view.starting = call("POST", "/api/face/start").then(() => { view.starting = null; setTimeout(refresh, 1500); })
+    view.starting = call("POST", "/api/face/start").then(() => {
+      view.starting = null;
+      // Turned off while she was starting: stop her again.
+      if (view.hidden) return call("POST", "/api/face/stop").catch(() => {});
+      setTimeout(refresh, 1500);
+    })
       .catch((error) => { view.starting = null; setState("error", error.message); });
     return view.starting;
   }
@@ -97,7 +105,7 @@ const AxiomSam = (() => {
     if (!live()) return null;
     try {
       const { session } = await (await call("POST", "/api/face/begin")).json();
-      view.session = session; view.frames.clear(); view.after = -1; view.done = false; view.seq = 0;
+      view.session = session; view.frames.clear(); view.after = -1; view.done = false; view.seq = 0; view.planned = 0;
       poll(session);
       return session;
     } catch (error) { return null; }
@@ -112,6 +120,13 @@ const AxiomSam = (() => {
 
   // Call as soon as the last piece of sound has been asked for: her face holds back the
   // end of a reply until it knows nothing follows. Safe to call more than once.
+  // How well voice and face kept together in this reply, for the face-sync log.
+  function report(session) {
+    const stats = { ...view.stats };
+    view.stats = { speaking: 0, held: 0, worstLag: 0, stalls: 0, stalledMs: 0 };
+    if (stats.speaking) call("POST", "/api/face/report", { session, ...stats, stalledMs: Math.round(stats.stalledMs) }).catch(() => {});
+  }
+
   function endReply(session) {
     if (!session || session !== view.session || view.ended === session) return;
     view.ended = session;
@@ -120,6 +135,8 @@ const AxiomSam = (() => {
 
   function cancel() {
     const session = view.session;
+    if (session) report(session);
+    view.stalled = null;
     view.session = ""; view.audio = null; view.frames.clear();
     setMode("idle");
     caption("", "");
@@ -142,6 +159,7 @@ const AxiomSam = (() => {
         }
         for (const [index, bitmap] of await Promise.all(decoded)) if (session === view.session) view.frames.set(index, bitmap);
         view.done = response.headers.get("X-Face-Done") === "1";
+        view.planned = Number(response.headers.get("X-Face-Planned")) || 0;
         if (!decoded.length) await new Promise((resolve) => setTimeout(resolve, 80));
       }
     } catch (error) { /* the voice keeps playing; she holds her last frame */ }
@@ -150,10 +168,10 @@ const AxiomSam = (() => {
 
   // Before a piece plays: wait (briefly) until her first frames for it are ready, so the
   // sound never starts ahead of her mouth.
-  async function ready(faceStart, waitMs = 4000) {
+  async function ready(faceStart, waitMs = 2000) {
     if (faceStart == null || !view.session) return;
     const until = performance.now() + waitMs;
-    while (view.session && view.after < faceStart + 4 && performance.now() < until) await new Promise((resolve) => setTimeout(resolve, 40));
+    while (view.session && !view.done && view.after < faceStart + CAUGHT_UP && performance.now() < until) await new Promise((resolve) => setTimeout(resolve, 40));
   }
 
   function follow(audio, faceStart) {
@@ -170,9 +188,50 @@ const AxiomSam = (() => {
   }
 
   // ---- drawing --------------------------------------------------------------------
-  function current() {
+  // Keep her voice and face together: if the face falls behind the sound (the graphics
+  // card is busy, e.g. while the chat model is still writing), pause the voice for a
+  // moment and go on once a little video is ready again, rather than let the lips drift.
+  const BEHIND = 3, CAUGHT_UP = 20;  // frames: pause when 3 behind, go on with 0.8 s ready
+  // Her face holds back about 3 s of video until it hears more sound (or the end of the
+  // reply). Near the end of the sound sent so far, a missing frame means "waiting for the
+  // next sentence", not "slow": pausing the voice then would wait forever. And never hold
+  // her voice longer than MAX_STALL_MS, whatever the reason.
+  const HOLD_BACK = 80, MAX_STALL_MS = 2500;
+  function waitingForSound(index) {
+    return view.ended !== view.session && index + HOLD_BACK > view.planned;
+  }
+  function newestAt(index) {
+    for (let i = index; i >= Math.max(0, index - 40); i -= 1) if (view.frames.has(i)) return i;
+    return -1;
+  }
+  function keepInSync() {
     const audio = view.audio;
-    if (audio && !audio.paused && view.session) {
+    if (!audio || !view.session || audio.ended) { view.stalled = null; return; }
+    const index = view.start + Math.floor(audio.currentTime * FPS);
+    if (view.stalled) {
+      if (view.stalled.audio !== audio) { view.stalled = null; return; }
+      const enough = view.after >= index + CAUGHT_UP || view.done || waitingForSound(index + CAUGHT_UP);
+      if (enough || performance.now() - view.stalled.since > MAX_STALL_MS) {
+        // After giving up on a stall, let the voice run a while before pausing again.
+        if (!enough) view.noStallUntil = performance.now() + 2000;
+        view.stats.stalledMs += performance.now() - view.stalled.since;
+        view.stalled = null;
+        audio.play().catch(() => {});
+      }
+      return;
+    }
+    if (!audio.paused && view.after < index - BEHIND && !view.done && !waitingForSound(index)
+        && performance.now() > (view.noStallUntil || 0)) {
+      audio.pause();
+      view.stalled = { audio, since: performance.now() };
+      view.stats.stalls += 1;
+    }
+  }
+
+  function current() {
+    keepInSync();
+    const audio = view.audio;
+    if (audio && (!audio.paused || view.stalled) && view.session) {
       const index = view.start + Math.floor(audio.currentTime * FPS);
       const now = performance.now();
       if (now - view.clockAt > 250) {
@@ -182,7 +241,8 @@ const AxiomSam = (() => {
       view.source = "speech";
       view.stats.speaking += 1;
       // The newest frame at or before where the sound is.
-      for (let i = index; i >= Math.max(0, index - 12); i -= 1) if (view.frames.has(i)) {
+      const i = newestAt(index);
+      if (i >= 0) {
         if (i !== index) { view.stats.held += 1; view.stats.worstLag = Math.max(view.stats.worstLag, index - i); }
         for (const old of view.frames.keys()) if (old < i - 60) view.frames.delete(old);
         return view.frames.get(i);
@@ -238,7 +298,7 @@ const AxiomSam = (() => {
     for (const mark of document.querySelectorAll("mark.saying")) mark.replaceWith(...mark.childNodes);
     const words = String(text || "").trim().slice(0, 60);
     if (words.length < 8) return;
-    const answers = document.querySelectorAll("#messages .answer:not([hidden])");
+    const answers = document.querySelectorAll("#messages .final, #messages .answer:not([hidden])");
     const last = answers[answers.length - 1];
     if (!last) return;
     const walker = document.createTreeWalker(last, NodeFilter.SHOW_TEXT);
@@ -258,7 +318,12 @@ const AxiomSam = (() => {
   function hide(hidden) {
     view.hidden = hidden;
     try { localStorage.setItem("axiom-sam-hidden", hidden ? "1" : "0"); } catch (error) { /* not saved */ }
-    if (hidden) cancel();
+    if (hidden) {
+      cancel();
+      setState("off", "");
+      // Stop her face process so its graphics memory is free; chat and voice don't need it.
+      call("POST", "/api/face/stop").catch(() => { /* already off */ });
+    }
     document.body.classList.toggle("sam-on", view.enabled && !hidden);
     $("sam-show").hidden = !(view.enabled && hidden);
   }
@@ -276,5 +341,5 @@ const AxiomSam = (() => {
     refresh();
   }
 
-  return { stats: () => ({ ...view.stats }), mount, refresh, beginReply, nextPiece, endReply, cancel, ready, follow, caption, setMode, react, live, hide };
+  return { stats: () => ({ ...view.stats }), report: () => view.session && report(view.session), mount, refresh, beginReply, nextPiece, endReply, cancel, ready, follow, caption, setMode, react, live, hide };
 })();
