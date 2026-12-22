@@ -64,7 +64,8 @@ def prompt(task: dict[str, Any], output: str) -> str:
         f"Bug report: {task['report']}\n\n"
         f"The check that shows it is `node --test {task['test']}` in the folder you have in Code mode. It fails now:\n\n"
         f"```\n{trim(output)}\n```\n\n"
-        "Find the cause in the code and fix it. Do not change the test file. Run the test to confirm it passes, "
+        "Read the test file first: it shows what the fixed code must do, including any function or name it expects the code to provide. "
+        "Then find the cause in the code and fix it. Do not change the test file. Run the test to confirm it passes, "
         "then say in two or three sentences what was wrong and what you changed."
     )
 

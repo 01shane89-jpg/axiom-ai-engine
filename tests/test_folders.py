@@ -167,3 +167,16 @@ def test_engine_wrapper_lines_are_never_written_into_files(parts, workspace):
     draft_grant = registry.add(str(workspace / "src"), "draft", "drafts")
     with pytest.raises(FolderError, match="UNTRUSTED FILE CONTENT"):
         files.write_draft(draft_grant.id, "note.md", wrapped)
+
+
+def test_read_from_a_line(parts, workspace):
+    registry, files, *_ = parts
+    (workspace / "many.txt").write_text("".join(f"row {n}\n" for n in range(1, 1001)), encoding="utf-8")
+    grant = registry.add(str(workspace), "read")
+    part = files.read_file(grant.id, "many.txt", max_bytes=60, start_line=10)
+    assert part["text"].startswith("row 10\n") and part["text"].endswith("\n") and part["first_line"] == 10
+    nxt = files.read_file(grant.id, "many.txt", max_bytes=60, start_line=part["next_line"])
+    assert nxt["text"].startswith(f"row {part['last_line'] + 1}\n")
+    assert files.read_file(grant.id, "many.txt", start_line=1000)["text"] == "row 1000\n"
+    with pytest.raises(FolderError):
+        files.read_file(grant.id, "many.txt", start_line=5000)
