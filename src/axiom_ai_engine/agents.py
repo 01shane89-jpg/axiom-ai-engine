@@ -919,11 +919,30 @@ VOICE_RULES = (
     "\n\nThe person is talking with you out loud in conversation mode, and your answer will be "
     "spoken. Answer in one to three short sentences in plain spoken words: no lists, tables, "
     "headings, code or links, unless they ask for detail or for something to be written down "
-    "(then write it to a draft and say where it is). Answer in the language the person spoke."
+    "(then write it to a draft and say where it is). Answer in the language of the person's latest message. "
+    "Go by their latest message only, never by the language of your own earlier replies or of these instructions."
 )
 
 
-VOICE_NOTE = "\n\n(Said out loud in conversation mode: reply in one to three short spoken sentences.)"
+VOICE_NOTE = (
+    "\n\n(Said out loud in conversation mode: reply in one to three short spoken sentences, in the same "
+    "language as this message.)"
+)
+
+# whisper language codes the app can name in a note; others fall back to "the same language as this message".
+LANGUAGE_NAMES = {"en": "English", "id": "Indonesian", "ms": "Malay", "ja": "Japanese", "th": "Thai", "tl": "Tagalog",
+                  "es": "Spanish", "fr": "French", "de": "German", "zh": "Chinese", "ko": "Korean", "vi": "Vietnamese",
+                  "ru": "Russian", "ar": "Arabic", "pt": "Portuguese", "it": "Italian", "nl": "Dutch", "hi": "Hindi"}
+
+
+def voice_note(language: str | None = None) -> str:
+    """The note on a spoken turn. With the language speech recognition heard, it names it: a model whose
+    instructions and knowledge are all English drifts back to English on a topic like OSAP otherwise
+    (measured: Indonesian questions about the app got English answers)."""
+    name = LANGUAGE_NAMES.get(str(language or ""))
+    if not name:
+        return VOICE_NOTE
+    return f"\n\n(Said out loud in conversation mode, in {name}: reply in {name}, in one to three short spoken sentences.)"
 
 
 def rules_block(rules: str) -> str:
@@ -998,14 +1017,14 @@ def front_note(result: dict[str, Any]) -> str:
     return f"\n\n(In front of the person right now: window {result['window']}. {how})\n{wrapped}"
 
 
-def run_turn(team: AgentTeam, run: Run, history: list[dict[str, Any]], text: str, on_done: Callable[[Run, list[dict[str, Any]]], None], *, voice: bool = False, memory: str = "", passages: list[dict[str, Any]] | None = None, skills: list[tuple[str, str]] | None = None) -> None:
+def run_turn(team: AgentTeam, run: Run, history: list[dict[str, Any]], text: str, on_done: Callable[[Run, list[dict[str, Any]]], None], *, voice: bool = False, memory: str = "", passages: list[dict[str, Any]] | None = None, skills: list[tuple[str, str]] | None = None, language: str | None = None) -> None:
     """Run the lead agent for one message. Called on a background thread."""
 
     system = lead_system(team, memory, voice)
     # Models follow a reminder next to the question far better than one in the system
     # prompt, so a spoken turn also carries a short note. It is taken off again before
     # the conversation is saved.
-    user_message = {"role": "user", "content": text + skill_note(skills or []) + context_note(passages or []) + (VOICE_NOTE if voice else "")}
+    user_message = {"role": "user", "content": text + skill_note(skills or []) + context_note(passages or []) + (voice_note(language) if voice else "")}
     messages = [{"role": "system", "content": system}, *history, user_message]
     run.asked = text
     run.emit("started")

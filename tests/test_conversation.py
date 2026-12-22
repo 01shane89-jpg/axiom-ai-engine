@@ -317,3 +317,9 @@ def test_chat_is_saved_before_the_turn_says_done(parts):
         run_turn(make_team(parts, client), run, [], "hi", save)
     assert seen and seen[0][0] is False and "done" not in seen[0][1]
     assert run.done and run.events[-1]["type"] == "done"
+
+
+def test_spoken_turns_follow_the_language_of_the_latest_message():
+    # Language slips across turns: the latest message decides, never her own earlier replies.
+    assert "same language as this message" in VOICE_NOTE
+    assert "latest message only" in VOICE_RULES and "earlier replies" in VOICE_RULES

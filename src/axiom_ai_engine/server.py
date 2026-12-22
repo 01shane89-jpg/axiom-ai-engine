@@ -49,7 +49,7 @@ from .skills import SkillError, SkillLibrary
 from .models import ModelError, ModelLibrary, default_search_folders, find_gguf_files, find_llama_server
 from .evals import EvalError, EvalRunner, EvalCase, load_tests
 from .store import CHAT_FLAGS, ConversationStore, MemoryStore, ProjectStore, read_rules
-from .voice import KOKORO_NAME, MAX_AUDIO_BYTES, SpeechToText, TextToSpeech, VoiceError, describe_kokoro_voice, kokoro_available, silent_wav, speech_chunks
+from .voice import KOKORO_NAME, MAX_AUDIO_BYTES, SpeechToText, TextToSpeech, VoiceError, describe_kokoro_voice, kokoro_available, settle_language, silent_wav, speech_chunks, SURE_LANGUAGE
 
 MAX_BODY_BYTES = 2 * 1024 * 1024
 STATIC_FILES = {
@@ -176,6 +176,10 @@ class Services:
         self.evals = EvalRunner(home)
         self.runs: dict[str, Run] = {}
         self.active_by_conversation: dict[str, str] = {}
+        # Spoken language per chat (whisper code), and the one heard for the next spoken turn.
+        self.spoken_language: dict[str, str] = {}
+        self.turn_language: dict[str, str | None] = {}
+        self.speaking_language: str | None = None  # of the latest spoken turn: picks the voice that reads it
         self._lock = threading.Lock()
         self._hardware: dict[str, Any] | None = None
         self.switching: dict[str, str] = {}
@@ -622,7 +626,10 @@ class Services:
             self.conversations.save_turn(conversation_id, turn, _compact_history(history), private=finished.private)
             self.audit.record("turn_finished", run_id=finished.id, conversation_id=conversation_id, stopped=finished.stop.is_set())
 
-        thread = threading.Thread(target=run_turn, args=(team, run, list(conversation.get("history") or []), text, on_done), kwargs={"voice": voice, "memory": memory, "passages": passages, "skills": self.skills_for(text)}, daemon=True)
+        language = self.turn_language.pop(conversation_id, None) if voice else None
+        if voice:
+            self.speaking_language = language or self.spoken_language.get(conversation_id)
+        thread = threading.Thread(target=run_turn, args=(team, run, list(conversation.get("history") or []), text, on_done), kwargs={"voice": voice, "memory": memory, "passages": passages, "skills": self.skills_for(text), "language": language}, daemon=True)
         thread.start()
         return run
 
@@ -1249,7 +1256,20 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
                 except KeyError:
                     pass
             started = time.monotonic()
-            result = services.stt.transcribe(body.get("audio") or b"", services.settings.load(), prompt=hints)
+            settings = services.settings.load()
+            audio = body.get("audio") or b""
+            result = services.stt.transcribe(audio, settings, prompt=hints)
+            if chat and str(settings.get("voice_language") or "auto") == "auto":
+                # A chat keeps the language it is spoken in until a clear clip says otherwise; a short,
+                # unsure clip is heard again in that language instead of flipping it.
+                held = services.spoken_language.get(chat)
+                keep, again = settle_language(held, result.get("language"), result.get("language_p"), float(result.get("seconds") or 0))
+                if again:
+                    result = {**services.stt.transcribe(audio, settings, prompt=hints, language=keep), "reheard": True}
+                if keep:
+                    services.spoken_language[chat] = keep
+                confident = again or (result.get("language_p") or 0) >= SURE_LANGUAGE
+                services.turn_language[chat] = result.get("language") if confident else None
         except VoiceError as error:
             raise ApiError(400, str(error)) from error
         # Only sizes go in the log: never the recording, never the words.
@@ -1325,7 +1345,8 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
             raise ApiError(400, "face must be {session, seq}.")
         try:
             started = time.monotonic()
-            audio = services.tts.synthesize(str(body.get("text") or ""), settings)
+            language = str(body.get("language") or services.speaking_language or "")[:3] or None
+            audio = services.tts.synthesize(str(body.get("text") or ""), settings, language)
             services.audit.record("voice_made", chars=len(str(body.get("text") or "")), took_ms=round((time.monotonic() - started) * 1000))
         except VoiceError as error:
             if face:

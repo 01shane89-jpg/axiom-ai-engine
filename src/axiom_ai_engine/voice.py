@@ -235,6 +235,37 @@ def speech_hint(memory: str, limit: int = 600) -> str:
     return text
 
 
+WHISPER_NAMES = {"english": "en", "indonesian": "id", "malay": "ms", "japanese": "ja", "thai": "th", "tagalog": "tl",
+                 "spanish": "es", "french": "fr", "german": "de", "chinese": "zh", "korean": "ko", "vietnamese": "vi"}
+
+
+def heard_language(payload: dict[str, Any]) -> tuple[str | None, float | None]:
+    """The language code whisper heard and its probability (None when the server didn't say)."""
+    probs = payload.get("language_probabilities")
+    if isinstance(probs, dict) and probs:
+        code, sure = max(probs.items(), key=lambda item: float(item[1] or 0))
+        return str(code), round(float(sure or 0), 3)
+    name = str(payload.get("detected_language") or payload.get("language") or "").lower()
+    if not name or name == "unknown":
+        return None, None
+    sure = payload.get("detected_language_probability")
+    return WHISPER_NAMES.get(name, name if len(name) <= 3 else None), (round(float(sure), 3) if sure is not None else None)
+
+
+# A clip this short or this unsure isn't trusted to change the chat's language (measured: 1.4-2 s English
+# clips came back at p 0.46-0.57, Indonesian sentences of ~5 s at p 0.97).
+SURE_LANGUAGE, SHORT_CLIP_SECONDS, UNSURE_LANGUAGE = 0.8, 2.0, 0.6
+
+
+def settle_language(held: str | None, heard: str | None, sure: float | None, seconds: float) -> tuple[str | None, bool]:
+    """(language to keep for the chat, whether to hear this clip again in the held language)."""
+    if heard and (sure is None or sure >= SURE_LANGUAGE):
+        return heard, False
+    if held and heard and heard != held and seconds < SHORT_CLIP_SECONDS and (sure or 0) < UNSURE_LANGUAGE:
+        return held, True
+    return held, False
+
+
 class SpeechToText:
     """Runs whisper-server on demand and turns recordings into text."""
 
@@ -304,10 +335,15 @@ class SpeechToText:
         self.state, self.error = "failed", "Speech recognition took too long to start."
         raise VoiceError(self.error)
 
-    def transcribe(self, audio: bytes, settings: dict[str, Any], *, prompt: str = "", audio_ctx: int | None = None) -> dict[str, Any]:
+    def transcribe(self, audio: bytes, settings: dict[str, Any], *, prompt: str = "", audio_ctx: int | None = None, language: str | None = None) -> dict[str, Any]:
+        """language: hear the clip in this language instead of whisper guessing (used for a short, unsure
+        clip in a chat already being spoken in that language)."""
         info = inspect_wav(audio)
         self.ensure_started(settings)
-        fields = {"response_format": "json", "temperature": "0.0", "no_timestamps": "true"}
+        # verbose_json carries the language whisper heard and how sure it was.
+        fields = {"response_format": "verbose_json", "temperature": "0.0", "no_timestamps": "true"}
+        if language:
+            fields["language"] = language
         context = audio_context(info["seconds"], bool(settings.get("voice_fast_stt", True))) if audio_ctx is None else audio_ctx
         if context:
             fields["audio_ctx"] = str(context)
@@ -330,7 +366,8 @@ class SpeechToText:
         # whisper marks silence and noise like "[BLANK_AUDIO]" or "(wind blowing)".
         text = re.sub(r"\[[A-Z_ ]+\]|\((?:[a-z ]+)\)", " ", text)
         text = re.sub(r"\s+", " ", text).strip()
-        return {"text": text, "seconds": info["seconds"], "took": round(time.monotonic() - started, 2)}
+        heard, sure = heard_language(payload if isinstance(payload, dict) else {})
+        return {"text": text, "seconds": info["seconds"], "took": round(time.monotonic() - started, 2), "language": language or heard, "language_p": None if language else sure}
 
     def _stop_locked(self) -> None:
         process, self._process = self._process, None
@@ -579,6 +616,13 @@ class PiperOnnx:
         return float_samples_to_wav(audio, int((self.config.get("audio") or {}).get("sample_rate", 22050)))
 
 
+_ENGLISH = re.compile(r"\b(the|and|you|your|is|are|to|of|it|that|this|can|with|what|how|for)\b", re.I)
+
+
+def looks_english(text: str) -> bool:
+    return len(_ENGLISH.findall(text)) >= 2
+
+
 def looks_indonesian(text: str) -> bool:
     words = re.findall(r"[a-zA-Z]+", str(text or "").lower())
     if not words:
@@ -626,7 +670,9 @@ class TextToSpeech:
         except (VoiceError, AttributeError):
             return []
 
-    def synthesize(self, text: str, settings: dict[str, Any]) -> bytes:
+    def synthesize(self, text: str, settings: dict[str, Any], language: str | None = None) -> bytes:
+        """language: the language the chat is being spoken in, when known. A short Indonesian line that
+        looks_indonesian() misses ("Apa buktinya?") still gets the Indonesian voice in an Indonesian chat."""
         text = re.sub(r"\s+", " ", str(text or "")).strip()
         if not text:
             raise VoiceError("Nothing to say.")
@@ -635,7 +681,7 @@ class TextToSpeech:
         mode = settings.get("voice_tts")
         speed = float(settings.get("voice_speed") or 1.0)
         indonesian = str(settings.get("voice_indonesian_model") or "")
-        if indonesian and mode != "off" and looks_indonesian(text):
+        if indonesian and mode != "off" and (looks_indonesian(text) or (language == "id" and not looks_english(text))):
             # Indonesian is read by its own Piper voice, whatever the main voice is. It runs
             # in Python, so no piper.exe is needed (and Piper 1.5 voices work).
             return self._piper_onnx(Path(indonesian), text, speed)
