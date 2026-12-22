@@ -33,7 +33,7 @@ body[data-phase="asking"] .a-face { outline-color: var(--warn); outline-width: 3
 .a-settings fieldset { border: 0; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
 .a-settings legend { padding: 0; font-weight: 600; margin-bottom: 4px; }
 .a-check { display: flex; gap: 6px; }
-.a-settings textarea { width: 100%; resize: vertical; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
+.a-settings textarea, .a-settings input[type="text"] { width: 100%; resize: vertical; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
 .a-locked { padding: 16px; }
 body.folded .a-log, body.folded .a-form, body.folded .a-settings { display: none; }
 body.folded .a-head { border-bottom: 0; }

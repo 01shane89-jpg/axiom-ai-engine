@@ -57,6 +57,10 @@ CODE_TOOLS = {"write_file", "edit_file", "run_command"}
 CLAUDE_TOOLS = ("message_claude", "claude_replies")  # the lead only, once set up (claude_line.py)
 WRITE_TOOLS = CODE_TOOLS | {"write_draft"}
 FOLDER_TOOLS = set(READ_TOOLS) | {"write_draft"} | CODE_TOOLS
+# What still works in a chat that holds something from her own website (desktop.own_site).
+# Everything else could carry it off this computer or into another chat.
+PRIVATE_TOOLS = set(READ_TOOLS) | DESKTOP_TOOLS | {"update_tasks", "delegate", "use_skill", "system_status"}
+PRIVATE_REFUSAL = "This chat holds things from your own website, which stay on this computer, so {} is off in this chat. Give the answer here instead; for anything else the person can start a new chat."
 MAX_JOBS_PER_DELEGATION = 4
 MAX_HELPER_REPORT_CHARS = 6000
 APPROVAL_WAIT_SECONDS = 600
@@ -290,6 +294,7 @@ class Run:
         self.done = False
         self.final = ""
         self.asked = ""  # the person's own words this turn, without added notes
+        self.private = False  # holds something from her own website: see PRIVATE_TOOLS
         self.claude_used: set[str] = set()  # which Claude tools really worked this turn
         self._lock = threading.Lock()
 
@@ -373,7 +378,10 @@ class AgentTeam:
         desktop: Desktop | None = None,
         claude: ClaudeLine | None = None,
         system: Callable[[str, str], dict[str, Any]] | None = None,
+        private_client: Callable[[], Any] | None = None,
     ) -> None:
+        # private_client: this computer's own model, the only one that sees a private chat.
+        self.private_client = private_client
         # desktop: only for messages sent from the assist window; only the lead gets it.
         self.desktop = desktop
         # read_only: no tool that changes anything (used for test runs).
@@ -492,9 +500,18 @@ class AgentTeam:
         self.audit.record("claude_claim_corrected", run_id=run.id, conversation_id=run.conversation_id)
         return f"{text}\n\n{NOT_SENT_NOTE}"
 
+    def _client(self, run: Run) -> Any:
+        """The model for the next step. A private chat is never sent to another computer."""
+        if run.private and self.private_client is not None:
+            if not run.__dict__.get("private_model"):
+                run.emit("note", agent="lead", text="This chat stays on this computer, so its own model answers.")
+                run.__dict__["private_model"] = self.private_client()
+            self.client = run.__dict__["private_model"]
+        return self.client
+
     # ---- the loop ------------------------------------------------------------------
     def run_loop(self, role: str, messages: list[dict[str, Any]], run: Run, agent: str, *, stream: bool = False) -> str:
-        tools = self.tools(role)
+        tools = [tool for tool in self.tools(role) if not run.private or tool["function"]["name"] in PRIVATE_TOOLS]
         limit = self.settings["max_steps_per_turn"]
         if role == "lead" and asks_for_claude(run.asked) and any(tool["function"]["name"] == "message_claude" for tool in tools):
             self._write_to_claude(messages, run)
@@ -505,12 +522,13 @@ class AgentTeam:
                 run.__dict__["history_note"] = True
                 run.emit("note", agent=agent, text="The start of this chat no longer fits in the model's memory, so the oldest messages were left out. Remembered facts are always kept.")
             run.emit("thinking", agent=agent)
+            client = self._client(run)
             if stream:
                 draft = DraftStream(run, agent)
-                reply = self.client.chat(messages, tools, on_text=draft.add)
+                reply = client.chat(messages, tools, on_text=draft.add)
                 draft.finish(cleared=bool(reply["tool_calls"]))
             else:
-                reply = self.client.chat(messages, tools)
+                reply = client.chat(messages, tools)
             assistant: dict[str, Any] = {"role": "assistant", "content": reply["content"]}
             if reply["tool_calls"]:
                 assistant["tool_calls"] = [
@@ -553,6 +571,9 @@ class AgentTeam:
         if name not in allowed:
             run.emit("step", agent=agent, tool=name, ok=False, summary=f"{name}: not available to the {role}")
             return json.dumps({"error": f"The tool '{name}' is not available to you."})
+        if run.private and name not in PRIVATE_TOOLS:
+            run.emit("step", agent=agent, tool=name, ok=False, summary=f"{name}: off in this chat, which stays on this computer")
+            return json.dumps({"error": PRIVATE_REFUSAL.format(name)})
         started = time.monotonic()
         try:
             content, summary, extra = self._call(name, args, run, agent)
@@ -696,7 +717,10 @@ class AgentTeam:
             loaded.add((agent, skill))
             return json.dumps({"skill": args.get("name"), "instructions": text}, ensure_ascii=False), f"Loaded the {_short(args.get('name'), 40)} skill", {"skill": args.get("name")}
         if name in DESKTOP_TOOLS and self.desktop is not None:
-            result, summary = self.desktop.call(name, args, lambda request: run.request_approval(request, agent), run.stop)
+            try:
+                result, summary = self.desktop.call(name, args, lambda request: run.request_approval(request, agent), run.stop)
+            finally:
+                run.private = run.private or self.desktop.private()
             extra = {}
             if "from_window" in result:
                 body = json.dumps(result["from_window"], ensure_ascii=False)
@@ -859,7 +883,7 @@ def lead_system(team: AgentTeam, memory: str = "", voice: bool = False) -> str:
     """The lead's instructions for a turn. Kept identical from turn to turn (it changes
     only when folders, skills, plugins or memory change), so the model's prompt cache
     can reuse it instead of reading it again."""
-    return team.prompt("lead") + memory + (ASSIST_RULES if team.desktop is not None else "") + (VOICE_RULES if voice else "")
+    return team.prompt("lead") + memory + (ASSIST_RULES + team.desktop.own_rule() if team.desktop is not None else "") + (VOICE_RULES if voice else "")
 
 
 def skill_note(skills: list[tuple[str, str]]) -> str:
@@ -892,8 +916,9 @@ def run_turn(team: AgentTeam, run: Run, history: list[dict[str, Any]], text: str
     run.asked = text
     run.emit("started")
     if team.desktop is not None:
-        team.desktop.begin(run.conversation_id, text)
+        team.desktop.begin(run.conversation_id, text, run.private)
         front, looked = team.desktop.front(text, run.stop)
+        run.private = run.private or team.desktop.private()
         user_message["content"] += front_note(front)
         if looked:
             run.emit("step", agent="lead", tool="read_window", ok=True, summary=looked)
