@@ -117,7 +117,9 @@ def test_schedule_waits_for_the_hour_idle_and_once_a_day(tmp_path):
     hooks, _, _ = make_hooks(tmp_path, lambda new, n: 0.6, NEW, can_run=lambda: reason["why"])
     checker = SelfCheck(tmp_path, hooks, clock=lambda: now["t"])
     now["t"] = now["t"].replace(hour=2)
-    assert checker.due() == "too early"
+    assert checker.due().startswith("waits for")
+    now["t"] = now["t"].replace(hour=13)  # the afternoon: never, even when idle
+    assert checker.due().startswith("waits for")
     now["t"] = now["t"].replace(hour=4)
     reason["why"] = "used in the last 20 minutes"
     assert checker.due() == "used in the last 20 minutes"

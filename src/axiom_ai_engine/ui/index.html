@@ -203,6 +203,7 @@
       <label>Model key (also used for a model server on this computer)
         <span class="row"><input id="model-key" type="password" autocomplete="off" placeholder="Not set"><button id="model-key-save" type="button" class="ghost">Save key</button><button id="model-key-clear" type="button" class="ghost">Clear</button></span>
       </label>
+      <label class="check"><input id="remote_frees_gpu" type="checkbox"> While it answers, unload this computer's chat model to free the graphics card (it reloads by itself when the other computer is away)</label>
       <p id="remote-status" class="hint" role="status"></p>
     </section>
     <section class="card" id="claude-card">
@@ -253,7 +254,7 @@
       <h3>Self-check</h3>
       <p class="hint">Once a day, while the computer is idle, Sam checks her health and runs her tests. She can then try one better version of one of your own playbooks, and she keeps it only if it clearly scores better over two runs. You can undo every change she keeps. She can never change the app itself, kids' safe mode, your PIN, locked features, what she must ask you about, or the tests. If you start a chat or talk to her, the check stops.</p>
       <label class="check"><input id="self_check" type="checkbox"> Check herself every day</label>
-      <label>Not before this hour (0 to 23)<input id="self_check_hour" type="number" min="0" max="23" value="3"></label>
+      <label>Start between this hour and three hours later (0 to 23)<input id="self_check_hour" type="number" min="0" max="23" value="3"></label>
       <label class="check"><input id="self_improve" type="checkbox"> Let her improve her own playbooks</label>
       <div class="row"><button id="selfcheck-run" type="button" class="ghost">Check now</button><button id="selfcheck-stop" type="button" class="ghost" hidden>Stop</button></div>
       <p id="selfcheck-status" class="hint" role="status" aria-live="polite"></p>
