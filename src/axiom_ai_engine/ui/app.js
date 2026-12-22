@@ -1682,6 +1682,24 @@ async function runSpeech(token) {
   // (the next piece, made ahead, is still in chunks until it plays)
   const allAsked = () => speechQueue.closed && !speechQueue.pending.length && (!chunks.length || (chunks.length === 1 && ahead?.text === chunks[0]));
   speechQueue.onClose = () => { if (face && allAsked()) AxiomSam.endReply(face); };
+  // In conversation the next sentence often arrives while this one plays. Ask for its sound
+  // then, not after this one ends: her face holds back the last ~3 s of a piece until it
+  // hears what follows, so waiting would leave her mouth frozen at the end of every sentence.
+  const makeNextWhilePlaying = async (played) => {
+    let over = false;
+    played.finally(() => { over = true; speechQueue.wake?.(); }).catch(() => {});
+    while (live() && !over && !ahead && !chunks.length) {
+      if (speechQueue.pending.length) { chunks.push(...await speechQueue.pending.shift()); break; }
+      if (speechQueue.closed) break;
+      await new Promise((resolve) => { speechQueue.wake = resolve; });
+      speechQueue.wake = null;
+    }
+    if (live() && !ahead && chunks.length && face && settings.voice_tts !== "system" && settings.voice_tts !== "off") {
+      ahead = { text: chunks[0], audio: say(chunks[0]) };
+      ahead.audio.catch(() => {});
+      if (allAsked()) AxiomSam.endReply(face);
+    }
+  };
   try {
     for (;;) {
       if (!live()) return;
@@ -1714,7 +1732,10 @@ async function runSpeech(token) {
       AxiomSam.caption(chunk, chunks[0] || "");
       await AxiomSam.ready(faceStart);
       if (!live()) return;
-      await playBlob(blob, faceStart);
+      const played = playBlob(blob, faceStart);
+      const fetched = makeNextWhilePlaying(played);
+      await played;
+      await fetched;
     }
   } catch (error) {
     if (live()) alertInline(`Could not speak the answer: ${error.message}`);
