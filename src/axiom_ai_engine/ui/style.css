@@ -328,5 +328,5 @@ body.list-closed .tool[aria-pressed="true"] { background: none; color: var(--mut
 /* kids' safe mode: locked, the owner's tools are hidden (the server refuses them anyway) */
 .pill.safe { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); font-weight: 600; }
 body.locked .rail [data-view="folders"], body.locked .rail [data-view="jobs"], body.locked #open-memory, body.locked #open-extensions,
-body.locked #open-voices, body.locked #open-activity, body.locked #model-picker, body.locked #engine-toggle, body.locked #rename-chat,
+body.locked #open-voices, body.locked #open-assist, body.locked #open-activity, body.locked #model-picker, body.locked #engine-toggle, body.locked #rename-chat,
 body.locked #chat-project, body.locked #add-project, body.locked .project-list, body.locked .chat-meta { display: none !important; }

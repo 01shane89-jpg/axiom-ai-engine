@@ -91,6 +91,27 @@ Set it up once in **Settings > Voice**:
     a voice such as `af_heart` or `bf_emma`.
   - **Piper** is very fast: point it at `piper.exe` and a `.onnx` voice.
 
+## Assist mode: a small window beside your work
+
+Press the side-window button in the tool rail. The full app is put away and a small window
+stays on top at the right (or left) of your screen. Say "Sam, ..." or type, and she can open
+apps and websites, read the window you are in, click, type and scroll in your own apps.
+
+- She works apps through Windows UI Automation, the interface screen readers use. No
+  screenshots are taken, and most steps don't move your mouse or take the keyboard. When an app
+  needs the real mouse or keyboard she waits until you have paused.
+- She asks first before steps that send, post, delete, buy, install, sign in or confirm
+  something. You can make her ask before every click. Allowing is always a click, never a spoken
+  word. Say "stop", press Stop or Esc to stop her.
+- Never touched: this app's own window, password boxes, password managers, terminals and system
+  tools, and anything on your keep-out list. While the app is locked, assist mode does nothing.
+- Risky steps are recognized by the names of buttons and keys. A button with a misleading name
+  can slip through, so keep an eye on her in apps that matter, or pick "every click".
+- She sees names and text, not pictures, so apps that draw their own screen (games, some maps
+  and design tools) won't work well.
+
+It needs the `assist` extra (`setup.cmd` installs it).
+
 ## Teach it how you work, and measure it
 
 - **Rules note.** Put a note called `Sam Rules.md` (Settings > Rules and tests) in your memory

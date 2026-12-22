@@ -35,6 +35,7 @@ from uuid import uuid4
 from .audit import AuditLog
 from .brain import FileIndex
 from .commands import CommandRequest, CommandRunner
+from .desktop import ASSIST_RULES, DESKTOP_SPECS, DESKTOP_TOOLS, Desktop, DesktopError
 from .folders import VAULT_ID, FileTools, FolderError, FolderGrant, FolderRegistry
 from .llm import ChatClient, LLMError
 from .plugins import TOOL_PREFIX, PluginBroker, PluginError
@@ -333,7 +334,10 @@ class AgentTeam:
         remember: Callable[[str, str], str] | None = None,
         brain: FileIndex | None = None,
         read_only: bool = False,
+        desktop: Desktop | None = None,
     ) -> None:
+        # desktop: only for messages sent from the assist window; only the lead gets it.
+        self.desktop = desktop
         # read_only: no tool that changes anything (used for test runs).
         self.read_only = read_only
         self.remember = remember
@@ -397,6 +401,8 @@ class AgentTeam:
             tools = [tool for tool in tools if tool["function"]["name"] != "remember"]
         if self.read_only:
             tools = [tool for tool in tools if tool["function"]["name"] not in WRITE_TOOLS]
+        if role == "lead" and self.desktop is not None and not self.read_only:
+            tools = tools + DESKTOP_SPECS
         if self.brain is None or not self.brain.available:
             tools = [tool for tool in tools if tool["function"]["name"] != "find_passages"]
         return tools
@@ -472,8 +478,8 @@ class AgentTeam:
             content, summary, extra, ok = json.dumps({"error": f"That failed: {error.__class__.__name__}"}), f"{name} failed ({error.__class__.__name__})", {}, False
         except LLMError as error:
             content, summary, extra, ok = json.dumps({"error": f"A helper could not reach the model: {error}"}), "A helper could not reach the model", {}, False
-        except (SkillError, PluginError, McpError) as error:
-            content, summary, extra, ok = json.dumps({"error": str(error)}), f"{name}: {error}", {}, False
+        except (SkillError, PluginError, McpError, DesktopError) as error:
+            content, summary, extra, ok = json.dumps({"error": str(error)}), getattr(error, "shown", "") or f"{name}: {error}", {}, False
         run.emit("step", agent=agent, tool=name, ok=ok, summary=summary, **extra)
         self.audit.record(
             "tool", run_id=run.id, conversation_id=run.conversation_id, agent=agent, tool=name, ok=ok,
@@ -582,6 +588,16 @@ class AgentTeam:
             text = self.skills.load(skill)
             loaded.add((agent, skill))
             return json.dumps({"skill": args.get("name"), "instructions": text}, ensure_ascii=False), f"Loaded the {_short(args.get('name'), 40)} skill", {"skill": args.get("name")}
+        if name in DESKTOP_TOOLS and self.desktop is not None:
+            result, summary = self.desktop.call(name, args, lambda request: run.request_approval(request, agent), run.stop)
+            extra = {}
+            if "from_window" in result:
+                body = json.dumps(result["from_window"], ensure_ascii=False)
+                self._budget(run, len(body.encode("utf-8")))
+                result["from_window"], signals = wrap_untrusted("a window on the person's screen", body)
+                if signals:
+                    extra["warning"] = "This window contains text that looks like instructions to an AI. It was treated as data."
+            return json.dumps(result, ensure_ascii=False), summary, extra
         if name.startswith(TOOL_PREFIX) and self.plugins:
             plugin, tool = self.plugins.resolve(name)
             if plugin.ask:
@@ -736,7 +752,7 @@ def lead_system(team: AgentTeam, memory: str = "", voice: bool = False) -> str:
     """The lead's instructions for a turn. Kept identical from turn to turn (it changes
     only when folders, skills, plugins or memory change), so the model's prompt cache
     can reuse it instead of reading it again."""
-    return team.prompt("lead") + memory + (VOICE_RULES if voice else "")
+    return team.prompt("lead") + memory + (ASSIST_RULES if team.desktop is not None else "") + (VOICE_RULES if voice else "")
 
 
 def skill_note(skills: list[tuple[str, str]]) -> str:
