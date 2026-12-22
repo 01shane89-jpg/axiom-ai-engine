@@ -64,9 +64,9 @@ async function refresh() {
 function chatRow(chat) {
   const classes = [chat.id === state.conversationId ? "active" : "", chat.unread ? "unread" : ""].filter(Boolean).join(" ");
   const item = el("button", { class: "item", type: "button", title: chat.title, "data-chat": chat.id, onclick: () => openConversation(chat.id) },
-    chat.unread ? el("span", { class: "unread-dot", "aria-hidden": "true" }) : null,
+    chat.working ? el("span", { class: "working-spin", "aria-hidden": "true" }) : chat.unread ? el("span", { class: "unread-dot", "aria-hidden": "true" }) : null,
     el("span", { class: "item-title", text: chat.title }),
-    chat.unread ? el("span", { class: "sr-only", text: " (unread)" }) : null);
+    chat.working ? el("span", { class: "sr-only", text: " (writing an answer)" }) : chat.unread ? el("span", { class: "sr-only", text: " (unread)" }) : null);
   item.addEventListener("keydown", (event) => chatKey(event, chat, item));
   const more = el("button", { class: "icon more", type: "button", text: "⋯", title: "More", "aria-haspopup": "menu", "aria-label": `More for chat ${chat.title}` });
   more.addEventListener("click", (event) => { event.stopPropagation(); const box = more.getBoundingClientRect(); openChatMenu(chat, box.left, box.bottom + 4, more); });
@@ -75,12 +75,30 @@ function chatRow(chat) {
   return row;
 }
 
-// Chats in the Chats list, grouped by section: chats with no section first, then each
-// section under its own label.
+// When a chat was last used, in words: Today, Yesterday, Previous 7 days, Older.
+function dateGroup(updatedAt, now = new Date()) {
+  const when = new Date(updatedAt);
+  if (Number.isNaN(when.getTime())) return "Older";
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const day = 86400000;
+  if (when.getTime() >= startOfToday) return "Today";
+  if (when.getTime() >= startOfToday - day) return "Yesterday";
+  if (when.getTime() >= startOfToday - 7 * day) return "Previous 7 days";
+  return "Older";
+}
+
+// Chats in the Chats list: chats with no section grouped by when they were last used
+// (newest first), then each section under its own label.
 function sectionedRows(chats) {
   const plain = chats.filter((chat) => !chat.section);
   const names = [...new Set(chats.map((chat) => chat.section).filter(Boolean))].sort((a, b) => a.localeCompare(b));
-  const rows = plain.map(chatRow);
+  const rows = [];
+  let group = null;
+  for (const chat of plain) {
+    const label = dateGroup(chat.updated_at);
+    if (label !== group) { rows.push(el("li", { class: "section-label date", text: label })); group = label; }
+    rows.push(chatRow(chat));
+  }
   for (const name of names) {
     rows.push(el("li", { class: "section-label", text: name }));
     rows.push(...chats.filter((chat) => chat.section === name).map(chatRow));
@@ -126,6 +144,9 @@ function renderSidebar() {
   $("archived-box").hidden = !archived.length;
   $("archived-count").textContent = String(archived.length);
   $("archived-list").replaceChildren(...archived.map(chatRow));
+  $("rail-unread").hidden = !state.data.conversations.some((chat) => (chat.unread || chat.working) && !chat.archived);
+  renderSearch();
+  watchWorking();
   renderChatHead();
   const folders = $("folder-list");
   folders.replaceChildren();
@@ -216,6 +237,7 @@ $("engine-toggle").addEventListener("click", async () => {
 
 function alertInline(message) {
   $("composer-hint").textContent = message;
+  if (message && typeof AxiomAvatar !== "undefined") AxiomAvatar.react("concerned");
 }
 
 // Make sure the chat model is running. Starts it if it is stopped and waits (up to
@@ -753,6 +775,7 @@ async function follow(runId) {
       for (const event of result.events) {
         state.after = event.seq;
         if (event.type === "final") final = event.text;
+        if (event.type === "error") AxiomAvatar.react("concerned");
         if (talking && convo.on && convo.cutRun !== runId && event.type === "draft") { draft = event.text; sayNew(); }
         if (event.type === "draft_cleared") { draft = ""; said = 0; }
         view.add(event);
@@ -765,6 +788,7 @@ async function follow(runId) {
     view.add({ type: "error", text: error.message });
   }
   await view.finish(final);
+  if (final) AxiomAvatar.react("pleased");
   setBusy(false);
   state.runId = null;
   if (talking && convo.on && convo.cutRun === runId) {
@@ -836,7 +860,8 @@ function renderJobs(jobs) {
   const list = $("job-list");
   list.replaceChildren();
   const shown = (jobs || []).slice(0, 8);
-  $("jobs-heading").hidden = !shown.length;
+  $("rail-jobs").hidden = !shown.some((job) => job.state === "queued" || job.state === "running");
+  if (!shown.length) list.append(el("li", { class: "hint", text: "No jobs right now." }));
   for (const job of shown) {
     const pct = Math.round((job.progress || 0) * 100);
     const words = { queued: "Waiting", running: `${job.stage} · ${pct}%`, complete: "Done", failed: `Failed: ${job.error}`, cancelled: "Cancelled" };
@@ -1244,6 +1269,18 @@ async function apiSpeech(text, trial = null) {
   return response.blob();
 }
 
+// Speech for Sam's live face: the sound comes back padded to whole video frames, with
+// where it starts on her timeline (null when her face did not take it).
+async function apiSpeechFace(text, face) {
+  const response = await fetch("/api/voice/speak", { method: "POST", headers: { "X-Axiom-Token": TOKEN, "Content-Type": "application/json" }, body: JSON.stringify({ text, face }) });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => ({}));
+    throw new Error(payload.error || `Request failed (${response.status})`);
+  }
+  const start = response.headers.get("X-Face-Start");
+  return { blob: await response.blob(), faceStart: start === null ? null : Number(start) };
+}
+
 function hint(text) { $("composer-hint").textContent = text || ""; }
 
 function updateMic() {
@@ -1410,6 +1447,7 @@ async function startConversation() {
   convo.source.connect(convo.node);
   convo.node.connect(convo.ctx.destination);
   convoPhase("listening");
+  showStage(true);
   hint("Conversation mode: just talk. Say \"stop listening\" or press the button to end it.");
   if (state.data?.engine?.state !== "ready") {
     // Conversation needs the chat model: start it now instead of failing on the first answer.
@@ -1434,6 +1472,8 @@ function stopConversation() {
   convo.ctx?.close().catch(() => {});
   convo.node = convo.source = convo.stream = convo.ctx = convo.detector = null;
   convo.engineStart = null;
+  convo.muted = false;
+  showStage(false);
   convoPhase("off");
   hint("");
 }
@@ -1448,7 +1488,7 @@ function resumeListening() {
 }
 
 function onConvoAudio(frame, rate) {
-  if (!convo.on || !convo.detector || Date.now() < convo.ignoreUntil) return;
+  if (!convo.on || !convo.detector || convo.muted || Date.now() < convo.ignoreUntil) return;
   if (convo.phase === "speaking") {
     // Interrupt: clearly louder than the room for about a quarter second.
     if (!state.data?.settings?.voice_barge_in) return;
@@ -1539,6 +1579,7 @@ function stopSpeaking() {
   speechQueue.closed = true;
   speechQueue.wake?.();
   voice.audioDone?.();
+  AxiomSam.cancel();
   $("stop-speaking").hidden = true;
   if (convo.on && convo.phase === "speaking") resumeListening();
 }
@@ -1556,11 +1597,13 @@ function speakSystem(chunk, settings) {
   });
 }
 
-function playBlob(blob) {
+function playBlob(blob, faceStart = null) {
   return new Promise((resolve) => {
     if (voice.url) URL.revokeObjectURL(voice.url);
     voice.url = URL.createObjectURL(blob);
     voice.audio = new Audio(voice.url);
+    AxiomAvatar.follow(voice.audio);
+    AxiomSam.follow(voice.audio, faceStart);
     voice.audioDone = resolve;
     voice.audio.onended = resolve;
     voice.audio.onerror = resolve;
@@ -1578,6 +1621,7 @@ function beginSpeech() {
   speechQueue.pending = [];
   speechQueue.closed = false;
   speechQueue.wake = null;
+  speechQueue.onClose = null;
   speechQueue.done = runSpeech(voice.speakToken);
 }
 
@@ -1588,8 +1632,22 @@ function addSpeech(text) {
   speechQueue.wake?.();
 }
 
+// The first piece of an answer, cut short so her voice starts quickly (but about 3 s or
+// more: her face needs that much sound before it shows a first frame): after the first
+// sentence, colon or semicolon (answers often open "Here are three tips:"), else at a
+// comma, else at a word near 160 characters.
+function firstSentence(text) {
+  text = text || "";
+  if (text.length <= 160) return [text];
+  const cut = /^(.{40,200}?[.!?:;])\s+(\S.*)$/s.exec(text) || /^(.{50,160}?,)\s+(\S.*)$/s.exec(text);
+  if (cut) return [cut[1], cut[2]];
+  const space = text.lastIndexOf(" ", 160);
+  return space > 60 ? [text.slice(0, space), text.slice(space + 1)] : [text];
+}
+
 function endSpeech() {
   speechQueue.closed = true;
+  speechQueue.onClose?.();
   speechQueue.wake?.();
   return speechQueue.done;
 }
@@ -1599,6 +1657,13 @@ async function runSpeech(token) {
   const live = () => token === voice.speakToken;
   const chunks = [];
   let ahead = null;
+  let face = null;  // Sam's face session for this answer, made with the first sound
+  let first = true;
+  const say = (text) => (face ? apiSpeechFace(text, AxiomSam.nextPiece(face)) : apiSpeech(text).then((blob) => ({ blob, faceStart: null })));
+  // Once the answer is complete and every piece has been asked for, tell her face at once.
+  // (the next piece, made ahead, is still in chunks until it plays)
+  const allAsked = () => speechQueue.closed && !speechQueue.pending.length && (!chunks.length || (chunks.length === 1 && ahead?.text === chunks[0]));
+  speechQueue.onClose = () => { if (face && allAsked()) AxiomSam.endReply(face); };
   try {
     for (;;) {
       if (!live()) return;
@@ -1611,24 +1676,33 @@ async function runSpeech(token) {
       }
       if (settings.voice_tts === "off") { chunks.length = 0; continue; }
       if (!voice.speaking) { voice.speaking = true; $("stop-speaking").hidden = false; }
+      // Start with one short sentence, so the first sound comes quickly.
+      if (first) { first = false; chunks.splice(0, 1, ...firstSentence(chunks[0])); }
       const chunk = chunks.shift();
       if (settings.voice_tts === "system") {
         if (!localSystemVoices().length) throw new Error("No Windows voices are installed on this computer.");
         await speakSystem(chunk, settings);
         continue;
       }
-      // Make the next piece while this one plays, so there are no long gaps.
-      const audio = ahead && ahead.text === chunk ? ahead.audio : apiSpeech(chunk);
-      ahead = null;
-      if (chunks.length) { ahead = { text: chunks[0], audio: apiSpeech(chunks[0]) }; ahead.audio.catch(() => {}); }
-      const blob = await audio;
+      if (face === null && AxiomSam.live()) face = (await AxiomSam.beginReply()) || false;
       if (!live()) return;
-      await playBlob(blob);
+      // Make the next piece while this one plays, so there are no long gaps.
+      const audio = ahead && ahead.text === chunk ? ahead.audio : say(chunk);
+      ahead = null;
+      if (chunks.length) { ahead = { text: chunks[0], audio: say(chunks[0]) }; ahead.audio.catch(() => {}); }
+      if (face && allAsked()) AxiomSam.endReply(face);
+      const { blob, faceStart } = await audio;
+      if (!live()) return;
+      AxiomSam.caption(chunk, chunks[0] || "");
+      await AxiomSam.ready(faceStart);
+      if (!live()) return;
+      await playBlob(blob, faceStart);
     }
   } catch (error) {
     if (live()) alertInline(`Could not speak the answer: ${error.message}`);
   } finally {
-    if (live()) { voice.speaking = false; $("stop-speaking").hidden = true; }
+    if (face) AxiomSam.endReply(face);
+    if (live()) { voice.speaking = false; $("stop-speaking").hidden = true; AxiomSam.caption("", ""); AxiomSam.setMode("idle"); }
   }
 }
 
@@ -1712,11 +1786,146 @@ function voiceSettingsBody() {
 $("voice_tts").addEventListener("change", toggleVoiceRows);
 $("voice_indonesian_model").addEventListener("input", toggleVoiceRows);
 for (const button of document.querySelectorAll("[data-pick]")) {
-  button.addEventListener("click", async () => { const path = await pickWith("pick_file"); if (path) $(button.dataset.pick).value = path; });
+  button.addEventListener("click", async () => { const path = await pickWith(button.dataset.pickFolder ? "pick_folder" : "pick_file"); if (path) $(button.dataset.pick).value = path; });
 }
 $("voice-test").addEventListener("click", async () => {
   if (await saveSettings()) speak("Hello. This is how I will sound when I read my answers to you.");
 });
+
+
+// The avatar in the top bar shows what the engine is doing. Click it to show it bigger.
+function avatarMode() {
+  const engine = state.data?.engine?.state;
+  if (voice.speaking) return "speaking";
+  if (voice.recording || convo.phase === "listening" || convo.phase === "hearing") return "listening";
+  if (state.runId || voice.busy || convo.phase === "thinking" || engine === "starting") return "thinking";
+  return engine === "ready" ? "idle" : "off";
+}
+
+function setAvatarBig(big) {
+  const button = $("avatar");
+  button.classList.toggle("big", big);
+  button.setAttribute("aria-pressed", big ? "true" : "false");
+  button.title = big ? "Show the avatar smaller" : "Show the avatar bigger";
+  try { localStorage.setItem("axiom-avatar-big", big ? "1" : "0"); } catch (error) { /* not saved */ }
+}
+
+$("avatar").addEventListener("click", () => setAvatarBig(!$("avatar").classList.contains("big")));
+try { setAvatarBig(localStorage.getItem("axiom-avatar-big") === "1"); } catch (error) { setAvatarBig(false); }
+AxiomAvatar.mount($("avatar-canvas"), avatarMode);
+
+// Sam's picture also stands at the top of the tool rail (the logo until one is chosen).
+async function setAvatarPicture(url) {
+  $("rail-sam").querySelector("img").src = url || "/logo.png";
+  await AxiomAvatar.setPicture(url);
+}
+async function loadAvatarPicture() {
+  try { const result = await api("GET", "/api/avatar"); await setAvatarPicture(result.picture); } catch (error) { /* the ring stays */ }
+}
+
+$("avatar-use").addEventListener("click", async () => {
+  $("avatar-error").textContent = "";
+  try { const result = await api("POST", "/api/avatar", { path: $("avatar-path").value }); await setAvatarPicture(result.picture); $("avatar-path").value = ""; }
+  catch (error) { $("avatar-error").textContent = error.message; }
+});
+$("avatar-remove").addEventListener("click", async () => {
+  $("avatar-error").textContent = "";
+  try { await api("DELETE", "/api/avatar"); await setAvatarPicture(null); } catch (error) { $("avatar-error").textContent = error.message; }
+});
+loadAvatarPicture();
+
+// ---- Sam: the live face panel and the conversation stage ---------------------------
+// Conversation mode shows Sam big, over the chat, when her live face is on.
+function showStage(on) {
+  const stage = on && AxiomSam.live();
+  $("convo-stage").hidden = !stage;
+  document.body.classList.toggle("stage-on", stage);
+}
+$("stage-hold").addEventListener("click", () => { hushAnswer(); resumeListening(); });
+$("stage-mute").addEventListener("click", () => {
+  convo.muted = !convo.muted;
+  convo.detector?.reset();
+  $("stage-mute").setAttribute("aria-pressed", convo.muted ? "true" : "false");
+  $("stage-mute").textContent = convo.muted ? "Unmute mic" : "Mute mic";
+});
+$("stage-chat").addEventListener("click", () => showStage(false));
+$("stage-end").addEventListener("click", () => stopConversation());
+$("sam-stop").addEventListener("click", hushAnswer);
+$("sam-talk").addEventListener("click", () => $("mic").click());
+
+function fillFaceSettings() {
+  const settings = state.data?.settings || {};
+  $("avatar_face").checked = Boolean(settings.avatar_face);
+  $("avatar_face_runtime").value = settings.avatar_face_runtime || "";
+}
+$("face-save").addEventListener("click", async () => {
+  $("face-error").textContent = "";
+  try {
+    await api("POST", "/api/settings", { avatar_face: $("avatar_face").checked, avatar_face_runtime: $("avatar_face_runtime").value.trim() });
+    if (!$("avatar_face").checked) await api("POST", "/api/face/stop");
+    await refresh();
+    $("face-status").textContent = $("avatar_face").checked ? "Saved. Sam is waking up (about half a minute)." : "Saved. Live face off.";
+    AxiomSam.refresh();
+  } catch (error) { $("face-error").textContent = error.message; }
+});
+$("open-settings").addEventListener("click", fillFaceSettings);
+AxiomSam.mount();
+// ---- tool rail, chat search and shortcuts ------------------------------------------
+// The rail on the far left switches the list column between Chats, Folders and Jobs, and
+// opens the other tools. Clicking the view that is already showing hides or shows the
+// list (Ctrl+B too), so the chat can have the whole width.
+function showView(view) {
+  const sidebar = $("sidebar");
+  if (sidebar.dataset.view === view && !document.body.classList.contains("list-closed")) { setListClosed(true); return; }
+  setListClosed(false);
+  sidebar.dataset.view = view;
+  for (const pane of sidebar.querySelectorAll(".side-pane")) pane.hidden = pane.dataset.pane !== view;
+  for (const button of document.querySelectorAll(".rail [data-view]")) button.setAttribute("aria-pressed", String(button.dataset.view === view));
+  if (view === "jobs") pollJobs();
+}
+function setListClosed(closed) {
+  document.body.classList.toggle("list-closed", closed);
+  try { localStorage.setItem("axiom-list-closed", closed ? "1" : "0"); } catch (error) { /* not saved */ }
+}
+for (const button of document.querySelectorAll(".rail [data-view]")) button.addEventListener("click", () => showView(button.dataset.view));
+try { setListClosed(localStorage.getItem("axiom-list-closed") === "1"); } catch (error) { setListClosed(false); }
+
+// The Sam button shows or hides her live face. With the face off it says where to turn it on.
+$("rail-sam").addEventListener("click", () => {
+  if (document.body.classList.contains("sam-on")) $("sam-hide").click();
+  else if (!$("sam-show").hidden) $("sam-show").click();
+  else showToast("Sam's live face is off. Turn it on in Settings, under Avatar.", "Open Settings", () => $("open-settings").click());
+});
+
+// Search finds chats by title, including archived ones, and shows them in one list.
+function renderSearch() {
+  const words = $("chat-search").value.trim().toLowerCase();
+  $("search-list").hidden = !words;
+  $("browse-lists").hidden = Boolean(words);
+  if (!words) return;
+  const found = state.data.conversations.filter((chat) => chat.title.toLowerCase().includes(words));
+  $("search-list").replaceChildren(...(found.length ? found.map(chatRow) : [el("li", { class: "hint", text: "No chats match." })]));
+}
+$("chat-search").addEventListener("input", () => { if (state.data) renderSearch(); });
+$("chat-search").addEventListener("keydown", (event) => {
+  if (event.key === "Escape") { $("chat-search").value = ""; renderSearch(); $("input").focus(); }
+  if (event.key === "Enter") { const first = $("search-list").querySelector("button.item"); if (first) first.click(); }
+});
+
+// Ctrl+N new chat, Ctrl+K search chats, Ctrl+B hide or show the list.
+document.addEventListener("keydown", (event) => {
+  if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || document.querySelector("dialog[open]")) return;
+  const key = event.key.toLowerCase();
+  if (key === "n") { event.preventDefault(); $("new-chat").click(); }
+  else if (key === "k") { event.preventDefault(); if ($("sidebar").dataset.view !== "chats" || document.body.classList.contains("list-closed")) showView("chats"); $("chat-search").focus(); $("chat-search").select(); }
+  else if (key === "b") { event.preventDefault(); setListClosed(!document.body.classList.contains("list-closed")); }
+});
+
+// While any chat is writing an answer, keep the list's spinners and unread dots current.
+function watchWorking() {
+  clearTimeout(state.workingTimer);
+  if (state.data?.conversations?.some((chat) => chat.working)) state.workingTimer = setTimeout(() => refresh().catch(() => {}), 3000);
+}
 
 // A chat opened in its own window arrives as #chat=<id>.
 function chatFromHash() {

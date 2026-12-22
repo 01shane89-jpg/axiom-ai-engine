@@ -1,0 +1,32 @@
+"""The Claude-app style layout: the chat list knows which chats are writing an answer,
+and the page carries the tool rail, chat search and the list panes."""
+
+from __future__ import annotations
+
+import json
+import types
+
+from test_server import app, request  # noqa: F401  (fixture)
+
+
+def test_chats_writing_an_answer_are_marked_working(app):  # noqa: F811
+    server, services, *_ = app
+    status, data, _ = request(server, "POST", "/api/conversations", {})
+    chat = json.loads(data)
+    state = json.loads(request(server, "GET", "/api/state")[1])
+    assert next(item for item in state["conversations"] if item["id"] == chat["id"])["working"] is False
+    services.runs["r-test"] = types.SimpleNamespace(done=False)
+    services.active_by_conversation[chat["id"]] = "r-test"
+    state = json.loads(request(server, "GET", "/api/state")[1])
+    assert next(item for item in state["conversations"] if item["id"] == chat["id"])["working"] is True
+    services.runs["r-test"].done = True
+    state = json.loads(request(server, "GET", "/api/state")[1])
+    assert next(item for item in state["conversations"] if item["id"] == chat["id"])["working"] is False
+
+
+def test_page_has_the_rail_search_and_panes(app):  # noqa: F811
+    server, *_ = app
+    page = request(server, "GET", "/")[1].decode()
+    for marker in ('class="rail"', 'id="rail-sam"', 'data-view="chats"', 'data-view="folders"', 'data-view="jobs"',
+                   'id="chat-search"', 'data-pane="folders"', 'data-pane="jobs"', 'id="open-memory"', 'id="open-settings"'):
+        assert marker in page, marker
