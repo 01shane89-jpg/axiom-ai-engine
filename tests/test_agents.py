@@ -225,3 +225,34 @@ def test_non_latin_files_are_read_in_smaller_parts_and_not_escaped(parts, worksp
     text = json.loads(content)["content"]
     cyrillic = sum(1 for ch in text if ord(ch) > 0x24F)
     assert cyrillic <= 8192 * 0.25 * 3.5 / 3.5  # about a quarter of the memory, counting one token per letter
+
+
+def test_a_cut_off_tool_call_never_poisons_the_chat(parts, workspace):
+    # A long write_file that runs out of answer room is not valid JSON; the model server then refuses every
+    # later request that carries it (seen on the laptop: three turns in a row failed with a 500).
+    registry, *_ = parts
+    grant = registry.add(str(workspace), "code")
+    cut = '{"folder_id": "' + grant.id + '", "path": "fill.json", "content": "' + "x" * 3000
+    client = ScriptedClient([
+        {"content": "", "tool_calls": [{"id": "1", "name": "write_file", "arguments": cut}], "usage": {}},
+        answer("ok"),
+    ])
+    run = Run("c000000000000")
+    _finish(make_team(parts, client), run)
+    sent = client.calls[1]["messages"]
+    calls = [c for m in sent for c in (m.get("tool_calls") or [])]
+    assert calls and all(json.loads(c["function"]["arguments"]) == {} for c in calls)
+    told = next(m for m in sent if m.get("role") == "tool")["content"]
+    assert "cut off" in told and "edit_file" in told
+    assert not (workspace / "fill.json").exists()
+
+
+def test_a_broken_call_saved_in_an_old_chat_is_mended(parts):
+    client = ScriptedClient([answer("ok")])
+    history = [{"role": "user", "content": "hi"},
+               {"role": "assistant", "content": "", "tool_calls": [{"id": "1", "type": "function", "function": {"name": "write_file", "arguments": '{"path": "a'}}]},
+               {"role": "tool", "tool_call_id": "1", "content": "error"}]
+    run = Run("c000000000000")
+    run_turn(make_team(parts, client), run, history, "again", lambda finished, saved: None)
+    sent = client.calls[0]["messages"]
+    assert [json.loads(c["function"]["arguments"]) for m in sent for c in (m.get("tool_calls") or [])] == [{}]

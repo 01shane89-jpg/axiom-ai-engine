@@ -365,6 +365,29 @@ def _kb(count: int) -> str:
     return f"{count / 1024:.1f} KB" if count >= 1024 else f"{count} bytes"
 
 
+def history_arguments(raw: Any) -> str:
+    """Tool-call arguments as they go back into the chat. A call cut off part way (the answer ran out of
+    room) is not valid JSON, and the model server refuses every later request that carries it, so the
+    chat keeps an empty object instead; the tool's reply explains what happened."""
+    if not isinstance(raw, str):
+        return json.dumps(raw if raw is not None else {}, ensure_ascii=False)
+    try:
+        json.loads(raw)
+        return raw
+    except ValueError:
+        return "{}"
+
+
+def repair_tool_history(messages: list[dict[str, Any]]) -> None:
+    """Mend broken tool calls already in a chat (saved before this fix), so one bad call never blocks
+    the rest of the conversation."""
+    for message in messages:
+        for call in message.get("tool_calls") or []:
+            function = call.get("function") or {}
+            if "arguments" in function:
+                function["arguments"] = history_arguments(function["arguments"])
+
+
 class AgentTeam:
     """Runs the lead agent and its helpers for one turn."""
 
@@ -548,6 +571,7 @@ class AgentTeam:
                 run.__dict__["history_note"] = True
                 run.emit("note", agent=agent, text="The start of this chat no longer fits in the model's memory, so the oldest messages were left out. Remembered facts are always kept.")
             run.emit("thinking", agent=agent)
+            repair_tool_history(messages)
             client = self._client(run)
             if stream:
                 draft = DraftStream(run, agent)
@@ -558,7 +582,7 @@ class AgentTeam:
             assistant: dict[str, Any] = {"role": "assistant", "content": reply["content"]}
             if reply["tool_calls"]:
                 assistant["tool_calls"] = [
-                    {"id": call["id"], "type": "function", "function": {"name": call["name"], "arguments": call["arguments"] if isinstance(call["arguments"], str) else json.dumps(call["arguments"])}}
+                    {"id": call["id"], "type": "function", "function": {"name": call["name"], "arguments": history_arguments(call["arguments"])}}
                     for call in reply["tool_calls"]
                 ]
             messages.append(assistant)
@@ -592,7 +616,11 @@ class AgentTeam:
                 raise ValueError
         except (ValueError, TypeError):
             run.emit("step", agent=agent, tool=name, ok=False, summary=f"{name}: arguments were not valid JSON")
-            return json.dumps({"error": "Your tool arguments were not valid JSON. Try again."})
+            size = len(raw) if isinstance(raw, str) else 0
+            if size > 1500:  # almost always an answer that ran out of room part way through the call
+                return json.dumps({"error": f"Your {name} call was cut off after about {size} characters, so nothing was done. "
+                                            "Make it smaller: change only the lines you need with edit_file, or write a long file in parts."})
+            return json.dumps({"error": "Your tool arguments were not valid JSON. Nothing was done. Try again."})
         allowed = {spec["function"]["name"] for spec in self.tools(role)}
         if name not in allowed:
             run.emit("step", agent=agent, tool=name, ok=False, summary=f"{name}: not available to the {role}")
