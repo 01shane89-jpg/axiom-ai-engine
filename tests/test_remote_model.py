@@ -178,6 +178,22 @@ def test_fallback_answers_here_when_the_other_computer_drops():
         FallbackClient(_Broken(), lambda: None, downs.append).chat([{"role": "user", "content": "hi"}])
 
 
+def test_private_text_never_reaches_the_other_computer():
+    from axiom_ai_engine.safety import KEEP_HERE
+
+    class Other(ScriptedClient):
+        def prime(self, messages, tools=None): self.calls.append(messages)
+
+    other, here = Other([answer("there")]), ScriptedClient([answer("here")])
+    private = [{"role": "system", "content": ""}, {"role": "tool", "content": f"{KEEP_HERE} page"}]
+    client = FallbackClient(other, lambda: here, lambda why: None)
+    client.prime(private)
+    assert client.chat(private)["content"] == "here" and not other.calls
+    with pytest.raises(LLMError, match="stays on this computer"):
+        FallbackClient(other, lambda: None, lambda why: None).chat(private)
+    assert not other.calls
+
+
 @pytest.fixture
 def remote_app(home):
     urls = []
@@ -316,3 +332,45 @@ def test_a_drop_mid_call_waits_for_this_computer_to_reload(home):
     services.engine.status = lambda: {"state": services.engine.state, "error": "", "mode": "managed", "model": "", "url": ""}  # type: ignore[method-assign]
     client = services.model_client(services.settings.load())
     assert client.chat([{"role": "user", "content": "hi"}])["content"] == "answered here after the reload"
+
+
+def test_nothing_of_a_private_chat_goes_to_the_other_computer(home, monkeypatch):
+    """Every way the app has of sending a saved chat to a model: the microphone's warm-up,
+    a typed message, a spoken one."""
+    seen = {"there": [], "here": []}
+
+    class Client(ScriptedClient):
+        def __init__(self, where):
+            super().__init__([])
+            self.where = where
+
+        def prime(self, messages, tools=None): seen[self.where].append(json.dumps(messages))
+
+        def chat(self, messages, tools=None, on_text=None, must_call=False):
+            seen[self.where].append(json.dumps(messages))
+            return super().chat(messages, tools, on_text, must_call)
+
+    services = Services(home, client_factory=lambda url, model, settings: Client("there" if url == NITRO else "here"))
+    server = AppServer(services)
+    server.start()
+    try:
+        monkeypatch.setattr(services.remote, "up", lambda: True)
+        services.remote.url = NITRO
+        monkeypatch.setattr(services.engine, "start", lambda settings: None)
+        monkeypatch.setattr(services.engine, "status", lambda: {"state": "ready", "error": ""})
+        chats = {}
+        for private in (True, False):
+            chats[private] = services.conversations.create()["id"]
+            services.conversations.save_turn(chats[private], {"user": "hi"}, [{"role": "user", "content": "hi"}, {"role": "assistant", "content": f"page words {private}"}], private=private)
+        for private, chat in chats.items():
+            services.prime_chat(chat).join(10)
+            for voice in (False, True):
+                run = services.start_chat(chat, "and now?", voice=voice, assist=voice)
+                wait_final(server, run.id)
+                while "and now?" not in json.dumps(services.conversations.get(chat)["turns"][-1]) or len(services.conversations.get(chat)["turns"]) < (3 if voice else 2):
+                    time.sleep(0.02)
+        assert len(seen["here"]) == 3 and all("page words True" in text for text in seen["here"])
+        assert len(seen["there"]) == 3 and not any("page words True" in text for text in seen["there"])
+    finally:
+        server.stop()
+        services.remote.stop()

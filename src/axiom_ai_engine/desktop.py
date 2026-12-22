@@ -39,6 +39,8 @@ from typing import Any, Callable, Protocol
 from urllib.parse import unquote, urlsplit
 from uuid import uuid4
 
+from .safety import KEEP_HERE
+
 AUTONOMY = ("risky", "every")
 MAX_CONTROLS = 90
 MAX_TEXT_CHARS = 2500
@@ -535,7 +537,7 @@ class Desktop:
             self._controls[key] = (window, control)
             value = "(password box, off limits)" if control.password else control.value.replace("\n", " ")[:80]
             lines.append(f"[{key}] {control.kind} “{control.name[:90]}”" + (f" = {value}" if value else "") + ("" if control.enabled else " (greyed out)"))
-        body = {"title": window.title[:150], "app": window.app, "controls": lines, "text": text[:MAX_TEXT_CHARS]}
+        body = {**({"note": KEEP_HERE} if self.is_own(window) else {}), "title": window.title[:150], "app": window.app, "controls": lines, "text": text[:MAX_TEXT_CHARS]}
         self._current = window.id
         result = {"window": window.id, "from_window": body}
         if len(controls) > MAX_CONTROLS:

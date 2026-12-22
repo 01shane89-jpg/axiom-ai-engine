@@ -17,7 +17,9 @@ from axiom_ai_engine.agents import AgentTeam, Run, run_turn
 from axiom_ai_engine.app import assist_place
 from axiom_ai_engine.config import DEFAULT_SETTINGS, SettingsError, validate_settings
 from axiom_ai_engine.desktop import DESKTOP_TOOLS, Control, Desktop, DesktopError, OneThread, Window, clean_url, match_app, names_window, risk_url, risky_site
+from axiom_ai_engine.claude_line import NOT_REMEMBERED_NOTE, claims_remembered
 from axiom_ai_engine.llm import LLMError
+from axiom_ai_engine.remote import must_stay
 from conftest import ScriptedClient, answer, auto_answer, make_team, tool_call
 from test_server import app, request  # noqa: F401  (fixture)
 
@@ -582,7 +584,7 @@ def test_a_private_chat_uses_only_this_computers_model_and_no_way_out(parts):
     _, _, desktop, _ = make_own()
     settings = dict(DEFAULT_SETTINGS)
     other = ScriptedClient([tool_call("open_website", url="app.example.com")])
-    here = ScriptedClient([tool_call("read_window", window="w5"), *(tool_call(name) for name in ("remember", "write_draft", "message_claude", "run_command", "plugin__web__fetch")), answer("Here it is.")])
+    here = ScriptedClient([tool_call("read_window", window="w5"), *(tool_call(name) for name in ("remember", "write_draft", "message_claude", "run_command", "plugin__web__fetch")), answer("I've remembered it.")])
     sent = []
 
     class Line:
@@ -594,7 +596,8 @@ def test_a_private_chat_uses_only_this_computers_model_and_no_way_out(parts):
     build = lambda client, local: AgentTeam(client=client, folders=registry, files=files, commands=commands, audit=audit, settings=settings, desktop=desktop, claude=Line(), remember=lambda *fact: remembered.append(fact), private_client=lambda: local)  # noqa: E731
     run = Run("c9")
     run_turn(build(other, here), run, [], "open the app", lambda finished, history: None)
-    assert run.final == "Here it is." and run.private and not sent and not remembered
+    assert run.final.endswith(NOT_REMEMBERED_NOTE) and run.private and not sent and not remembered
+    assert must_stay(here.calls[-1]["messages"])  # what the last gate goes by
     assert len(other.calls) == 1 and "words on the page" not in json.dumps(other.calls)  # the other computer never saw it
     refused = [event["tool"] for event in run.events if event["type"] == "step" and not event["ok"]]
     assert refused == ["remember", "write_draft", "message_claude", "run_command", "plugin__web__fetch"]
@@ -618,6 +621,13 @@ def test_a_private_chat_stays_private_after_saving(app, monkeypatch):  # noqa: F
     monkeypatch.setattr(services.engine, "status", lambda: {"state": "failed", "error": "No model."})
     with pytest.raises(LLMError, match="stays on this computer"):
         services.private_client(services.settings.load())
+
+
+def test_a_claim_to_have_remembered_is_corrected():
+    for text in ("I've remembered the button names for every chat.", "Done. I will remember that.", "Those are saved for every chat now."):
+        assert claims_remembered(text), text
+    for text in ("I can't remember things in this chat.", "I don\u2019t remember.", "Nothing is saved for every chat here.", "The page has a Remember me box.", "It is saved in the plan."):
+        assert not claims_remembered(text), text
 
 
 def test_own_site_setting():

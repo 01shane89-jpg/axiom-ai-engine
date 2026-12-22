@@ -668,17 +668,18 @@ class Services:
         if self.active_by_conversation.get(conversation_id) and not self.runs[self.active_by_conversation[conversation_id]].done:
             return None
         settings = self.settings.load()
-        client = self.model_client(settings)
-        team = self.make_team(client, settings, lambda fact, scope: "", assist=assist and self.desktop.available)
+        private = bool(conversation.get("private"))
 
         def work() -> None:
             try:
+                client = self.private_client(settings) if private else self.model_client(settings)
+                team = self.make_team(client, settings, lambda fact, scope: "", assist=assist and self.desktop.available)
                 system = lead_system(team, self.instructions(conversation_id), voice)
                 messages = [{"role": "system", "content": system}, *(conversation.get("history") or []), {"role": "user", "content": "…"}]
                 team._trim(messages)
                 prime = getattr(client, "prime", None)
                 if prime is not None:
-                    prime(messages, team.tools("lead"))
+                    prime(messages, team.tools("lead", private=private))
             except Exception:  # a warm-up must never get in the way
                 pass
 
