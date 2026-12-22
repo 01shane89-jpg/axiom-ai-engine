@@ -28,6 +28,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
+from . import doctext
 from .fileio import is_link_or_junction
 from .folders import SKIP_DIRS, VAULT_ID, FolderGrant, FolderRegistry
 
@@ -86,7 +87,7 @@ def split_passages(text: str) -> list[tuple[int, int, str]]:
 
 def _wanted(path: Path) -> bool:
     name = path.name.lower()
-    return path.suffix.lower() in TEXT_EXTENSIONS or name.endswith(".env.example") or name in ("readme", "license", "makefile", "dockerfile")
+    return path.suffix.lower() in TEXT_EXTENSIONS or path.suffix.lower() in doctext.DOC_EXTENSIONS or name.endswith(".env.example") or name in ("readme", "license", "makefile", "dockerfile")
 
 
 class FileIndex:
@@ -209,7 +210,7 @@ class FileIndex:
                         stat = path.stat()
                     except OSError:
                         continue
-                    if stat.st_size > MAX_FILE_BYTES:
+                    if stat.st_size > (doctext.MAX_DOC_BYTES if path.suffix.lower() in doctext.DOC_EXTENSIONS else MAX_FILE_BYTES):
                         skipped += 1
                         continue
                     seen[path.relative_to(root).as_posix()] = (stat.st_mtime, stat.st_size)
@@ -258,6 +259,8 @@ class FileIndex:
 
     @staticmethod
     def _read(path: Path) -> str | None:
+        if path.suffix.lower() in doctext.DOC_EXTENSIONS:
+            return doctext.extract(path)
         try:
             data = path.read_bytes()
         except OSError:
