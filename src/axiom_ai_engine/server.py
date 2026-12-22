@@ -1214,11 +1214,12 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
                     hints = "\n".join(part for part in (hints, services.conversations.memory(chat)) if part)
                 except KeyError:
                     pass
+            started = time.monotonic()
             result = services.stt.transcribe(body.get("audio") or b"", services.settings.load(), prompt=hints)
         except VoiceError as error:
             raise ApiError(400, str(error)) from error
         # Only sizes go in the log: never the recording, never the words.
-        services.audit.record("voice_heard", seconds=result["seconds"], chars=len(result["text"]))
+        services.audit.record("voice_heard", seconds=result["seconds"], chars=len(result["text"]), took_ms=round((time.monotonic() - started) * 1000))
         return result
 
     @route("POST", "/api/voice/warm")
@@ -1226,6 +1227,14 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
         """Start speech recognition ahead of time, so the first thing said in
         conversation mode is not slowed down by loading the speech model."""
         settings = services.settings.load()
+        if settings["voice_tts"] in ("kokoro", "piper"):
+            # Her own voice too: loading it added 2 to 4 seconds to the first answer.
+            def load_voice() -> None:
+                try:
+                    services.tts.synthesize("Hi.", settings)
+                except VoiceError:
+                    pass  # said when she has something to say
+            threading.Thread(target=load_voice, name="warm-voice", daemon=True).start()
         try:
             services.stt.ensure_started(settings)
             # Tiny transcriptions as well: the first one on a graphics card can take half
@@ -1281,7 +1290,9 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
         if face is not None and (not isinstance(face, dict) or not isinstance(face.get("session"), str) or not isinstance(face.get("seq"), int)):
             raise ApiError(400, "face must be {session, seq}.")
         try:
+            started = time.monotonic()
             audio = services.tts.synthesize(str(body.get("text") or ""), settings)
+            services.audit.record("voice_made", chars=len(str(body.get("text") or "")), took_ms=round((time.monotonic() - started) * 1000))
         except VoiceError as error:
             if face:
                 services.face.skip(face["session"], face["seq"])

@@ -223,6 +223,17 @@ def test_voice_flag_reaches_the_turn_through_the_api(app):  # noqa: F811
     assert VOICE_RULES not in holder["client"].calls[0]["messages"][0]["content"]
 
 
+def test_warm_loads_her_voice_too(app, monkeypatch):  # noqa: F811
+    server, services = app[0], app[1]
+    loaded = threading.Event()
+    monkeypatch.setattr(services.stt, "ensure_started", lambda settings: None)
+    monkeypatch.setattr(services.stt, "transcribe", lambda *args, **kwargs: {"text": "", "seconds": 0.6})
+    monkeypatch.setattr(services.tts, "synthesize", lambda text, settings: loaded.set() or b"")
+    services.settings.update({"voice_tts": "kokoro"})
+    assert request(server, "POST", "/api/voice/warm", {})[0] == 200
+    assert loaded.wait(5)
+
+
 def test_warm_needs_speech_setup(app):  # noqa: F811
     server, *_ = app
     status, data, _ = request(server, "POST", "/api/voice/warm", {})
