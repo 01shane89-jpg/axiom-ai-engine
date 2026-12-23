@@ -78,6 +78,42 @@ def mood_for(text: str) -> str:
     return "neutral"
 
 
+# Her full-body gesture per spoken sentence, from its words, the same way as her mood.
+# Most sentences get none: she stands still, as people do for much of what they say.
+GESTURES = ("explain", "emphasis", "question", "concern", "warm", "count")
+_COUNT = re.compile(r"\b(first(ly)?|second(ly)?|third(ly)?|finally|lastly|next|(two|three|four|five) (things|points|reasons|ways|steps|options|issues|items|questions))\b|^\s*(\d+[.)]|[-*•])\s", re.I)
+_EMPHASIS = re.compile(r"\b(really|very|must|important\w*|key|critical\w*|crucial|never|always|definitely|absolutely|exactly|especially|above all)\b", re.I)
+_EXPLAIN = re.compile(r"\b(because|so that|which means|this means|that means|meaning|the reason|that's why|here's|basically|in short|in other words|for example|for instance|works by|how it|the idea)\b", re.I)
+_GREETING = re.compile(r"^\W*(hi|hello|hey|morning|good (morning|afternoon|evening)|thanks|thank you|welcome|selamat)\b", re.I)
+
+
+def gesture_for(text: str) -> str:
+    """Pick her full-body gesture for one spoken piece, or "" to stand still.
+
+    Order: worry, then a question, a greeting or thanks, a list, a stressed point, an
+    explanation. Short asides and plain statements get no gesture.
+    """
+
+    text = str(text or "").strip()
+    if not text:
+        return ""
+    if _CONCERNED.search(text):
+        return "concern"
+    if text.endswith("?"):
+        return "question"
+    if _GREETING.search(text) and _warm(text):
+        return "warm"
+    if len(text) < 25:
+        return ""
+    if _COUNT.search(text):
+        return "count"
+    if text.endswith("!") or _EMPHASIS.search(text):
+        return "emphasis"
+    if _EXPLAIN.search(text):
+        return "explain"
+    return ""
+
+
 def pad_wav_to_frames(data: bytes) -> tuple[bytes, int, int, bytes]:
     """Pad 16-bit PCM WAV audio with silence to a whole number of video frames.
 

@@ -15,8 +15,12 @@ from pathlib import Path
 MAX_PICTURE_BYTES = 8 * 1024 * 1024
 KINDS = {"png": "image/png", "jpg": "image/jpeg", "webp": "image/webp"}
 SLOTS = ("picture", "fullbody")
-# Full-body motion clips, made once on this computer: standing, talking, sitting.
-CLIPS = ("idle", "talk", "sit")
+# Full-body motion clips, made once on this computer: standing and sitting loops, a
+# posture shuffle for each (played now and then while she waits), working at a
+# holographic screen (while she looks things up), a
+# general talking gesture (used for explaining when there is no "explain" clip), and one
+# short gesture per kind of sentence (see face_live.GESTURES).
+CLIPS = ("idle", "shift", "work", "sit", "sit-shift", "talk", "explain", "emphasis", "question", "concern", "warm", "count")
 MAX_CLIP_BYTES = 64 * 1024 * 1024
 
 
@@ -89,7 +93,7 @@ class AvatarStore:
     # ---- full-body clips ----------------------------------------------------------
     def _clip_path(self, name: str) -> Path:
         if name not in CLIPS:
-            raise AvatarError("Unknown clip. Use idle, talk or sit.")
+            raise AvatarError("Unknown clip. Use one of: " + ", ".join(CLIPS) + ".")
         return self.folder / "clips" / f"{name}.mp4"
 
     def clips(self) -> list[str]:

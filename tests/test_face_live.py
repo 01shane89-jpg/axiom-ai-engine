@@ -330,3 +330,30 @@ def test_speech_route_sends_moods_only_when_turned_on(app, runtime, monkeypatch)
         assert sent[-1] == want
     current = json.loads(request(server, "GET", "/api/state")[1])["settings"]
     assert request(server, "POST", "/api/settings", {**current, "avatar_face_moods": 2})[0] == 400
+
+
+def test_gesture_for_picks_by_meaning_and_mostly_none():
+    from axiom_ai_engine.face_live import GESTURES, gesture_for
+    assert gesture_for("Unfortunately the feed failed overnight.") == "concern"
+    assert gesture_for("Do you want me to send it now?") == "question"
+    assert gesture_for("Good morning, Shane.") == "warm"
+    assert gesture_for("First, the port closures in the south are spreading.") == "count"
+    assert gesture_for("There are three things to watch in the north today.") == "count"
+    assert gesture_for("This one is really important for the brief tomorrow.") == "emphasis"
+    assert gesture_for("It slowed down because the card was in silent mode.") == "explain"
+    # Plain statements and short asides: she keeps still.
+    assert gesture_for("The report is in your downloads folder now.") == ""
+    assert gesture_for("Okay.") == ""
+    assert gesture_for("") == ""
+    # Worry wins over a greeting; a no-word stops the greeting smile.
+    assert gesture_for("Hi, sorry, the upload failed.") == "concern"
+    assert {gesture_for(t) for t in ["Thanks!", "Hello there"]} <= set(GESTURES) | {""}
+
+
+def test_speech_route_says_which_gesture(app):  # noqa: F811
+    server, services, *_ = app
+    services.tts.synthesize = lambda text, settings: make_wav(0.3)
+    status, _, headers = request(server, "POST", "/api/voice/speak", {"text": "Do you want the full list?"})
+    assert status == 200 and headers.get("X-Sam-Gesture") == "question"
+    status, _, headers = request(server, "POST", "/api/voice/speak", {"text": "The file is saved."})
+    assert status == 200 and headers.get("X-Sam-Gesture") == ""
