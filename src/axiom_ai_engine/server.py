@@ -133,7 +133,7 @@ LOCKED_ROUTES: list[tuple[str, re.Pattern[str], str]] = [
         ("GET", "/api/avatar", ""),
         ("GET", "/api/avatar/fullbody", ""),
         ("GET", "/api/avatar/mouths", ""),
-        ("GET", "/api/avatar/clips(/(idle|shift|work|sit|sit-shift|talk|explain|emphasis|question|concern|warm|count))?", ""),
+        ("GET", "/api/avatar/clips(/(idle|shift|work|work2|work3|work4|sit|sit-shift|talk|explain|emphasis|question|concern|warm|count))?", ""),
         ("GET", "/api/face/(status|still|idle|frames)", ""),
         ("POST", "/api/face/(start|begin|end|cancel|clock)", ""),
         ("POST", "/api/engine/start", ""),
@@ -843,14 +843,14 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
     def list_avatar_clips(body: dict, query: dict) -> Any:
         return {"clips": services.avatar.clips()}
 
-    @route("GET", "/api/avatar/clips/(?P<name>idle|shift|work|sit|sit-shift|talk|explain|emphasis|question|concern|warm|count)")
+    @route("GET", "/api/avatar/clips/(?P<name>idle|shift|work|work2|work3|work4|sit|sit-shift|talk|explain|emphasis|question|concern|warm|count)")
     def get_avatar_clip(body: dict, query: dict, name: str) -> Any:
         data = services.avatar.clip(name)
         if data is None:
             raise ApiError(404, "No such clip.")
         return RawResponse(data, "video/mp4")
 
-    @route("POST", "/api/avatar/clips/(?P<name>idle|shift|work|sit|sit-shift|talk|explain|emphasis|question|concern|warm|count)")
+    @route("POST", "/api/avatar/clips/(?P<name>idle|shift|work|work2|work3|work4|sit|sit-shift|talk|explain|emphasis|question|concern|warm|count)")
     def set_avatar_clip(body: dict, query: dict, name: str) -> Any:
         try:
             services.avatar.set_clip(name, str(body.get("path") or ""))
@@ -859,7 +859,7 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
         services.audit.record("avatar_clip_set", clip=name)
         return {"clips": services.avatar.clips()}
 
-    @route("DELETE", "/api/avatar/clips/(?P<name>idle|shift|work|sit|sit-shift|talk|explain|emphasis|question|concern|warm|count)")
+    @route("DELETE", "/api/avatar/clips/(?P<name>idle|shift|work|work2|work3|work4|sit|sit-shift|talk|explain|emphasis|question|concern|warm|count)")
     def remove_avatar_clip(body: dict, query: dict, name: str) -> Any:
         services.avatar.remove_clip(name)
         services.audit.record("avatar_clip_removed", clip=name)

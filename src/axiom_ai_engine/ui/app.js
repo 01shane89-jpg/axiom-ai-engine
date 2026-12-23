@@ -2116,7 +2116,7 @@ async function loadBodyPicture() {
   try { const result = await api("GET", "/api/avatar/fullbody"); AxiomSam.setFigure(result.picture); } catch (error) { /* shoulders up only */ }
   await loadBodyClips();
 }
-const CLIP_NAMES = { idle: "standing", shift: "standing shift", work: "working", sit: "sitting", "sit-shift": "sitting shift", talk: "talking", explain: "explaining", emphasis: "stressing", question: "asking", concern: "worried", warm: "greeting", count: "listing" };
+const CLIP_NAMES = { idle: "standing", shift: "standing shift", work: "working", work2: "working 2", work3: "working 3", work4: "working 4", sit: "sitting", "sit-shift": "sitting shift", talk: "talking", explain: "explaining", emphasis: "stressing", question: "asking", concern: "worried", warm: "greeting", count: "listing" };
 async function loadBodyClips(names) {
   try {
     const clips = names || (await api("GET", "/api/avatar/clips")).clips;

@@ -19,10 +19,11 @@ KINDS = {"png": "image/png", "jpg": "image/jpeg", "webp": "image/webp"}
 SLOTS = ("picture", "fullbody")
 # Full-body motion clips, made once on this computer: standing and sitting loops, a
 # posture shuffle for each (played now and then while she waits), working at a
-# holographic screen (while she looks things up), a
+# holographic screen (while she looks things up: up to four different moves, picked at
+# random so she doesn't repeat one), a
 # general talking gesture (used for explaining when there is no "explain" clip), and one
 # short gesture per kind of sentence (see face_live.GESTURES).
-CLIPS = ("idle", "shift", "work", "sit", "sit-shift", "talk", "explain", "emphasis", "question", "concern", "warm", "count")
+CLIPS = ("idle", "shift", "work", "work2", "work3", "work4", "sit", "sit-shift", "talk", "explain", "emphasis", "question", "concern", "warm", "count")
 MAX_CLIP_BYTES = 64 * 1024 * 1024
 MAX_MOUTHS_BYTES = 4 * 1024 * 1024
 
@@ -131,6 +132,8 @@ class AvatarStore:
     #   {"head": [cx, cy, w, angle],          her mouth on the live face's still (angle optional)
     #    "fullbody": [cx, cy, w, angle],      her mouth on the full-body picture
     #    "clips": {"idle": {"fps": 25, "frames": [[cx, cy, w, angle], ...]}, ...}}
+    # A working clip may add "taps": [{"frame": n, "x": px, "y": px}, ...], where her
+    # fingertip touches the code cluster, so its ripples start under her finger.
     # Pixels of that picture or clip; angle in degrees (head roll). Checked strictly:
     # it is only numbers, and anything else makes it unused.
     def mouths(self) -> dict | None:
@@ -170,4 +173,17 @@ def _checked_mouths(data: object) -> dict:
         if not 1 <= fps <= 120:
             continue
         result["clips"][name] = {"fps": fps, "frames": [_numbers(frame, 4) for frame in frames]}
+        # Working clips: where her fingertip touches the code cluster ({frame, x, y} in clip pixels).
+        taps = track.get("taps")
+        if name.startswith("work") and isinstance(taps, list):
+            checked = []
+            for tap in taps[:200]:
+                if not isinstance(tap, dict):
+                    raise ValueError("bad tap")
+                frame = int(_numbers([tap.get("frame")], 1)[0])
+                x, y = _numbers([tap.get("x"), tap.get("y")], 2)
+                if not 0 <= frame < len(frames):
+                    raise ValueError("tap outside the clip")
+                checked.append({"frame": frame, "x": x, "y": y})
+            result["clips"][name]["taps"] = sorted(checked, key=lambda tap: tap["frame"])
     return result

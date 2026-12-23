@@ -225,10 +225,15 @@ const AxiomSam = (() => {
     try { mouths = (await (await call("GET", "/api/avatar/mouths")).json()).mouths || null; } catch (error) { mouths = null; }
   }
   const feather = document.createElement("canvas");
-  function mouthTarget() {
+  // The clip layer showing view.file (during a cross-fade the old clip is still "on").
+  function clipShown() {
     const video = document.querySelector("video[data-sam-clip].on");
-    if (video && video.videoWidth && mouths?.clips?.[view.clip]) {
-      const track = mouths.clips[view.clip];
+    return video && video.videoWidth && view.file && video.src === view.clips[view.file] ? video : null;
+  }
+  function mouthTarget() {
+    const video = clipShown();
+    if (video && mouths?.clips?.[view.file]) {
+      const track = mouths.clips[view.file];
       const index = Math.min(track.frames.length - 1, Math.max(0, Math.floor(video.currentTime * track.fps)));
       return { at: track.frames[index], element: video, width: video.videoWidth, height: video.videoHeight };
     }
@@ -577,7 +582,7 @@ const AxiomSam = (() => {
   const GESTURE_GAP = 2500;            // ms of rest after a gesture before another
   async function setClips(names, pose) {
     for (const url of Object.values(view.clips)) URL.revokeObjectURL(url);
-    view.clips = {}; view.clip = ""; view.pose = pose === "sit" ? "sit" : "stand"; view.once = "";
+    view.clips = {}; view.clip = ""; view.file = ""; view.pose = pose === "sit" ? "sit" : "stand"; view.once = "";
     for (const name of names || []) {
       try { view.clips[name] = URL.createObjectURL(await (await call("GET", `/api/avatar/clips/${name}`)).blob()); } catch (error) { /* left out */ }
     }
@@ -586,23 +591,36 @@ const AxiomSam = (() => {
     pickClip();
   }
   // While she looks something up or works with a tool (and isn't speaking yet), she works
-  // at a holographic screen of her own ("work" clip), standing; it ends when she speaks.
+  // at a holographic screen of her own ("work" clips), standing; it ends when she speaks.
+  // Up to four working moves (work, work2..work4): each plays once and the next is picked
+  // at random, not the same one twice in a row when there is a choice.
+  const WORK = ["work", "work2", "work3", "work4"];
   let workingNow = () => false;
   function workingWhen(probe) { workingNow = probe; }
+  function pickWork() {
+    const all = WORK.filter((name) => view.clips[name]);
+    const choice = all.length > 1 ? all.filter((name) => name !== view.file) : all;
+    return choice[Math.floor(Math.random() * choice.length)] || "";
+  }
   function restName() {
-    if (view.pose === "stand" && view.clips.work && workingNow() && !document.body.classList.contains("sam-speaking")) return "work";
+    if (view.pose === "stand" && WORK.some((name) => view.clips[name]) && workingNow() && !document.body.classList.contains("sam-speaking")) return "work";
     return view.pose === "sit" ? "sit" : "idle";
   }
   function scheduleShift() { view.shiftAt = performance.now() + SHIFT_AFTER[0] + Math.random() * (SHIFT_AFTER[1] - SHIFT_AFTER[0]); }
   function show(name, loop) {
     const figure = document.querySelector(".sam-figure");
-    const url = view.body ? view.clips[name] : "";
-    if (figure) figure.classList.toggle("clips", Boolean(view.body && view.clips[restName()]));
+    const working = name === "work";
+    const file = working ? pickWork() : name;
+    const url = view.body ? view.clips[file] : "";
+    if (figure) figure.classList.toggle("clips", Boolean(view.body && (restName() === "work" || view.clips[restName()])));
     if (!url) return false;
-    view.clip = name;
+    view.clip = name; view.file = file;
     const [a, b] = document.querySelectorAll("video[data-sam-clip]");
     const next = a.classList.contains("on") ? b : a, last = next === a ? b : a;
-    next.onended = loop ? null : () => { view.once = ""; view.gestureEnded = performance.now(); scheduleShift(); show(restName(), true); };
+    if (working) loop = false;  // one move, then the next (or back to rest once she stops)
+    next.onended = loop ? null : working
+      ? () => { if (next.classList.contains("on") && view.clip === "work") { if (restName() === "work") show("work", false); else { scheduleShift(); show(restName(), true); } } }
+      : () => { view.once = ""; view.gestureEnded = performance.now(); scheduleShift(); show(restName(), true); };
     next.src = url; next.loop = loop; next.hidden = false; next.currentTime = 0;
     next.play().then(() => { next.classList.add("on"); last.classList.remove("on"); setTimeout(() => { if (!last.classList.contains("on")) { last.pause(); last.hidden = true; } }, 400); })
       .catch(() => { view.once = ""; });
@@ -610,10 +628,10 @@ const AxiomSam = (() => {
   }
   function pickClip() {
     const figure = document.querySelector(".sam-figure");
-    if (!view.body) { view.clip = ""; view.once = ""; if (figure) figure.classList.remove("clips"); return; }
+    if (!view.body) { view.clip = ""; view.file = ""; view.once = ""; if (figure) figure.classList.remove("clips"); return; }
     if (view.once) return;  // a gesture or shift is playing; it returns to rest itself
     if (view.clip !== restName()) { scheduleShift(); show(restName(), true); }
-    else if (figure) figure.classList.toggle("clips", Boolean(view.clips[restName()]));
+    else if (figure) figure.classList.toggle("clips", Boolean(view.clips[view.file || restName()]));
   }
   // One gesture for the piece that just started playing ("" = none: she keeps still).
   function gesture(name) {
@@ -624,13 +642,28 @@ const AxiomSam = (() => {
     if (clip && show(clip, false)) view.once = clip;
   }
   // While she works: a cluster of ones and zeros turning around her upper body, with a
-  // ripple now and then where her hand taps or swipes through it. Plain 2D canvas, about
+  // ripple where her hand taps or swipes through it. A working clip with tap points (in
+  // mouths.json) starts each ripple under her fingertip at that frame, and the cluster sits
+  // where her hands work; without them the ripples come at random. Plain 2D canvas, about
   // 180 digits at 30 frames a second: a few milliseconds of processor, no graphics memory.
   const CLUSTER = Array.from({ length: 180 }, (_, i) => {
     const y = 1 - (2 * (i + 0.5)) / 180, r = Math.sqrt(1 - y * y), a = i * 2.39996;
     return { x: Math.cos(a) * r, y, z: Math.sin(a) * r, d: (i * 7919) % 2 ? "1" : "0", flip: (i * 104729) % 97 };
   });
   let clusterAt = 0, clusterAlpha = 0, ripples = [], nextRipple = 0;
+  const tapState = { video: null, file: "", frame: -1 };
+  // The working clip on show and its tap points, placed on the cluster canvas (object-fit
+  // contain, top aligned, as the clips are drawn).
+  function clipTaps(box, ratio) {
+    const video = clipShown();
+    const track = view.clip === "work" && video ? mouths?.clips?.[view.file] : null;
+    if (!track?.taps?.length) return null;
+    const shown = video.getBoundingClientRect();
+    const fit = Math.min(shown.width / video.videoWidth, shown.height / video.videoHeight);
+    const left = shown.left - box.left + (shown.width - video.videoWidth * fit) / 2, top = shown.top - box.top;
+    const place = (tap) => ({ x: (left + tap.x * fit) * ratio, y: (top + tap.y * fit) * ratio });
+    return { video, track, frame: Math.floor(video.currentTime * track.fps), place };
+  }
   function drawCluster(now) {
     const canvas = document.querySelector("canvas[data-sam-work]");
     if (!canvas) return;
@@ -649,11 +682,25 @@ const AxiomSam = (() => {
     const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
     const t = calm ? 0 : now / 1000;
     // Around her chest and hands: a little below a third of the way down the figure.
-    const cx = w * 0.5, cy = h * 0.36, rx = w * 0.42, ry = h * 0.14, size = Math.max(8, Math.round(w / 34));
+    const taps = calm ? null : clipTaps(box, ratio);
+    let cx = w * 0.5, cy = h * 0.36;
+    if (taps) {  // centre the cluster where her hands work in this clip
+      const spots = taps.track.taps.map(taps.place);
+      cx = spots.reduce((sum, spot) => sum + spot.x, 0) / spots.length;
+      cy = spots.reduce((sum, spot) => sum + spot.y, 0) / spots.length;
+    }
+    const rx = w * 0.42, ry = h * 0.14, size = Math.max(8, Math.round(w / 34));
     ctx.font = `${size}px ui-monospace, Consolas, monospace`;
     ctx.textAlign = "center"; ctx.textBaseline = "middle";
     const turn = t * 0.5, tilt = 0.35, ct = Math.cos(turn), st = Math.sin(turn), cl = Math.cos(tilt), sl = Math.sin(tilt);
-    if (!calm && now > nextRipple) {  // a tap or swipe through the cluster
+    if (taps) {  // a ripple under her fingertip for each tap point the clip has just passed
+      const fresh = tapState.video !== taps.video || tapState.file !== view.file || taps.frame < tapState.frame;
+      const from = fresh ? taps.frame - 1 : tapState.frame;
+      for (const tap of taps.track.taps) {
+        if (tap.frame > from && tap.frame <= taps.frame) ripples.push({ ...taps.place(tap), at: now });
+      }
+      Object.assign(tapState, { video: taps.video, file: view.file, frame: taps.frame });
+    } else if (!calm && now > nextRipple && !(view.clip === "work" && mouths?.clips?.[view.file]?.taps?.length)) {  // a tap or swipe through the cluster
       ripples.push({ x: cx + (Math.random() - 0.5) * rx, y: cy + (Math.random() - 0.5) * ry * 1.6, at: now });
       nextRipple = now + 900 + Math.random() * 1400;
     }
@@ -711,5 +758,5 @@ const AxiomSam = (() => {
     refresh();
   }
 
-  return { waking, stats: () => ({ ...view.stats }), report: () => view.session && report(view.session), mount, refresh, beginReply, nextPiece, endReply, cancel, ready, follow, caption, setMode, react, live, hide, setFigure, setClips, gesture, workingWhen, body: () => view.body, clip: () => view.clip };
+  return { waking, stats: () => ({ ...view.stats }), report: () => view.session && report(view.session), mount, refresh, beginReply, nextPiece, endReply, cancel, ready, follow, caption, setMode, react, live, hide, setFigure, setClips, gesture, workingWhen, body: () => view.body, clip: () => view.clip, file: () => view.file };
 })();
