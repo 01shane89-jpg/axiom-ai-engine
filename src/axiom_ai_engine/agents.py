@@ -46,6 +46,7 @@ from .mcp import McpError
 from .nmap import GET_NMAP, MAX_MINUTES, NmapError, find_nmap, parse_xml, plan_scan, run_scan, script_catalog
 from .network import NetworkError, run_safety_check
 from .wireshark import GET_WIRESHARK, STREAM_KINDS, VIEWS, WiresharkError, captures_in, check_suffix, find_program, plan_capture, read_capture, run_capture, saved_capture
+from . import factcheck
 from .quotecheck import check_quotes
 from .safety import wrap_untrusted
 from .skills import SkillError, SkillLibrary
@@ -713,6 +714,34 @@ class AgentTeam:
             return text
         self.audit.record("claude_claim_corrected", run_id=run.id, conversation_id=run.conversation_id)
         return f"{text}\n\n{NOT_SENT_NOTE}"
+
+    def _fact_check(self, final: str, messages: list[dict[str, Any]], run: Run) -> str:
+        """Setting fact_check: flag figures in the answer that appear nowhere in what this turn read.
+        The answer is left as written; a short line listing the flags goes after it. The other
+        computer's model, when free, confirms the flags; a private chat never leaves this one."""
+        if not self.settings.get("fact_check") or not final.strip():
+            return final
+        evidence = factcheck.evidence_text(messages, final)
+        flags = factcheck.unsupported(final, evidence)
+        checked_by = "rules"
+        if flags and not run.private and self.second_client is not None:
+            second = self.second_client()
+            if second is not None:
+                try:
+                    flags, checked_by = factcheck.verify(second, flags, evidence), "second_model"
+                except LLMError:
+                    pass
+        self.audit.record("fact_check", run_id=run.id, flags=len(flags), checked_by=checked_by)
+        if not flags:
+            return final
+        run.emit("step", agent="lead", tool="check_facts", ok=True,
+                 summary=f"Checked the figures against what I read: {len(flags)} not found")
+        checked = f"{final}\n\n{factcheck.note(flags)}"
+        for item in reversed(messages):
+            if item.get("role") == "assistant" and item.get("content") == final:
+                item["content"] = checked  # kept, so the next answer doesn't build on them
+                break
+        return checked
 
     def _client(self, run: Run, role: str = "lead") -> Any:
         """The model for the next step. A private chat is never sent to another computer.
@@ -1466,6 +1495,7 @@ def run_turn(team: AgentTeam, run: Run, history: list[dict[str, Any]], text: str
                         break
                 run.emit("step", agent="lead", tool="check_quotes", ok=True, summary=f"Checked the quotes against your messages: {changed} line{'s' if changed != 1 else ''} changed")
                 final = checked
+        final = team._fact_check(final, messages, run)
         run.final = final
         run.emit("final", text=final)
     except LLMError as error:
