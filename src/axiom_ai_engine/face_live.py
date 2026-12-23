@@ -81,10 +81,18 @@ def mood_for(text: str) -> str:
 # Her full-body gesture per spoken sentence, from its words, the same way as her mood.
 # Most sentences get none: she stands still, as people do for much of what they say.
 GESTURES = ("explain", "emphasis", "question", "concern", "warm", "count")
-_COUNT = re.compile(r"\b(first(ly)?|second(ly)?|third(ly)?|finally|lastly|next|(two|three|four|five) (things|points|reasons|ways|steps|options|issues|items|questions))\b|^\s*(\d+[.)]|[-*•])\s", re.I)
+# A list: an ordinal that opens the sentence ("First, ...", not "First Aid Kit"), a
+# numbered or bulleted line, or "three things".
+_COUNT = re.compile(r"^\W*(first(ly)?|second(ly)?|third(ly)?|fourth|finally|lastly|next)\b\s*[,:]|\b(two|three|four|five) (things|points|reasons|ways|steps|options|issues|items|questions)\b|^\W*(\d+[.):]|[-*•])\s", re.I)
+# Worry worth a gesture: bad news itself. Words like "risk", "threat" or "missing" are
+# everyday in intelligence work ("reduces the risk", "threat intelligence") and are left
+# to her face's mood, not her body.
+_CONCERN_GESTURE = re.compile(r"\b(sorry|unfortunately|sadly|i'm afraid|bad news|worr(y|ied|ying)|danger(ous)?|killed|dead|death|died|injur(y|ies|ed)|failed|failure|crash(ed|es)?|urgent|lost)\b", re.I)
 _EMPHASIS = re.compile(r"\b(really|very|must|important\w*|key|critical\w*|crucial|never|always|definitely|absolutely|exactly|especially|above all)\b", re.I)
 _EXPLAIN = re.compile(r"\b(because|so that|which means|this means|that means|meaning|the reason|that's why|here's|basically|in short|in other words|for example|for instance|works by|how it|the idea)\b", re.I)
-_GREETING = re.compile(r"^\W*(hi|hello|hey|morning|good (morning|afternoon|evening)|thanks|thank you|welcome|selamat)\b", re.I)
+_GREETING = re.compile(r"^\W*(hi|hello|hey|morning|good (morning|afternoon|evening|night)|goodnight|night|bye|goodbye|see you|take care|thanks|thank you|welcome|you're welcome|you are welcome|my pleasure|any ?time|no problem|selamat)\b", re.I)
+# Farewells and "you're welcome" are warm even without a warm word in them.
+_FAREWELL = re.compile(r"^\W*(good ?night|night|bye|goodbye|see you|take care|you're welcome|you are welcome|my pleasure|any ?time|no problem)\b", re.I)
 
 
 def gesture_for(text: str) -> str:
@@ -97,11 +105,11 @@ def gesture_for(text: str) -> str:
     text = str(text or "").strip()
     if not text:
         return ""
-    if _CONCERNED.search(text):
+    if _CONCERN_GESTURE.search(text) and not _FAREWELL.search(text):
         return "concern"
     if text.endswith("?"):
         return "question"
-    if _GREETING.search(text) and _warm(text):
+    if _FAREWELL.search(text) or (_GREETING.search(text) and _warm(text)):
         return "warm"
     if len(text) < 25:
         return ""
