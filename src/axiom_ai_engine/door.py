@@ -393,7 +393,7 @@ def make_door_handler(door: Door) -> type[BaseHTTPRequestHandler]:
 
         def _caller(self) -> dict[str, Any]:
             address = people.address()
-            if not people.on() or not address or self._one("Host").lower() not in (address, f"{address}:443") or self.headers.get("Tailscale-Funnel-Request"):
+            if not people.on() or not address or self._one("Host").lower() not in (address, address if ":" in address else f"{address}:443") or self.headers.get("Tailscale-Funnel-Request"):
                 raise DoorError(403, "This only opens over your own Tailscale network.")
             person = people.by_login(self._one("Tailscale-User-Login"))
             if person is None:

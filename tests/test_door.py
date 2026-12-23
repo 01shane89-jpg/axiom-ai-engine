@@ -96,6 +96,19 @@ def test_shut_until_the_owner_opens_it(app):  # noqa: F811
     assert services.door.httpd is None
 
 
+def test_a_port_of_its_own(house):
+    server, services, _, owner, _ = house
+    for bad in (f"{ADDRESS}:8443", f"{ADDRESS}:10000", f"{ADDRESS}:0", f"{ADDRESS}:x"):
+        assert request(server, "POST", "/api/door", {"on": True, "address": bad})[0] == 400
+    assert request(server, "POST", "/api/door", {"on": True, "address": f"{ADDRESS}:8444"})[0] == 200
+    here = {"Host": f"{ADDRESS}:8444", "Origin": f"https://{ADDRESS}:8444"}
+    assert owner.call("GET", "/api/chats", Host=here["Host"])[0] == 200
+    assert owner.call("POST", "/api/chats", {}, **here)[0] == 200
+    # Another page on the same computer, on another port, is another page.
+    assert owner.call("POST", "/api/chats", {}, **{**here, "Origin": f"https://{ADDRESS}"})[0] == 403
+    assert owner.call("GET", "/api/chats")[0] == 403
+
+
 def test_only_listed_people_through_tailscale(house):
     _, services, _, owner, _ = house
     assert owner.call("GET", "/")[0] == 200

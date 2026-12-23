@@ -250,10 +250,12 @@ mode keeps this computer's window locked while you use your phone, and using the
 
 1. Install Tailscale on this computer and give it a plain name such as `sam` in the Tailscale admin
    page **first**: turning on HTTPS writes the name into public certificate records.
-2. Run `tailscale serve --bg --https=443 http://127.0.0.1:8791`. Never use `tailscale funnel` for it.
-3. In Settings > Phones and other people, enter the computer's Tailscale name, press Turn on, and add
+2. Run `tailscale serve --bg --https=8444 http://127.0.0.1:8791`. Use a port of its own, and never
+   `tailscale funnel`, which is public.
+3. In Settings > Phones and other people, enter the computer's Tailscale name with the port
+   (`sam.your-network.ts.net:8444`), press Turn on, and add
    yourself as the owner with the email you use for Tailscale. You get a one-time code.
-4. On the phone, turn on Tailscale, open `https://<that name>`, enter the code and choose a password.
+4. On the phone, turn on Tailscale, open `https://<that name>:8444`, enter the code and choose a password.
    In Safari, Share > Add to Home Screen gives it an icon.
 
 **Before you add a member**, limit what Tailscale lets them reach. A new network allows everything to
@@ -262,7 +264,7 @@ everyone, so replace that rule in the admin page (Access controls), then share o
 ```json
 "grants": [
   {"src": ["autogroup:member"], "dst": ["*"], "ip": ["*"]},
-  {"src": ["autogroup:shared"], "dst": ["*"], "ip": ["tcp:443"]}
+  {"src": ["autogroup:shared"], "dst": ["*"], "ip": ["tcp:8444"]}
 ]
 ```
 

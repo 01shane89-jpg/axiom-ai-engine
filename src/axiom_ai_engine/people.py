@@ -26,7 +26,7 @@ from .fileio import atomic_write_json
 
 ROLES = ("owner", "member")
 LOGIN = re.compile(r"^[^\s@]{1,100}@[^\s@]{1,150}$")
-ADDRESS = re.compile(r"^(?=.{8,253}$)([a-z0-9]([a-z0-9-]*[a-z0-9])?\.){2,}ts\.net$")
+ADDRESS = re.compile(r"^(?=.{8,259}$)([a-z0-9]([a-z0-9-]*[a-z0-9])?\.){2,}ts\.net(:[1-9][0-9]{1,4})?$")
 CODE_LETTERS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"  # no look-alikes
 CODE_SECONDS = 72 * 3600
 SESSION_SECONDS = 30 * 86400
@@ -80,8 +80,12 @@ class People:
 
     def set_up(self, *, on: bool, address: str) -> None:
         address = re.sub(r"^https://", "", str(address or "").strip().lower()).rstrip("/")
+        address = address.removesuffix(":443")
         if address and not ADDRESS.match(address):
-            raise PeopleError("The address is this computer's Tailscale name, like sam.your-network.ts.net.")
+            raise PeopleError("The address is this computer's Tailscale name and port, like sam.your-network.ts.net:8444.")
+        if address.endswith((":8443", ":10000")):
+            # Two of the three ports Tailscale can open to everyone (the third, 443, is the usual one).
+            raise PeopleError("Pick another port, like 8444. Tailscale can open that one to the public internet.")
         if on and not address:
             raise PeopleError("Give this computer's Tailscale name first.")
         with self._lock:
