@@ -189,3 +189,30 @@ def test_writing_a_file_asks_the_index_to_look_again(parts, home, workspace):
     messages = [{"role": "system", "content": "s"}, {"role": "user", "content": "save a note"}]
     team.run_loop("lead", messages, Run("c000000000000"), "lead")
     assert (workspace / "note.md").read_text(encoding="utf-8") == "hello" and pokes == [1]
+
+
+def test_a_plural_in_the_question_still_counts_as_a_match(home, tmp_path):
+    # The index stems ("memories" finds "memory"), but the two-word floor counted only literal substrings,
+    # so a passage the index had found was then thrown away.
+    vault = tmp_path / "vault"
+    write(vault / "note.md", "Sam keeps a memory of each harbour.\n")
+    brain = FileIndex(home, FolderRegistry(home), vault=lambda: str(vault))
+    hits = brain.search("harbours memories", min_terms=2)
+    assert hits and hits[0]["path"] == "note.md"
+
+
+def test_a_linked_long_note_gives_its_best_matching_passage(home, tmp_path):
+    # A map note links to a long manual section: the linked passage should be the one about the question,
+    # not the section's opening lines.
+    vault = tmp_path / "vault"
+    write(vault / "map.md", "Backups and recovery: see [[Section 6]].\n")
+    opening = "Logging overview. " * 80
+    body = "Three primary types of backups exist: full, incremental, and differential.\n"
+    write(vault / "Section 6.md", opening + "\n\n" + "Other words here. " * 70 + "\n\n" + body)
+    brain = FileIndex(home, FolderRegistry(home), vault=lambda: str(vault))
+    hits = brain.search("recovery")
+    assert hits and hits[0]["path"] == "map.md"
+    linked = brain.follow_links(hits, text="what types of backups exist")
+    assert linked and linked[0]["path"] == "Section 6.md"
+    assert "incremental" in linked[0]["text"]
+    assert "incremental" not in brain.follow_links(hits)[0]["text"]  # without the question: opening lines, as before

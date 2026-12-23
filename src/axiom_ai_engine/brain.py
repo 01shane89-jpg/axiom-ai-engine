@@ -64,6 +64,22 @@ def query_terms(text: str, limit: int = 12) -> list[str]:
     return seen
 
 
+def word_stem(word: str) -> str:
+    """A rough English stem, so a question's "memories" still counts as matching "memory" the way the
+    full-text index (porter) already matched it. Only used to count matched terms, never to search."""
+    for suffix, keep in (("ies", "y"), ("ing", ""), ("ed", ""), ("es", ""), ("s", "")):
+        if word.endswith(suffix) and len(word) - len(suffix) >= 3:
+            return word[: len(word) - len(suffix)] + keep
+    return word
+
+
+def matched_terms(terms: list[str], text: str) -> list[str]:
+    """The query terms a passage contains, by whole word or by stem."""
+    lowered = text.lower()
+    stems = {word_stem(word) for word in re.findall(r"[^\W_]{3,}", lowered)}
+    return [term for term in terms if term in lowered or word_stem(term) in stems]
+
+
 def split_passages(text: str) -> list[tuple[int, int, str]]:
     """Split text into passages of about PASSAGE_CHARS, preferring blank lines as breaks.
     Returns (first line, last line, text), lines counted from 1."""
@@ -296,8 +312,7 @@ class FileIndex:
             return []
         results = []
         for folder_id, path, first, last, passage, score in rows:
-            lowered = passage.lower()
-            matched = [term for term in terms if term in lowered]
+            matched = matched_terms(terms, passage)
             if len(matched) < min(min_terms, len(terms)):
                 continue
             results.append({
@@ -308,10 +323,13 @@ class FileIndex:
                 break
         return results
 
-    def follow_links(self, hits: list[dict[str, Any]], limit: int = 2) -> list[dict[str, Any]]:
+    def follow_links(self, hits: list[dict[str, Any]], limit: int = 2, *, text: str = "") -> list[dict[str, Any]]:
         """Notes the found passages link to with [[Note name]] (Obsidian style), one hop.
         A note about a person that links to [[Reels]] brings in the Reels note too, which
-        search alone would miss when the question doesn't use the word."""
+        search alone would miss when the question doesn't use the word. With the question's
+        text, a long linked note gives the passage that best matches the question, not just its
+        opening lines (so a map of links to manual sections lands on the right paragraph)."""
+        terms = query_terms(text)
         if not self.available or not hits:
             return []
         allowed = {grant.id: grant for grant in self.sources()}
@@ -329,11 +347,17 @@ class FileIndex:
                     if len(found) >= limit or folder_id not in allowed:
                         break
                     target = name if name.lower().endswith(".md") else f"{name}.md"
-                    row = db.execute(
+                    rows = db.execute(
                         "SELECT path, start_line, end_line, text FROM passages WHERE folder_id = ? AND (lower(path) = lower(?) OR lower(path) LIKE lower(?)) "
-                        "ORDER BY length(path), start_line LIMIT 1",
+                        "ORDER BY length(path), start_line LIMIT 200",
                         (folder_id, target, f"%/{target}"),
-                    ).fetchone()
+                    ).fetchall()
+                    rows = [item for item in rows if item[0] == rows[0][0]] if rows else []
+                    row = rows[0] if rows else None
+                    if terms and len(rows) > 1:
+                        best = max(len(matched_terms(terms, item[3])) for item in rows)
+                        if best:
+                            row = next(item for item in rows if len(matched_terms(terms, item[3])) == best)
                     if row and (folder_id, row[0]) not in have:
                         have.add((folder_id, row[0]))
                         found.append({

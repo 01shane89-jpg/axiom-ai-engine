@@ -400,7 +400,7 @@ class Services:
         # Only passages that share at least two words with the question (one for a
         # one-word question), so small talk doesn't drag files into the answer.
         passages = self.brain.search(text, limit=3, min_terms=2)
-        return passages + self.brain.follow_links(passages)
+        return passages + self.brain.follow_links(passages, text=text)
 
     # ---- tests (evals.py) ----------------------------------------------------------
     def tests_folder(self) -> Path:

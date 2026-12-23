@@ -889,7 +889,7 @@ class AgentTeam:
             if folder:
                 self.folders.get(folder)  # unknown ids are refused like every other tool
             hits = self.brain.search(str(args.get("query") or ""), folder_ids, limit=6)
-            hits += self.brain.follow_links(hits)
+            hits += self.brain.follow_links(hits, text=str(args.get("query") or ""))
             body = json.dumps(hits, ensure_ascii=False)
             self._budget(run, len(body.encode("utf-8")))
             wrapped, signals = wrap_untrusted("the file brain", body)
