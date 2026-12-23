@@ -1862,8 +1862,11 @@ function beginSpeech() {
   speechQueue.done = runSpeech(voice.speakToken);
 }
 
-// Pieces shorter than this are joined to a neighbour before they are spoken.
-const MIN_PIECE = 40;
+// Pieces shorter than this are joined to a neighbour before they are spoken: about 5 s of
+// her voice. Her face holds back the last ~3 s of a piece until the next one's sound comes,
+// so after a piece under ~4 s she often fell silent for 1-3 s (15 of 21 such joins in the
+// 23 Dec overnight run, 2 of 32 after longer ones).
+const MIN_PIECE = 80;
 function joinShort(pieces) {
   const out = [];
   for (const piece of pieces) {
@@ -1884,10 +1887,11 @@ function addSpeech(text) {
 // The first piece of an answer, cut short so her voice starts quickly (but about 3 s or
 // more: her face needs that much sound before it shows a first frame): after the first
 // sentence, colon or semicolon (answers often open "Here are three tips:"), else at a
-// comma, else at a word near 160 characters.
+// comma, else at a word near 160 characters. Pieces up to 110 characters (~7 s) are left
+// whole: short enough to make quickly.
 function firstSentence(text) {
   text = text || "";
-  if (text.length <= 160) return [text];
+  if (text.length <= 110) return [text];
   const cut = /^(.{40,200}?[.!?:;])\s+(\S.*)$/s.exec(text) || /^(.{50,160}?,)\s+(\S.*)$/s.exec(text);
   if (cut) return [cut[1], cut[2]];
   const space = text.lastIndexOf(" ", 160);
