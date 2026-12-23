@@ -955,6 +955,7 @@ function fillSettings() {
   $("remote_model_url").value = settings.remote_model_url || "";
   $("remote_model_name").value = settings.remote_model_name || "";
   $("remote_frees_gpu").checked = settings.remote_frees_gpu !== false;
+  $("helpers_on_this_computer").checked = settings.helpers_on_this_computer === true;
   $("sealed_vpn").value = settings.sealed_vpn || "";
   $("share_preferences").checked = settings.share_preferences !== false;
   renderShareStatus();
@@ -1097,7 +1098,7 @@ async function saveSettings() {
     external_model: $("external-model").value,
     remote_model_url: $("remote_model_url").value,
     remote_model_name: $("remote_model_name").value,
-    remote_frees_gpu: $("remote_frees_gpu").checked, sealed_vpn: $("sealed_vpn").value,
+    remote_frees_gpu: $("remote_frees_gpu").checked, helpers_on_this_computer: $("helpers_on_this_computer").checked, sealed_vpn: $("sealed_vpn").value,
     share_preferences: $("share_preferences").checked,
     active_model_id: chosen ? chosen.value : state.data.settings.active_model_id,
   };

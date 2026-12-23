@@ -360,3 +360,59 @@ def test_a_tool_call_written_as_text_on_the_last_step_is_not_the_answer(parts, w
     run = Run("c000000000001")
     _finish(make_team(parts, kept, max_steps_per_turn=3), run)
     assert run.final == "Two fixes are left." and len(kept.calls) == 4
+
+
+def _delegating_lead(grant_id):
+    return ScriptedClient([
+        tool_call("delegate", call_id="2", jobs=[{"role": "explorer", "task": f"In folder {grant_id}, read notes.txt."}]),
+        answer("It says hello world."),
+    ])
+
+
+def test_helpers_think_on_the_second_model_when_there_is_one(parts, workspace):
+    registry, *_ = parts
+    grant = registry.add(str(workspace), "read")
+    lead = _delegating_lead(grant.id)
+    second = ScriptedClient([tool_call("read_file", call_id="h1", folder_id=grant.id, path="notes.txt"), answer("notes.txt says hello world.")])
+    team = make_team(parts, lead)
+    team.second_client = lambda: second
+    _finish(team, Run("c000000000000"))
+    assert len(lead.calls) == 2  # the lead's two steps only
+    assert len(second.calls) == 2 and second.calls[0]["messages"][0]["content"].startswith("You are an explorer helper")
+
+
+def test_a_failing_second_model_hands_the_helper_back_to_the_lead_model(parts, workspace):
+    from axiom_ai_engine.llm import LLMError
+
+    class Broken:
+        model = "local"
+
+        def chat(self, *args, **kwargs):
+            raise LLMError("this computer's model stopped")
+
+    registry, *_ = parts
+    grant = registry.add(str(workspace), "read")
+    lead = ScriptedClient([
+        tool_call("delegate", call_id="2", jobs=[{"role": "explorer", "task": f"In folder {grant.id}, read notes.txt."}]),
+        answer("notes.txt says hello world."),  # the helper, on the lead's model
+        answer("It says hello world."),
+    ])
+    team = make_team(parts, lead)
+    team.second_client = lambda: Broken()
+    history = _finish(team, Run("c000000000000"))
+    assert len(lead.calls) == 3
+    assert "hello world" in history[-1]["content"]
+
+
+def test_no_second_model_means_helpers_use_the_lead_model(parts, workspace):
+    registry, *_ = parts
+    grant = registry.add(str(workspace), "read")
+    lead = ScriptedClient([
+        tool_call("delegate", call_id="2", jobs=[{"role": "explorer", "task": f"In folder {grant.id}, read notes.txt."}]),
+        answer("notes.txt says hello world."),
+        answer("It says hello world."),
+    ])
+    team = make_team(parts, lead)
+    team.second_client = lambda: None
+    _finish(team, Run("c000000000000"))
+    assert len(lead.calls) == 3

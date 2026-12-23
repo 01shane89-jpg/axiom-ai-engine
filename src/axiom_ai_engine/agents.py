@@ -39,6 +39,7 @@ from .commands import CommandRequest, CommandRunner
 from .desktop import ASSIST_INTRO, ASSIST_RULES, DESKTOP_SPECS, DESKTOP_TOOLS, USE_COMPUTER_SPEC, Desktop, DesktopError, computer_note
 from .folders import COMPUTER_ID, VAULT_ID, FileTools, FolderError, FolderGrant, FolderRegistry
 from .llm import ChatClient, LLMError
+from .remote import FallbackClient
 from .claude_line import NOT_SENT_NOTE, ClaudeLine, ClaudeLineError, ClaudeRequest, UnsureSend, asks_for_claude, claims_sent, clean_message, claims_remembered, NOT_REMEMBERED_NOTE
 from .plugins import TOOL_PREFIX, PluginBroker, PluginError
 from .mcp import McpError
@@ -534,6 +535,7 @@ class AgentTeam:
         desktop: Desktop | None = None,
         claude: ClaudeLine | None = None,
         system: Callable[[str, str], dict[str, Any]] | None = None,
+        second_client: Callable[[], Any | None] | None = None,
         private_client: Callable[[], Any] | None = None,
         computer: Desktop | None = None,
     ) -> None:
@@ -554,6 +556,8 @@ class AgentTeam:
         self.plugins = plugins
         self._extras: dict[str, Any] | None = None
         self.client = client
+        # second_client: returns a second model for helpers, or None (the usual case).
+        self.second_client = second_client
         self.folders = folders
         self.files = files
         self.commands = commands
@@ -710,13 +714,24 @@ class AgentTeam:
         self.audit.record("claude_claim_corrected", run_id=run.id, conversation_id=run.conversation_id)
         return f"{text}\n\n{NOT_SENT_NOTE}"
 
-    def _client(self, run: Run) -> Any:
-        """The model for the next step. A private chat is never sent to another computer."""
+    def _client(self, run: Run, role: str = "lead") -> Any:
+        """The model for the next step. A private chat is never sent to another computer.
+        Helpers may think on a second model (this computer's own, while the other computer
+        answers the lead); if that one fails, they carry on with the lead's model."""
         if run.private and self.private_client is not None:
             if not run.__dict__.get("private_model"):
                 run.emit("note", agent="lead", text="This chat stays on this computer, so its own model answers.")
                 run.__dict__["private_model"] = self.private_client()
             self.client = run.__dict__["private_model"]
+            return self.client
+        if role in HELPER_ROLES and self.second_client is not None:
+            second = self.second_client()
+            if second is not None:
+                if not run.__dict__.get("second_model_note"):
+                    run.__dict__["second_model_note"] = True
+                    self.audit.record("helpers_on_second_model", run_id=run.id)
+                lead = self.client
+                return FallbackClient(second, lambda: lead, lambda reason: self.audit.record("second_model_failed", run_id=run.id))
         return self.client
 
     # ---- the loop ------------------------------------------------------------------
@@ -734,7 +749,7 @@ class AgentTeam:
                 run.emit("note", agent=agent, text="The start of this chat no longer fits in the model's memory, so the oldest messages were left out. Remembered facts are always kept.")
             run.emit("thinking", agent=agent)
             repair_tool_history(messages)
-            client = self._client(run)
+            client = self._client(run, role)
             # Near the end of the turn the model is told how many steps are left, and on the last step
             # that it must answer now, instead of the turn ending on "I reached my limit". The note goes
             # to this call only, never the history, and sits at the very end, with the same tools as
