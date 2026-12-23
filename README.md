@@ -178,7 +178,14 @@ OpenSSH client, a VPN, about 700 MB of downloads from Debian and about 5 GB of d
 - Every start is from the same clean snapshot; closing throws the visit away. It has no internet
   once this app is closed, or while the app is locked.
 - Use Update about once a week. It updates the clean copy, never one that has been browsing.
-- Sam can open a listed site there but can't read or click in it yet. You do that.
+- Sam can open a listed site there, or any site if you ask for the sealed browser, each time after
+  you allow it. She reads and clicks the page from inside that machine: the page is taken apart in
+  there, and only its text and the names of its buttons and links reach the app, marked as
+  untrusted. Buttons that send, buy, delete, sign in and so on ask first, and so does Enter. Typing
+  there always asks, because a page can read each letter as it is typed. She never types passwords.
+- Once a chat has read a page in there, opening any website in your own browser asks first, in case
+  the page tried to trick her.
+- She can't work in pages inside pages (frames), pictures or file choosers there.
 - The app touches only the machine it made, never your other VirtualBox machines.
 - What it can't promise: a flaw in VirtualBox or the browser could still be used against you, and
   websites see the VPN's address, a Linux browser and anything you type or sign in to.

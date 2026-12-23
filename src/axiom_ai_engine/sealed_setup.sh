@@ -58,18 +58,6 @@ xrandr --size 1280x800 2>/dev/null || true
 done) &
 SH
 chown -R web:web /home/web/.config
-cat > /usr/local/bin/sealed-open <<'SH'
-#!/bin/bash
-# Opens one web address (read from the app) as a new tab in the browser that is running.
-IFS= read -r url
-[[ "$url" =~ ^https?://[[:graph:]]+$ ]] || exit 2
-for _ in $(seq 60); do
-  curl -sf --noproxy '*' -o /dev/null http://127.0.0.1:9222/json/version && break
-  sleep 1
-done
-exec timeout 20 chromium --user-data-dir=/home/web/browser "$url" >/dev/null 2>&1
-SH
-chmod 755 /usr/local/bin/sealed-open
 install -d /etc/lightdm/lightdm.conf.d
 cat > /etc/lightdm/lightdm.conf.d/50-sealed.conf <<'CONF'
 [Seat:*]

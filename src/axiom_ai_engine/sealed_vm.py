@@ -28,6 +28,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+from . import sealed_page
 from .fileio import atomic_write_bytes, atomic_write_json
 from .sealed_net import NetError, SealedProxy, Vpn
 
@@ -43,6 +44,8 @@ UPDATE_DAYS = 7
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 SEED_NAMES = ("user-data", "meta-data", "network-config")  # the first-start disc
 SETUP = Path(__file__).with_name("sealed_setup.sh")
+PAGE = Path(sealed_page.__file__)
+PAGE_BYTES = 400_000  # the most one page step may send back
 
 
 class SealedError(RuntimeError):
@@ -518,10 +521,36 @@ class SealedBrowser:
             if not (self.is_open() and machine.running(vm_id)):
                 self._start(machine, vm_id)
             self._check()
-            self._link.do("sudo -u web env DISPLAY=:0 XAUTHORITY=/home/web/.Xauthority /usr/local/bin/sealed-open", text=url + "\n")
+            self._page_step({"do": "open", "url": url})
         finally:
             self._now = {**self._now, "doing": "", "step": ""}
             self._work.release()
+
+    def page(self, job: dict[str, Any]) -> dict[str, Any]:
+        """One step on the page that shows (see sealed_page.py): read, press, type, keys,
+        scroll or tab. The answer is what a website says: untrusted."""
+        if not self.is_open():
+            raise SealedError("The sealed browser isn't open.")
+        if not self._work.acquire(blocking=False):
+            raise SealedError("The sealed browser is busy. Wait for the current step to finish.")
+        try:
+            self._check()
+            return self._page_step(job)
+        finally:
+            self._work.release()
+
+    def _page_step(self, job: dict[str, Any]) -> dict[str, Any]:
+        code = PAGE.read_text(encoding="utf-8").replace("\r\n", "\n") + f"\nprint(json.dumps(step(json.loads({json.dumps(job)!r}))))\n"
+        told = self._link.do(f"sudo -u web timeout 90 python3 -I - | head -c {PAGE_BYTES}", text=code, timeout=100)
+        try:
+            answer = json.loads(told)
+        except ValueError:
+            answer = None
+        if not isinstance(answer, dict):
+            answer = {"error": "silent"}
+        if "error" in answer:
+            raise SealedError(sealed_page.PROBLEMS.get(str(answer["error"]), sealed_page.PROBLEMS["silent"]))
+        return answer
 
     def _start(self, machine: Any, vm_id: str) -> None:
         self._now = {"doing": "open", "step": "Starting the sealed browser", "error": ""}
