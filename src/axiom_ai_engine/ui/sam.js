@@ -239,6 +239,35 @@ const AxiomSam = (() => {
     }
     return null;
   }
+  // Solid and faded reach of the lip patch, in mouth widths: up stays below her nose (0.22 at the lowest).
+  const PATCH = { side: 0.92, up: 0.40, down: 0.68, solidSide: 0.66, solidUp: 0.24, solidDown: 0.50 };
+  const mask = { canvas: null, w: 0, h: 0 };
+  // Alpha mask: solid inside the inner half-ellipses, smooth fade to zero at the outer ones. Built once per size.
+  function patchMask(w, h) {
+    if (mask.canvas && mask.w === w && mask.h === h) return mask.canvas;
+    const canvas = mask.canvas || document.createElement("canvas");
+    canvas.width = w; canvas.height = h;
+    const ctx = canvas.getContext("2d"), image = ctx.createImageData(w, h), data = image.data;
+    const unit = w / (PATCH.side * 2), cx = w / 2, cy = unit * PATCH.up;
+    for (let j = 0; j < h; j += 1) {
+      const dy = (j + 0.5 - cy) / unit, above = dy < 0;
+      const inY = above ? PATCH.solidUp : PATCH.solidDown, outY = above ? PATCH.up : PATCH.down;
+      for (let i = 0; i < w; i += 1) {
+        const dx = (i + 0.5 - cx) / unit;
+        const dIn = Math.hypot(dx / PATCH.solidSide, dy / inY), dOut = Math.hypot(dx / PATCH.side, dy / outY);
+        let a = 1;
+        if (dOut >= 1) a = 0;
+        else if (dIn > 1) {
+          const t = (1 - 1 / dIn) / (1 / dOut - 1 / dIn);
+          a = 1 - t * t * (3 - 2 * t);
+        }
+        data[(j * w + i) * 4 + 3] = Math.round(a * 255);
+      }
+    }
+    ctx.putImageData(image, 0, 0);
+    Object.assign(mask, { canvas, w, h });
+    return canvas;
+  }
   function drawMouth() {
     const canvas = document.querySelector("canvas[data-sam-mouth]");
     if (!canvas) return;
@@ -263,24 +292,23 @@ const AxiomSam = (() => {
     const [hx, hy, hw, headAngle = 0] = mouths.head;
     const [x0, y0, x1, y1] = view.box;
     const frame = view.lastShown, sx = frame.width / (x1 - x0), sy = frame.height / (y1 - y0);
-    const srcW = hw * 1.9, srcH = hw * 1.35;
-    const outW = Math.ceil(size * 1.9), outH = Math.ceil(size * 1.35);
+    // Patch reach in mouth widths from the mouth centre. It stops above her lips so her nose is kept.
+    const { side, up, down } = PATCH;
+    const srcW = hw * side * 2, srcH = hw * (up + down);
+    const outW = Math.ceil(size * side * 2), outH = Math.ceil(size * (up + down)), mid = (outH * up) / (up + down);
     if (feather.width !== outW || feather.height !== outH) { feather.width = outW; feather.height = outH; }
     const fctx = feather.getContext("2d");
     fctx.globalCompositeOperation = "source-over";
     fctx.clearRect(0, 0, outW, outH);
     try {
-      fctx.drawImage(frame, (hx - srcW / 2 - x0) * sx, (hy - srcH * 0.45 - y0) * sy, srcW * sx, srcH * sy, 0, 0, outW, outH);
+      fctx.drawImage(frame, (hx - srcW / 2 - x0) * sx, (hy - hw * up - y0) * sy, srcW * sx, srcH * sy, 0, 0, outW, outH);
     } catch (error) { return; }
-    const soft = fctx.createRadialGradient(outW / 2, outH * 0.45, 0, outW / 2, outH * 0.45, outW / 2);
-    soft.addColorStop(0, "rgba(0,0,0,1)"); soft.addColorStop(0.72, "rgba(0,0,0,1)"); soft.addColorStop(1, "rgba(0,0,0,0)");
     fctx.globalCompositeOperation = "destination-in";
-    fctx.save(); fctx.translate(outW / 2, outH * 0.45); fctx.scale(1, outH / outW); fctx.translate(-outW / 2, -outH * 0.45);
-    fctx.fillStyle = soft; fctx.fillRect(0, 0, outW, outH * 2); fctx.restore();
+    fctx.drawImage(patchMask(outW, outH), 0, 0);
     ctx.save();
     // Turn by the clip's head roll less the still's own roll, so her lips sit level.
     ctx.translate(x, y); ctx.rotate((((angle || 0) - headAngle) * Math.PI) / 180);
-    ctx.drawImage(feather, -outW / 2, -outH * 0.45);
+    ctx.drawImage(feather, -outW / 2, -mid);
     ctx.restore();
   }
 
