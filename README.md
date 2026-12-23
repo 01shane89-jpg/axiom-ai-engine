@@ -110,6 +110,10 @@ apps and websites, read the window you are in, click, type and scroll in your ow
 - She works apps through Windows UI Automation, the interface screen readers use. No
   screenshots are taken, and most steps don't move your mouse or take the keyboard. When an app
   needs the real mouse or keyboard she waits until you have paused.
+- While she works, the screen has a soft glow around it and she has a pointer of her own, with her
+  name on it, that glides to what she uses. It is only a picture: your clicks go through it and
+  your own mouse stays yours. When she works in a window behind another one, the pointer is fainter
+  and says so. You can turn it off in the assist settings.
 - She asks first before steps that send, post, delete, buy, install, sign in or confirm
   something. You can make her ask before every click. Allowing is always a click, never a spoken
   word. Say "stop", press Stop or Esc to stop her.
@@ -122,7 +126,7 @@ apps and websites, read the window you are in, click, type and scroll in your ow
   starts empty. A site that redirects can still load before she sees where it went; she stops there.
 - Her own website: name one site in the assist settings that she uses with her own sign-in. She
   opens it in a separate browser window with its own profile (Chrome, or Edge if there is no
-  Chrome); you sign her in there once. She stays out of your own windows on that site. Moving
+  Chrome); you sign her in there once. She stays out of your own windows and tabs on that site. Moving
   around and reading there is free; saving, creating, sharing, exporting, deleting and the like
   ask first; the sign-in, account and payment buttons are yours only. A chat in which she used
   it stays on this computer: only this computer's own model answers it, and writing files,

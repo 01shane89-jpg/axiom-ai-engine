@@ -94,6 +94,7 @@ class Backend(Protocol):
     def apps(self) -> list[tuple[str, str]]: ...  # (name, launch id)
     def launch(self, app_id: str) -> None: ...
     def open_url(self, url: str) -> None: ...
+    def spot(self, window: Window, control: Control | None) -> tuple[int, int, bool] | None: ...  # the middle of it on the screen, and whether another window covers it
     # Her own browser window: a separate browser profile, kept in the folder given.
     def own_pid(self, profile: str) -> int: ...  # 0 when it isn't running
     def open_own(self, url: str, profile: str) -> None: ...
@@ -166,8 +167,15 @@ def risk_click(window: Window, control: Control) -> str:
         return "it has no name, so I can't tell what it does"
     if window.app in ASK_ALWAYS_APPS:
         return "it changes this computer's settings"
+    if window.app in BROWSERS and control.kind == "button" and re.fullmatch(r"close(?: tab)?|閉じる|タブを閉じる", name, re.I):
+        return "it may close one of your tabs"
     found = RISKY.search(name) or RISKY_JA.search(name)
     return f"“{found.group(0)}” may not be undoable" if found else ""
+
+
+def lists_tabs(control: Control) -> bool:
+    """The browser's own button that lists every open tab."""
+    return control.kind == "button" and re.fullmatch(r"tab search|search tabs|タブを検索", control.name.strip(), re.I) is not None
 
 
 def risk_own(window: Window, control: Control) -> str:
@@ -251,7 +259,7 @@ class DesktopRequest:
 class Desktop:
     """The checked way in: every tool call goes through here, never straight to the backend."""
 
-    def __init__(self, backend: Backend | None = None, problem: str = "", *, locked: Callable[[], bool] = lambda: False, settings: Callable[[], dict[str, Any]] = dict, own_profile: str = "") -> None:
+    def __init__(self, backend: Backend | None = None, problem: str = "", *, locked: Callable[[], bool] = lambda: False, settings: Callable[[], dict[str, Any]] = dict, own_profile: str = "", overlay: Any = None) -> None:
         self._backend = backend
         self.problem = problem
         self.locked = locked
@@ -268,6 +276,8 @@ class Desktop:
         self._own_profile = own_profile  # where her own browser window keeps its sign-in
         self._private: set[str] = set()  # chats in which she has used her own website
         self._guarding = False
+        self._overlay = overlay  # the glow and her pointer (overlay.py), or None
+        self._shown_for = ""
         self._front = 0
         self._lock = threading.RLock()
 
@@ -295,6 +305,12 @@ class Desktop:
 
     def is_own(self, window: Window) -> bool:
         return bool(self.own_site and window.app in BROWSERS and self._backend and window.pid == self._backend.own_pid(self._own_profile))
+
+    def _own_tab(self, window: Window, control: Control) -> bool:
+        """A tab for her website in one of the person's own browser windows, behind the tab
+        that shows: pressing it would bring up the person's signed-in page."""
+        name = self.own_site.split(".")[0]
+        return bool(name and control.kind == "tab" and window.app in BROWSERS and re.search(rf"(?<![a-z0-9]){re.escape(name)}(?![a-z0-9])", control.name.lower())) and not self.is_own(window)
 
     def _outside_title(self, window: Window) -> str:
         """A title for chats that aren't private: a page can put anything in its title, so
@@ -399,6 +415,8 @@ class Desktop:
                     return f"My own window is only for {own}, and it shows something else now."
             elif own and any(risky_site(line, own) for line in address.splitlines()):
                 return f"That is the person's own signed-in window for {own}. I use my own: open_website https://{own}."
+            elif own and address.lower().startswith("about:blank"):  # a page some other page wrote, like a report
+                return f"I can't tell which website made this page. It could be the person's own {own}, so I'm leaving it alone."
         return "This window is on the person's keep-out list." if any(word in seen for word in words) else ""
 
     def _window(self, window_id: str) -> Window:
@@ -465,6 +483,10 @@ class Desktop:
             raise DesktopError("The window changed since I read it. Call read_window again.")
         if live.password:
             raise DesktopError("That is a password box. Only the person types passwords.")
+        if self.own_site and window.app in BROWSERS and lists_tabs(live):
+            raise DesktopError("That lists all the person's tabs. Use the tabs shown by read_window instead.")
+        if self._own_tab(window, live):
+            raise DesktopError(f"That tab is the person's own {self.own_site}. I use my own window for it.")
         if not live.enabled:
             raise DesktopError(f"“{live.name}” is greyed out right now.")
         return window, live
@@ -514,6 +536,32 @@ class Desktop:
         except DesktopError:
             return {}, ""
 
+    # ---- letting the person see it -----------------------------------------------------
+    def _show(self) -> None:
+        if self._overlay is not None and self.settings().get("assist_show", True):
+            self._shown_for = self._chat
+            self._overlay.show()
+
+    def _point(self, window: Window, control: Control | None = None, *, click: bool = False) -> bool:
+        """Her pointer goes to what she is about to use. Only a picture: no step fails over it.
+        True when another window covers that place."""
+        if self._overlay is None or self._backend is None or not self.settings().get("assist_show", True):
+            return False
+        try:
+            spot = self._backend.spot(window, control)
+            if spot is None and control is not None:  # scrolled out of sight
+                spot, click = self._backend.spot(window, None), False
+        except DesktopError:
+            return False
+        if spot is not None:
+            self._overlay.point(spot[0], spot[1], click=click, covered=spot[2])
+        return spot is not None and spot[2]
+
+    def finish(self, chat: str) -> None:
+        """The answer is there (or was stopped): take the glow and the pointer away."""
+        if self._overlay is not None and self._shown_for == chat:
+            self._overlay.hide()
+
     # ---- the tools -------------------------------------------------------------------
     def call(self, name: str, args: dict[str, Any], approve: Callable[[DesktopRequest], str], stop: threading.Event | None = None) -> tuple[dict[str, Any], str]:
         """Do one step. Returns (result for the model, one line for the person). Text that
@@ -522,7 +570,9 @@ class Desktop:
         if tool is None:
             raise DesktopError(f"Unknown step '{name}'.")
         with self._lock:
-            return tool(self._ready(stop), args, approve, stop)
+            backend = self._ready(stop)
+            self._show()
+            return tool(backend, args, approve, stop)
 
     def _do_list_windows(self, backend: Backend, args: dict[str, Any], approve: Any, stop: Any) -> tuple[dict[str, Any], str]:
         rows, hidden = [], 0
@@ -538,7 +588,10 @@ class Desktop:
         window = self._window(str(args.get("window") or ""))
         self._look_into(window, approve, stop)
         window = self._window(window.id)
+        if approve is not None:  # not for the look at the window in front that comes with a question
+            self._point(window)
         controls, text = backend.read(window)
+        controls = [item for item in controls if not self._own_tab(window, item)]
         find = str(args.get("find") or "").strip().lower()
         if find:
             controls = [item for item in controls if find in f"{item.name} {item.kind}".lower()]
@@ -563,12 +616,16 @@ class Desktop:
         own = self.is_own(window)
         if own and own_blocked(control):
             raise DesktopError(OWN_BLOCKED_TEXT)
+        self._point(window, control)
         what = f"Click the {control.kind} “{control.name[:90]}” in {friendly(window)}"
         self._ask(approve, what, friendly(window), risk_own(window, control) if own else risk_click(window, control))
+        covered = self._point(window, control, click=True)
         self._ready(stop)
         window, control = self._control(str(args.get("control") or ""))  # it may have changed while the person decided
         self._safe_site(control.value)
         backend.press(window, control)
+        if covered:  # the press may have brought its window to the front
+            self._point(window, control)
         return {"ok": True, "note": "Clicked. Read the window again to see what happened."}, f"Clicked “{control.name[:60]}” in {friendly(window)}"
 
     def _do_type_text(self, backend: Backend, args: dict[str, Any], approve: Any, stop: Any) -> tuple[dict[str, Any], str]:
@@ -590,11 +647,14 @@ class Desktop:
         reason = "it replaces what is written there now" if replace and len(control.value.strip()) > 40 else ""
         if window.app in ASK_ALWAYS_APPS:
             reason = "it changes this computer's settings"
+        covered = self._point(window, control)
         shown = text if len(text) <= 600 else text[:600] + "…"
         self._ask(approve, f"Type in “{control.name[:60] or control.kind}” in {friendly(window)}:\n{shown}", friendly(window), reason)
         self._ready(stop)
         window, control = self._control(str(args.get("control") or ""))
         backend.type_text(window, control, text, replace)
+        if covered:
+            self._point(window, control)
         return {"ok": True, "typed_characters": len(text), "note": "Typed, not sent."}, f"Typed {len(text)} characters in {friendly(window)}"
 
     def _do_press_keys(self, backend: Backend, args: dict[str, Any], approve: Any, stop: Any) -> tuple[dict[str, Any], str]:
@@ -615,6 +675,8 @@ class Desktop:
         if window.app in BROWSERS and combo in ASK_KEYS and backend.focused(window) is None:
             backend.bring_to_front(window)  # where the cursor is shows only in front, and Enter may follow a link
         self._check_focus(backend, window)
+        if combo == "ctrl+tab" and self.own_site and window.app in BROWSERS and not own and any(self._own_tab(window, item) for item in backend.read(window)[0]):
+            raise DesktopError(f"The next tab could be the person's own {self.own_site}. Press the tab you want instead.")
         backend.keys(window, combo)
         return {"ok": True}, f"Pressed {combo} in {friendly(window)}"
 
@@ -631,12 +693,14 @@ class Desktop:
         window = self._working_window(args)
         self._look_into(window, approve, stop)
         direction = "up" if args.get("direction") == "up" else "down"
+        self._point(window)
         backend.scroll(window, direction)
         return {"ok": True, "note": "Read the window again to see what is there now."}, f"Scrolled {direction} in {friendly(window)}"
 
     def _do_switch_window(self, backend: Backend, args: dict[str, Any], approve: Any, stop: Any) -> tuple[dict[str, Any], str]:
         window = self._window(str(args.get("window") or ""))
         backend.bring_to_front(window)
+        self._point(window)
         return {"ok": True}, f"Switched to {friendly(window)}"
 
     def _do_open_app(self, backend: Backend, args: dict[str, Any], approve: Any, stop: Any) -> tuple[dict[str, Any], str]:
@@ -768,8 +832,10 @@ def open_desktop(**kwargs: Any) -> Desktop:
     if find_spec("uiautomation") is None:
         return Desktop(None, "To work apps, Sam needs one more part: close the app and run setup.cmd again.", **kwargs)
     from .desktop_windows import WindowsBackend
+    from .overlay import Overlay
 
-    return Desktop(OneThread(WindowsBackend), **kwargs)
+    settings = kwargs.get("settings", dict)
+    return Desktop(OneThread(WindowsBackend), overlay=Overlay(lambda: str(settings().get("assistant_name") or "")), **kwargs)
 
 
 class OneThread:

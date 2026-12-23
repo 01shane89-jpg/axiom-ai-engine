@@ -1127,6 +1127,8 @@ def run_turn(team: AgentTeam, run: Run, history: list[dict[str, Any]], text: str
         run.emit("error", text=run.final)
     finally:
         user_message["content"] = text
+        if team.desktop is not None:
+            team.desktop.finish(run.conversation_id)
         try:
             # Saved before "done": the next message may come at once and needs this one's chat on disk.
             on_done(run, messages[1:])
