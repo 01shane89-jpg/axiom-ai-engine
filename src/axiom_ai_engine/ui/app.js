@@ -1631,7 +1631,7 @@ async function startConversation() {
     convo.over = new TalkOver({
       rate, downsample,
       ask: (sound, start) => apiAudio(`/api/voice/talkover${start ? "?start=1" : ""}`, sound, "application/octet-stream"),
-      hear: async (frames) => (await apiAudio("/api/voice/transcribe", encodeWav(downsample(frames, rate), TARGET_RATE))).text,
+      hear: async (frames) => (await apiAudio(state.conversationId ? `${transcribePath()}&aside=1` : transcribePath(), encodeWav(downsample(frames, rate), TARGET_RATE))).text,
       stop: (frames) => { if (convo.on && convo.phase === "speaking") cutIn(frames, rate); },
     });
   }
@@ -1705,7 +1705,7 @@ function onConvoAudio(frame, rate) {
       if (convo.over.working) { convo.loudRun = 0; convo.over.push(frame, convo.detector.floor); return; }
     }
     if (!voice.audio || voice.audio.paused || !voice.playingSince || Date.now() - voice.playingSince < 600) { convo.loudRun = 0; return; }
-    const loud = SpeechDetector.rms(frame) > Math.max(0.05, convo.detector.floor * 8);
+    const loud = SpeechDetector.rms(frame) > SpeechDetector.overHer(convo.detector.floor);
     convo.loudRun = loud ? convo.loudRun + 1 : 0;
     if (convo.loudRun >= 6) cutIn([frame], rate);
     return;

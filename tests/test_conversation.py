@@ -277,7 +277,25 @@ const clicks = [];
 const keep = (r) => { if (r) clicks.push(r.event); };
 for (let i = 0; i < 3; i++) keep(d2.push(frame(0.2), rate));   // a short click
 for (let i = 0; i < 30; i++) keep(d2.push(frame(0.003), rate));
-out.click = clicks;
+out.click = clicks.slice();
+for (let i = 0; i < 7; i++) keep(d2.push(frame(0.2), rate));   // a quick "ya"
+for (let i = 0; i < 30; i++) keep(d2.push(frame(0.003), rate));
+out.quick = clicks.slice(1);
+// A fan starts up (even sound), then one sentence over it, words with short dips between them.
+const fan = new SpeechDetector({ pauseMs: 800 });
+const heard = [];
+const over = (amp, count) => { for (let i = 0; i < count; i++) { const r = fan.push(frame(amp), rate); if (r) heard.push([r.event, r.frames ? r.frames.length : 0]); } };
+over(0.003, 25);
+over(0.04, 100);           // 4 s of fan alone
+out.fanAlone = heard.slice();
+for (let i = 0; i < 6; i++) { over(0.2, 8); over(0.04, 3); }
+over(0.04, 40);
+out.fanThenTalk = heard.slice(out.fanAlone.length);
+// A long sentence in a quiet room is still talk: it dips between words.
+const long = new SpeechDetector({ pauseMs: 800 }), longEvents = [];
+for (let w = 0; w < 20; w++) for (let i = 0; i < 11; i++) { const r = long.push(frame(i < 8 ? 0.2 : 0.004), rate); if (r) longEvents.push(r.event); }
+out.long = [longEvents, long.speaking];
+out.overHer = [0.004, 0.03].map((floor) => Math.round(SpeechDetector.overHer(floor) * 1000));
 out.noise = [likelyNoise("Thank you.", 900), likelyNoise("Thank you.", 2500), likelyNoise("", 3000), likelyNoise("What's the weather?", 900)];
 out.stop = [isStopPhrase("Stop listening."), isStopPhrase("Please stop listening to the radio")];
 out.sentences = takeSentences("It rained. Then it stopped! And then");
@@ -298,6 +316,13 @@ def test_speech_detector_hears_start_and_end(tmp_path):
     # Lead-in + speech + a little of the pause, not the whole second of quiet.
     assert 1.3 <= out["seconds"] <= 1.8
     assert out["click"] == ["start"]  # too short to send: no "end"
+    # The fan starts a stretch, is taken for what it is, and the sentence over it still ends.
+    assert out["fanAlone"] == [["start", 0]]
+    assert [event for event, _ in out["fanThenTalk"]] == ["start", "end"]
+    assert 1.8 <= out["fanThenTalk"][1][1] * 0.04 <= 3.2
+    assert out["long"] == [["start"], True]
+    assert out["overHer"] == [50, 100]
+    assert out["quick"] == ["start", "end"]
     assert out["noise"] == [True, False, True, False]
     assert out["stop"] == [True, False]
     assert out["sentences"] == [["It rained.", "Then it stopped!"], " And then"]
@@ -342,8 +367,8 @@ const rate = 16000, n = 640;  // 40 ms frames
 const frame = (amp) => { const f = new Float32Array(n); for (let i = 0; i < n; i++) f[i] = amp * Math.sin(i / 3); return f; };
 const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
 
-for (const text of ["The total is 4,512.", "It is forty five.", "38 Sierra Mike Bravo", "Totalnya dua ratus.", "Nomornya nol delapan satu", "Sam.", "I want to go and", "Saya mau pergi karena", "First,", "So...", ""]) assert(soundsUnfinished(text), text);
-for (const text of ["What's the weather in Tokyo?", "Open the report please.", "Selamat pagi, apa kabar?", "There were 12 people in the room"]) assert(!soundsUnfinished(text), text);
+for (const text of ["The total is 4,512.", "It is forty five.", "38 Sierra Mike Bravo", "Totalnya dua ratus.", "Nomornya nol delapan satu", "Sam.", "I want to go and", "Saya mau pergi karena", "First,", "So...", "", "Can you find the report about?", "Let me think.", "Okay, let me see.", "Kalau begitu.", "Tolong carikan laporan tentang."]) assert(soundsUnfinished(text), text);
+for (const text of ["What's the weather in Tokyo?", "Open the report please.", "Selamat pagi, apa kabar?", "Let me think about it tomorrow", "There were 12 people in the room"]) assert(!soundsUnfinished(text), text);
 
 // Talks, pauses, and lets the test say what the model and the speech engine answer.
 async function scene({ done = true, text = "Open the report please.", pauses, live = () => true, judge, slow }) {

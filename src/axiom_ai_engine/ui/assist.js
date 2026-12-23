@@ -265,7 +265,7 @@
     app.over = app.settings.voice_smart_talkover === true && app.settings.voice_barge_in !== false ? new TalkOver({
       rate: ctx.sampleRate, downsample: AssistCore.downsample,
       ask: (sound, start) => call("POST", `/api/voice/talkover${start ? "?start=1" : ""}`, sound, { raw: true, headers: { "Content-Type": "application/octet-stream", "X-Axiom-Background": "1" } }),
-      hear: async (frames) => (await call("POST", "/api/voice/transcribe", wavOf(AssistCore.downsample(frames, ctx.sampleRate)), WAV)).text,
+      hear: async (frames) => (await call("POST", `/api/voice/transcribe${app.chat ? `?conversation=${app.chat}&aside=1` : ""}`, wavOf(AssistCore.downsample(frames, ctx.sampleRate)), WAV)).text,
       stop: (frames, said) => {
         if (!app.listening || !app.doneSpeaking) return;
         if (said && AssistCore.isStop(said, name())) stop();
@@ -307,7 +307,7 @@
         if (app.over.working) { app.loud = 0; app.over.push(frame, app.detector.floor); return; }
       }
       if (Date.now() - app.playingSince < 600) return;
-      app.loud = SpeechDetector.rms(frame) > Math.max(0.05, app.detector.floor * 8) ? app.loud + 1 : 0;
+      app.loud = SpeechDetector.rms(frame) > SpeechDetector.overHer(app.detector.floor) ? app.loud + 1 : 0;
       if (app.loud >= 6) cutIn([frame], rate);
       return;
     }
