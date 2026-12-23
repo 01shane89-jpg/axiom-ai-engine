@@ -260,7 +260,7 @@ const AxiomSam = (() => {
     const x = (left + cx * fit) * ratio, y = (top + cy * fit) * ratio, size = mw * fit * ratio;
     if (size < 4) return;
     // The same area on her live face: the frame covers view.box of her still picture.
-    const [hx, hy, hw] = mouths.head;
+    const [hx, hy, hw, headAngle = 0] = mouths.head;
     const [x0, y0, x1, y1] = view.box;
     const frame = view.lastShown, sx = frame.width / (x1 - x0), sy = frame.height / (y1 - y0);
     const srcW = hw * 1.9, srcH = hw * 1.35;
@@ -278,7 +278,8 @@ const AxiomSam = (() => {
     fctx.save(); fctx.translate(outW / 2, outH * 0.45); fctx.scale(1, outH / outW); fctx.translate(-outW / 2, -outH * 0.45);
     fctx.fillStyle = soft; fctx.fillRect(0, 0, outW, outH * 2); fctx.restore();
     ctx.save();
-    ctx.translate(x, y); ctx.rotate(((angle || 0) * Math.PI) / 180);
+    // Turn by the clip's head roll less the still's own roll, so her lips sit level.
+    ctx.translate(x, y); ctx.rotate((((angle || 0) - headAngle) * Math.PI) / 180);
     ctx.drawImage(feather, -outW / 2, -outH * 0.45);
     ctx.restore();
   }

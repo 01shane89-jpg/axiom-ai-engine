@@ -128,7 +128,7 @@ class AvatarStore:
 
     # ---- where her mouth is, so her live lips can be shown in full body ------------
     # mouths.json, made once on this computer when the clips are made:
-    #   {"head": [cx, cy, w],                 her mouth on the live face's still picture
+    #   {"head": [cx, cy, w, angle],          her mouth on the live face's still (angle optional)
     #    "fullbody": [cx, cy, w, angle],      her mouth on the full-body picture
     #    "clips": {"idle": {"fps": 25, "frames": [[cx, cy, w, angle], ...]}, ...}}
     # Pixels of that picture or clip; angle in degrees (head roll). Checked strictly:
@@ -156,7 +156,8 @@ def _numbers(value: object, count: int) -> list[float]:
 def _checked_mouths(data: object) -> dict:
     if not isinstance(data, dict):
         raise ValueError("not an object")
-    result: dict = {"head": _numbers(data["head"], 3), "clips": {}}
+    head = data["head"]
+    result: dict = {"head": _numbers(head, 4 if isinstance(head, list) and len(head) == 4 else 3), "clips": {}}
     if data.get("fullbody") is not None:
         result["fullbody"] = _numbers(data["fullbody"], 4)
     for name, track in (data.get("clips") or {}).items():

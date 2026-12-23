@@ -159,6 +159,8 @@ def test_mouth_tracks_are_checked_strictly(app):  # noqa: F811
         "clips": {"idle": {"fps": 25, "frames": [[360, 250, 30, 2.5]] * 3}, "evil": {"fps": 25, "frames": [[1, 2, 3, 4]]}}}))
     mouths = call(server, "GET", "/api/avatar/mouths")[1]["mouths"]
     assert mouths["head"] == [290, 370, 60] and list(mouths["clips"]) == ["idle"]
+    (folder / "mouths.json").write_text(json.dumps({"head": [661, 615, 134, -3.65], "clips": {}}))
+    assert call(server, "GET", "/api/avatar/mouths")[1]["mouths"]["head"] == [661, 615, 134, -3.65]
     (folder / "mouths.json").write_text("not json")
     assert call(server, "GET", "/api/avatar/mouths")[1]["mouths"] is None
     assert request(server, "GET", "/api/avatar/mouths", token=False)[0] in (401, 403)
