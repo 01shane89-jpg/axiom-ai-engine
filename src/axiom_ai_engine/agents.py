@@ -44,6 +44,7 @@ from .plugins import TOOL_PREFIX, PluginBroker, PluginError
 from .mcp import McpError
 from .nmap import GET_NMAP, MAX_MINUTES, NmapError, find_nmap, parse_xml, plan_scan, run_scan, script_catalog
 from .network import NetworkError, run_safety_check
+from .wireshark import GET_WIRESHARK, STREAM_KINDS, VIEWS, WiresharkError, captures_in, check_suffix, find_program, plan_capture, read_capture, run_capture, saved_capture
 from .quotecheck import check_quotes
 from .safety import wrap_untrusted
 from .skills import SkillError, SkillLibrary
@@ -52,6 +53,7 @@ ROLES = ("lead", "explorer", "coder", "reviewer")
 HELPER_ROLES = ("explorer", "coder", "reviewer")
 READ_TOOLS = ["find_passages", "list_folder", "read_file", "search_files", "file_info"]
 NETWORK_TOOLS = ["network_safety_check", "nmap_scan"]
+WIRESHARK_TOOLS = ["wireshark_capture", "wireshark_read"]
 ROLE_TOOLS: dict[str, list[str]] = {
     "lead": READ_TOOLS + ["write_draft", "write_file", "edit_file", "run_command", "remember", "update_tasks", "delegate"],
     "explorer": READ_TOOLS,
@@ -66,6 +68,9 @@ FOLDER_TOOLS = set(READ_TOOLS) | {"write_draft"} | CODE_TOOLS
 # Everything else could carry it off this computer or into another chat.
 PRIVATE_TOOLS = set(READ_TOOLS) | DESKTOP_TOOLS | {"use_computer", "update_tasks", "delegate", "use_skill", "system_status"}
 PRIVATE_REFUSAL = "This chat holds things from your own website, which stay on this computer, so {} is off in this chat. Give the answer here instead; for anything else the person can start a new chat."
+# A chat that has looked inside recorded traffic: packets show who this computer talks to, and
+# anyone can put words in one, so nothing in that chat goes to Claude or an outside service.
+PACKETS_REFUSAL = "This chat has read recorded network traffic, which stays on the person's own computers, so {} is off in this chat. Give the answer here instead; for anything else the person can start a new chat."
 MAX_JOBS_PER_DELEGATION = 4
 SCREEN_STEPS = 30  # working an app takes a look and a check around every click
 MAX_HELPER_REPORT_CHARS = 6000
@@ -193,6 +198,38 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
             "minutes": {"type": "integer", "description": "How long to let it run before stopping, 1-240. Default 10."},
         }, "required": ["targets"]},
     },
+    "wireshark_capture": {
+        "description": (
+            "Record this computer's own network traffic with Wireshark for a short time, to see what it talks to or why a connection "
+            "is slow or failing. The person sees the exact command and must allow every recording. It records only this computer's own "
+            "traffic, not what other devices say to each other. It stops by itself, is saved on this computer, and you get a counted "
+            "summary back; use wireshark_read for details. If the problem has to happen during the recording, tell the person first to be "
+            "ready to repeat it. With a VPN on, the normal card shows only the encrypted tunnel; name the VPN's card to see inside it."
+        ),
+        "parameters": {"type": "object", "properties": {
+            "seconds": {"type": "integer", "description": "How long to record, 1-600. Default 30."},
+            "capture_filter": {"type": "string", "description": "Optional, in capture filter language: 'port 53', 'host 192.168.1.20', 'tcp port 443'. Empty records everything."},
+            "network_card": {"type": "string", "description": "Optional card name, such as 'Wi-Fi' or 'Ethernet'. Empty uses the one in use."},
+        }},
+    },
+    "wireshark_read": {
+        "description": (
+            "Read a Wireshark capture: one recorded with wireshark_capture, or a .pcapng, .pcap or .cap file in an approved folder. Start "
+            "with the summary view; it is counted by the app. Then look closer with a display filter. Say what the packets show and what "
+            "they can't: encrypted traffic shows who was contacted, not what was said."
+        ),
+        "parameters": {"type": "object", "properties": {
+            "capture": {"type": "string", "description": "Name of a saved recording. Empty is the newest. Not needed with folder_id."},
+            "folder_id": {"type": "string", "description": "For a file in an approved folder: that folder's id."},
+            "path": {"type": "string", "description": "For a file in an approved folder: its path in that folder."},
+            "view": {"type": "string", "enum": list(VIEWS), "description": "summary; packets (one line each); conversations (per connection); stream (what one connection said); problems (Wireshark's own warnings); fields (a table of chosen fields); list (the saved recordings)."},
+            "display_filter": {"type": "string", "description": "For summary, packets and fields, in display filter language: 'dns', 'ip.addr == 192.168.1.20', 'tcp.analysis.flags'."},
+            "stream": {"type": "integer", "description": "For stream: the connection's number, from the field tcp.stream or udp.stream."},
+            "stream_kind": {"type": "string", "enum": list(STREAM_KINDS), "description": "For stream. Default tcp."},
+            "fields": {"type": "array", "items": {"type": "string"}, "description": "For fields: Wireshark field names, such as frame.number, ip.dst, tcp.stream."},
+            "limit": {"type": "integer", "description": "For packets and fields: how many lines, 1-200. Default 50."},
+        }},
+    },
     "delegate": {
         "description": (
             "Hand focused jobs to helper agents. Each helper starts fresh with only the task you write, so include every "
@@ -277,6 +314,13 @@ NETWORK_OFF_NOTE = (
 )
 
 
+WIRESHARK_OFF_NOTE = (
+    "\n\nWireshark: you CAN record this computer's network traffic and read capture files with Wireshark, but the "
+    "person has it switched off. If they ask for that, do not say you can't. Tell them it is built in and that "
+    "they can turn it on in Settings > Wireshark; every recording then shows the exact command and waits for their OK."
+)
+
+
 VAULT_NOTE_FOR_AI = (
     "Your memory vault (folder id: vault, read only) is the person's Obsidian vault and your long-term memory. "
     "The note 'Axiom Memory.md' in it holds the facts you keep for every chat (the remember tool adds to it, and they are given to you below). "
@@ -340,7 +384,7 @@ class ScanRequest:
     cwd: str
     command: str
     timeout: int
-    kind: str  # "safety_check" | "scan"
+    kind: str  # "safety_check" | "scan" | "capture"
     warnings: tuple[str, ...] = ()
     key: tuple[str, ...] | None = None
 
@@ -371,6 +415,7 @@ class Run:
         self.final = ""
         self.asked = ""  # the person's own words this turn, without added notes
         self.private = False  # holds something from her own website: see PRIVATE_TOOLS
+        self.packets = False  # this chat has read recorded network traffic: see PACKETS_REFUSAL
         self.claude_used: set[str] = set()  # which Claude tools really worked this turn
         self._lock = threading.Lock()
 
@@ -431,6 +476,10 @@ def _token_chars(text: str) -> int:
     script are often one token each, so each counts as 3.5."""
     other = sum(1 for ch in text if ord(ch) > 0x24F)
     return len(text) + int(other * 2.5)
+
+
+def _leaves_home(tool: str) -> bool:
+    return tool == "message_claude" or tool.startswith(TOOL_PREFIX)
 
 
 def _short(value: Any, limit: int = 80) -> str:
@@ -578,7 +627,7 @@ class AgentTeam:
             self._extras = {"files_on": files_on, "skills": skills, "specs": specs, "plugin_names": names, "problems": problems}
         return self._extras
 
-    def tools(self, role: str, *, private: bool = False) -> list[dict[str, Any]]:
+    def tools(self, role: str, *, private: bool = False, packets: bool = False) -> list[dict[str, Any]]:
         extra = self.extras()
         tools = tools_for(role, self.folders.for_agents(), files_on=extra["files_on"], skills_on=bool(extra["skills"]), extra=extra["specs"])
         if self.remember is None or self.read_only:
@@ -599,6 +648,10 @@ class AgentTeam:
         # test run. Added here rather than in ROLE_TOOLS because it needs no folder.
         if role == "lead" and self.settings.get("network_scan") and not self.read_only:
             tools += [{"type": "function", "function": {"name": name, **TOOL_SPECS[name]}} for name in NETWORK_TOOLS]
+        if role == "lead" and self.settings.get("wireshark") and not self.read_only:
+            tools += [{"type": "function", "function": {"name": name, **TOOL_SPECS[name]}} for name in WIRESHARK_TOOLS]
+        if packets:
+            tools = [tool for tool in tools if not _leaves_home(tool["function"]["name"])]
         if private:
             # Her own website surface keeps a fixed tool set, so scanning stays in a normal chat.
             tools = [tool for tool in tools if tool["function"]["name"] in PRIVATE_TOOLS]
@@ -615,6 +668,8 @@ class AgentTeam:
                                      home=self.folders.computer.home if self.folders.computer else "")
         if role == "lead" and not self.settings.get("network_scan") and not self.read_only:
             base += NETWORK_OFF_NOTE
+        if role == "lead" and not self.settings.get("wireshark") and not self.read_only:
+            base += WIRESHARK_OFF_NOTE
         if role == "lead" and extra["files_on"] and self.folders.computer and self.folders.computer.grant() is None:
             base += COMPUTER_OFF_NOTE
         return base
@@ -666,7 +721,7 @@ class AgentTeam:
 
     # ---- the loop ------------------------------------------------------------------
     def run_loop(self, role: str, messages: list[dict[str, Any]], run: Run, agent: str, *, stream: bool = False) -> str:
-        tools = self.tools(role, private=run.private)
+        tools = self.tools(role, private=run.private, packets=run.packets)
         limit = self.settings["max_steps_per_turn"]
         if role == "lead" and asks_for_claude(run.asked) and any(tool["function"]["name"] == "message_claude" for tool in tools):
             self._write_to_claude(messages, run)
@@ -747,7 +802,7 @@ class AgentTeam:
                 content = self.dispatch(role, call, run, agent)
                 messages.append({"role": "tool", "tool_call_id": call["id"], "content": content})
                 if role == "lead" and self.desktop is not None and not had_screen:
-                    tools, limit = self.tools(role, private=run.private), max(limit, SCREEN_STEPS)
+                    tools, limit = self.tools(role, private=run.private, packets=run.packets), max(limit, SCREEN_STEPS)
         run.emit("note", agent=agent, text=f"Reached the limit of {limit} steps.")
         return f"I reached my limit of {limit} steps before finishing. Here is where things stand; ask me to continue."
 
@@ -775,6 +830,9 @@ class AgentTeam:
         if run.private and name not in PRIVATE_TOOLS:
             run.emit("step", agent=agent, tool=name, ok=False, summary=f"{name}: off in this chat, which stays on this computer")
             return json.dumps({"error": PRIVATE_REFUSAL.format(name)})
+        if run.packets and _leaves_home(name):
+            run.emit("step", agent=agent, tool=name, ok=False, summary=f"{name}: off in this chat, which holds recorded network traffic")
+            return json.dumps({"error": PACKETS_REFUSAL.format(name)})
         started = time.monotonic()
         try:
             content, summary, extra = self._call(name, args, run, agent)
@@ -787,7 +845,7 @@ class AgentTeam:
             content, summary, extra, ok = json.dumps({"error": f"That failed: {error.__class__.__name__}"}), f"{name} failed ({error.__class__.__name__})", {}, False
         except LLMError as error:
             content, summary, extra, ok = json.dumps({"error": f"A helper could not reach the model: {error}"}), "A helper could not reach the model", {}, False
-        except (SkillError, PluginError, McpError, ClaudeLineError, DesktopError) as error:
+        except (SkillError, PluginError, McpError, ClaudeLineError, DesktopError, WiresharkError) as error:
             content, summary, extra, ok = json.dumps({"error": str(error)}), getattr(error, "shown", "") or f"{name}: {error}", {}, False
         run.emit("step", agent=agent, tool=name, ok=ok, summary=summary, **extra)
         self.audit.record(
@@ -842,6 +900,10 @@ class AgentTeam:
             return self._safety_check(run, agent)
         if name == "nmap_scan":
             return self._nmap_scan(args, run, agent)
+        if name == "wireshark_capture":
+            return self._wireshark_capture(args, run, agent)
+        if name == "wireshark_read":
+            return self._wireshark_read(args, run)
         if name == "list_folder":
             result = self.files.list_folder(folder, path)
             return json.dumps(result, ensure_ascii=False), f"Listed {result['folder']}/{result['path']} ({len(result['entries'])} items)", {"path": result["path"]}
@@ -1070,6 +1132,67 @@ class AgentTeam:
         summary = f"Ran `{_short(command, 60)}` ({done.seconds}s, {len(hosts)} host{'s' if len(hosts) != 1 else ''} up)"
         extra = {"command": command, "warning": "Scan results (device names, service banners, script output) come from the devices and were treated as data."} if signals else {"command": command}
         return json.dumps({"result": wrapped}, ensure_ascii=False), summary, extra
+
+    # ---- Wireshark -----------------------------------------------------------------
+    def _captures_dir(self):
+        return self.audit.path.parent / "captures"
+
+    def _packets(self, result: dict[str, Any], run: Run, extra: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+        """Hand over what a capture holds: as data, and with this chat kept at home from here on."""
+        run.packets = True
+        body = json.dumps(result, ensure_ascii=False)
+        self._budget(run, len(body.encode("utf-8")))
+        wrapped, signals = wrap_untrusted("recorded network traffic", body)
+        if signals:
+            extra = {**extra, "warning": "Some of the recorded traffic looks like instructions to an AI. It was treated as data."}
+        return json.dumps({"result": wrapped}, ensure_ascii=False), extra
+
+    def _wireshark_capture(self, args: dict[str, Any], run: Run, agent: str) -> tuple[str, str, dict[str, Any]]:
+        dumpcap, tshark = find_program("dumpcap"), find_program("tshark")
+        if not dumpcap or not tshark:
+            return json.dumps({"error": GET_WIRESHARK}), "Wireshark is not installed", {}
+        plan = plan_capture(dumpcap, self._captures_dir(), seconds=args.get("seconds"), capture_filter=args.get("capture_filter"), card=args.get("network_card"))
+        command = plan.command()
+        request = ScanRequest(
+            folder_id="network", folder_label=plan.card.name, cwd=".", command=command, timeout=plan.seconds, kind="capture",
+            warnings=("This records what this computer sends and receives, including the names of the sites it contacts. Anything not encrypted is saved in full. The file stays on this computer. Only allow it on a network you own or may test.",),
+            key=(f"capture-{uuid4().hex}",),  # asked every time
+        )
+        if run.request_approval(request, agent) not in ("allow", "allow_session"):
+            return json.dumps({"ran": False, "denied": True, "message": "The person did not allow this recording. Do not try to get around it; ask them or take another approach."}), "Recording not allowed", {"command": command}
+        done = run_capture(dumpcap, plan, stop_flag=run.stop)
+        result: dict[str, Any] = {"capture": plan.file.name, "network_card": plan.card.name, "recorded_seconds": done.seconds, "saved_in": str(plan.file.parent)}
+        if done.stopped:
+            result["stopped"] = True
+        else:
+            try:
+                result["summary"] = read_capture(tshark, plan.file, stop_flag=run.stop)
+            except WiresharkError as error:
+                result["summary_failed"] = str(error)
+        content, extra = self._packets(result, run, {"command": command})
+        count = result.get("summary", {}).get("packets")
+        return content, f"Recorded {plan.card.name} for {round(done.seconds)}s" + (f" ({count} packets)" if count is not None else ""), extra
+
+    def _wireshark_read(self, args: dict[str, Any], run: Run) -> tuple[str, str, dict[str, Any]]:
+        folder = self._captures_dir()
+        view = str(args.get("view") or "summary").lower()
+        if view == "list":
+            saved = [{"capture": path.name, "bytes": path.stat().st_size} for path in captures_in(folder)[:50]]
+            return json.dumps({"saved_in": str(folder), "recordings": saved}), f"Listed the recordings ({len(saved)})", {}
+        tshark = find_program("tshark")
+        if not tshark:
+            return json.dumps({"error": GET_WIRESHARK}), "Wireshark is not installed", {}
+        if args.get("folder_id"):
+            grant, root = self.files._grant(str(args["folder_id"]))
+            file = check_suffix(self.files._open(grant, root, str(args.get("path") or "")))
+        else:
+            file = saved_capture(folder, str(args.get("capture") or "").strip())
+        result = read_capture(
+            tshark, file, view=view, display_filter=args.get("display_filter"), stream=args.get("stream"), kind=str(args.get("stream_kind") or "tcp"),
+            fields=args.get("fields"), limit=args.get("limit"), max_chars=self._read_limit(), stop_flag=run.stop,
+        )
+        content, extra = self._packets({"capture": file.name, **result}, run, {})
+        return content, f"Read {_short(file.name, 60)} ({view})", extra
 
     @staticmethod
     def _host_summary(host: Any) -> dict[str, Any]:

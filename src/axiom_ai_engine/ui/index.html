@@ -260,6 +260,11 @@
       <label class="check"><input id="network_scan" type="checkbox"> Let Sam check the network and run nmap scans</label>
     </section>
     <section class="card grid">
+      <h3>Wireshark</h3>
+      <p class="hint">Lets Sam record this computer's own network traffic for up to 10 minutes and read capture files, to see what it talks to or why a connection is slow. She shows you the exact command and waits for your Allow before every recording. Recordings stay on this computer. In a chat where she has read one, messages to Claude and plugins are off. Use it only on networks you own or have permission to test. Wireshark is a free program from wireshark.org; Sam never installs it herself.</p>
+      <label class="check"><input id="wireshark" type="checkbox"> Let Sam record and read network traffic with Wireshark</label>
+    </section>
+    <section class="card grid">
       <h3>Assistant</h3>
       <label>Name<input id="assistant_name" type="text" maxlength="40" placeholder="Sam"></label>
       <label>Full name<input id="assistant_full_name" type="text" maxlength="80" placeholder="Axiom Synthetic Analyst Module"></label>
