@@ -143,6 +143,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # One website she uses with her own sign-in, in a browser window of her own, like
     # app.example.com. She then stays out of the person's own windows on that site.
     "assist_own_site": "",
+    # The VPN's network adapter, as Windows names it. The sealed browser (sealed_vm.py) has
+    # internet only through it.
+    "sealed_vpn": "ProtonVPN",
     # Only act on what is said after her name (or right after she answered).
     "assist_need_name": True,
     # A glow around the screen and a pointer of her own while she works other apps.
@@ -322,6 +325,9 @@ def validate_settings(value: dict[str, Any]) -> dict[str, Any]:
     if site and not re.fullmatch(r"(?=.{4,253}$)([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9]", site):
         raise SettingsError("Give her own website as a plain address, like app.example.com.")
     result["assist_own_site"] = site
+    result["sealed_vpn"] = str(result["sealed_vpn"] or "").strip()
+    if len(result["sealed_vpn"]) > 200 or not result["sealed_vpn"].isprintable():
+        raise SettingsError("Give the VPN adapter's name as Windows shows it.")
     return result
 
 
