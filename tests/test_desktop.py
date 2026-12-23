@@ -872,4 +872,5 @@ def test_who_gets_the_screen(app):  # noqa: F811
     assert "use_computer" in names() and DESKTOP_TOOLS <= names(assist=True)
     assert "use_computer" not in names(read_only=True) | names(screen=False)  # test runs and the coding bench never touch it
     services.desktop = Desktop(None, "Assist mode can only work apps on Windows.")
+    assert "This computer" in lead_system(services.make_team(None, settings, None))  # where to switch on all files
     assert "use_computer" not in names() and "only work apps on Windows" in lead_system(services.make_team(None, settings, None))

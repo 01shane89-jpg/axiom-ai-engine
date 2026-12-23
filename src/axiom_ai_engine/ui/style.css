@@ -120,6 +120,8 @@ details.steps > summary { cursor: pointer; padding: 8px 12px; color: var(--muted
 .approval pre { max-height: 45vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .approval h3 { margin: 0 0 6px; font-size: var(--fs-3); }
 .approval .actions { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+.approval.risky { border-color: var(--bad); }
+.approval-warn { margin: 6px 0 0; font-size: var(--fs-3); color: var(--bad); }
 .approval.answered { opacity: .7; border-color: var(--line); background: var(--panel); }
 .changes { border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; }
 .changes li { display: flex; gap: 10px; align-items: center; justify-content: space-between; font-size: var(--fs-2); }

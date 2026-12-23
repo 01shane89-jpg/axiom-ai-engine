@@ -717,17 +717,32 @@ class TurnView {
       try { await api("POST", `/api/runs/${this.runId}/approvals/${event.approval_id}`, { decision }); }
       catch (error) { alertInline(error.message); }
     };
-    const actions = replay
-      ? el("div", { class: "actions" }, el("span", { text: "Expired" }))
-      : el("div", { class: "actions" },
-          el("button", { class: "primary", type: "button", text: event.request_kind === "claude" ? "Send to Claude" : "Allow once", onclick: () => decide("allow") }),
-          ["claude", "desktop", "file"].includes(event.request_kind) ? null : el("button", { type: "button", text: "Allow for this chat", onclick: () => decide("allow_session") }),
-          el("button", { class: "danger", type: "button", text: event.request_kind === "claude" ? "Don't send" : "Deny", onclick: () => decide("deny") }));
-    return el("div", { class: "approval", "data-approval": event.approval_id, role: "group", "aria-label": event.request_kind === "claude" ? "Message to Claude" : "Command approval" },
-      el("h3", { text: event.request_kind === "claude" ? `${assistantName() || "The assistant"} wants to send this to Claude, exactly as written` : event.request_kind === "desktop" ? `OK to do this in ${event.folder}?` : event.request_kind === "file" ? "OK to make this change?" : event.request_kind === "plugin"
-        ? `${event.agent.charAt(0).toUpperCase()}${event.agent.slice(1)} wants to use the ${event.folder} plugin`
-        : `${event.agent.charAt(0).toUpperCase()}${event.agent.slice(1)} wants to run a command in ${event.folder}${event.cwd && event.cwd !== "." ? "/" + event.cwd : ""}` }),
-      el("pre", { text: event.command }), actions);
+    const scan = event.request_kind === "scan" || event.request_kind === "safety_check";
+    const claude = event.request_kind === "claude";
+    const warnings = Array.isArray(event.warnings) ? event.warnings : [];
+    // Risky scans (those that carry a strong warning) aren't offered "allow for this chat":
+    // the person is asked fresh each time. A message to Claude is never carried over either.
+    const risky = warnings.some((text) => /CAN KNOCK|password|lock accounts|probe for weaknesses|internet/i.test(text));
+    const primaryText = claude ? "Send to Claude" : scan ? "Allow this scan" : "Allow once";
+    const buttons = [el("button", { class: "primary", type: "button", text: primaryText, onclick: () => decide("allow") })];
+    if (!claude && !(scan && risky) && !["desktop", "file"].includes(event.request_kind)) buttons.push(el("button", { type: "button", text: "Allow for this chat", onclick: () => decide("allow_session") }));
+    buttons.push(el("button", { class: "danger", type: "button", text: claude ? "Don't send" : "Deny", onclick: () => decide("deny") }));
+    const actions = replay ? el("div", { class: "actions" }, el("span", { text: "Expired" })) : el("div", { class: "actions" }, ...buttons);
+    const name = `${event.agent.charAt(0).toUpperCase()}${event.agent.slice(1)}`;
+    let heading;
+    if (claude) heading = `${assistantName() || "The assistant"} wants to send this to Claude, exactly as written`;
+    else if (event.request_kind === "desktop") heading = `OK to do this in ${event.folder}?`;
+    else if (event.request_kind === "file") heading = "OK to make this change?";
+    else if (event.request_kind === "plugin") heading = `${name} wants to use the ${event.folder} plugin`;
+    else if (event.request_kind === "safety_check") heading = `${name} wants to check ${event.folder}`;
+    else if (event.request_kind === "scan") heading = `${name} wants to run a network scan${event.cwd && event.cwd !== "." ? " on " + event.cwd : ""}`;
+    else heading = `${name} wants to run a command in ${event.folder}${event.cwd && event.cwd !== "." ? "/" + event.cwd : ""}`;
+    const card = el("div", { class: `approval${scan && risky ? " risky" : ""}`, "data-approval": event.approval_id, role: "group", "aria-label": claude ? "Message to Claude" : "Approval" },
+      el("h3", { text: heading }),
+      el("pre", { text: event.command }));
+    for (const warning of warnings) card.append(el("p", { class: "approval-warn", text: warning }));
+    card.append(actions);
+    return card;
   }
 
   async finish(text, replay = false) {
@@ -946,6 +961,7 @@ function fillSettings() {
   $("model_thinking").checked = Boolean(settings.model_thinking);
   $("auto_context").checked = settings.auto_context !== false;
   $("engine_autostart").checked = settings.engine_autostart !== false;
+  $("network_scan").checked = Boolean(settings.network_scan);
   $("self_check").checked = Boolean(settings.self_check);
   $("self_improve").checked = settings.self_improve !== false;
   $("self_check_hour").value = settings.self_check_hour ?? 3;
@@ -1085,6 +1101,7 @@ async function saveSettings() {
   body.model_thinking = $("model_thinking").checked;
   body.auto_context = $("auto_context").checked;
   body.engine_autostart = $("engine_autostart").checked;
+  body.network_scan = $("network_scan").checked;
   body.self_check = $("self_check").checked;
   body.self_improve = $("self_improve").checked;
   body.self_check_hour = Number($("self_check_hour").value);

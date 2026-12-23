@@ -60,6 +60,78 @@ def _kill_tree(process: subprocess.Popen) -> None:
         pass
 
 
+@dataclass
+class Finished:
+    exit_code: int
+    timed_out: bool
+    stopped: bool
+    seconds: float
+    output: str
+    truncated: bool
+
+
+def run_process(
+    command: str | list[str],
+    *,
+    cwd: str | None = None,
+    shell: bool = False,
+    timeout: float = DEFAULT_TIMEOUT,
+    stop_flag: threading.Event | None = None,
+    max_bytes: int = MAX_OUTPUT_BYTES,
+    errors_to_output: bool = True,
+) -> Finished:
+    """Run one program with no input, no secrets in its environment and no window, and
+    end it (with everything it started) on time-out or when the person presses Stop."""
+    kwargs: dict = {
+        "cwd": cwd,
+        "shell": shell,
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.STDOUT if errors_to_output else subprocess.DEVNULL,
+        "env": safe_environment(),
+    }
+    if sys.platform == "win32":
+        kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    else:
+        kwargs["start_new_session"] = True
+    started = time.monotonic()
+    process = subprocess.Popen(command, **kwargs)
+    chunks: list[bytes] = []
+    size = 0
+    truncated = False
+
+    def reader() -> None:
+        nonlocal size, truncated
+        assert process.stdout is not None
+        for block in iter(lambda: process.stdout.read(4096), b""):
+            if size < max_bytes:
+                keep = block[: max_bytes - size]
+                chunks.append(keep)
+                size += len(keep)
+                if len(keep) < len(block):
+                    truncated = True
+            else:
+                truncated = True
+
+    thread = threading.Thread(target=reader, daemon=True)
+    thread.start()
+    timed_out = stopped = False
+    while process.poll() is None:
+        if time.monotonic() - started > timeout:
+            timed_out = True
+            _kill_tree(process)
+            break
+        if stop_flag is not None and stop_flag.is_set():
+            stopped = True
+            _kill_tree(process)
+            break
+        time.sleep(0.05)
+    process.wait(timeout=30)
+    thread.join(timeout=5)
+    output = b"".join(chunks).decode("utf-8", errors="replace")
+    return Finished(process.returncode, timed_out, stopped, round(time.monotonic() - started, 2), output, truncated)
+
+
 class CommandRunner:
     def __init__(self, files: FileTools) -> None:
         self.files = files
@@ -89,60 +161,14 @@ class CommandRunner:
         if decision not in ("allow", "allow_session"):
             return {"ran": False, "denied": True, "message": "The person did not allow this command. Do not try to get around that; ask them or take another approach."}
 
-        kwargs: dict = {
-            "cwd": str(cwd),
-            "shell": True,
-            "stdin": subprocess.DEVNULL,
-            "stdout": subprocess.PIPE,
-            "stderr": subprocess.STDOUT,
-            "env": safe_environment(),
-        }
-        if sys.platform == "win32":
-            kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        else:
-            kwargs["start_new_session"] = True
-        started = time.monotonic()
-        process = subprocess.Popen(command, **kwargs)
-        chunks: list[bytes] = []
-        size = 0
-        truncated = False
-
-        def reader() -> None:
-            nonlocal size, truncated
-            assert process.stdout is not None
-            for block in iter(lambda: process.stdout.read(4096), b""):
-                if size < MAX_OUTPUT_BYTES:
-                    keep = block[: MAX_OUTPUT_BYTES - size]
-                    chunks.append(keep)
-                    size += len(keep)
-                    if len(keep) < len(block):
-                        truncated = True
-                else:
-                    truncated = True
-
-        thread = threading.Thread(target=reader, daemon=True)
-        thread.start()
-        timed_out = stopped = False
-        while process.poll() is None:
-            if time.monotonic() - started > timeout:
-                timed_out = True
-                _kill_tree(process)
-                break
-            if stop_flag is not None and stop_flag.is_set():
-                stopped = True
-                _kill_tree(process)
-                break
-            time.sleep(0.05)
-        process.wait(timeout=30)
-        thread.join(timeout=5)
-        output = b"".join(chunks).decode("utf-8", errors="replace")
+        done = run_process(command, cwd=str(cwd), shell=True, timeout=timeout, stop_flag=stop_flag)
         return {
             "ran": True,
-            "exit_code": process.returncode,
-            "timed_out": timed_out,
-            "stopped": stopped,
-            "seconds": round(time.monotonic() - started, 2),
-            "output": output,
-            "output_truncated": truncated,
+            "exit_code": done.exit_code,
+            "timed_out": done.timed_out,
+            "stopped": done.stopped,
+            "seconds": done.seconds,
+            "output": done.output,
+            "output_truncated": done.truncated,
             "cwd": request.cwd,
         }
