@@ -227,15 +227,18 @@ class ConversationStore:
             items.append(item)
         return sorted(items, key=lambda item: item["updated_at"], reverse=True)
 
-    def save_turn(self, conversation_id: str, turn: dict[str, Any], history: list[dict[str, Any]], *, private: bool = False) -> None:
+    def save_turn(self, conversation_id: str, turn: dict[str, Any], history: list[dict[str, Any]], *, private: bool = False, packets: bool = False) -> None:
         """private: this chat holds something from her own website (agents.PRIVATE_TOOLS). It
-        stays private for good; nothing in the page can turn that off."""
+        stays private for good; nothing in the page can turn that off.
+        packets: this chat has read recorded network traffic (agents.PACKETS_REFUSAL), also for good."""
         with self._lock:
             conversation = self.get(conversation_id)
             conversation["turns"].append(turn)
             conversation["history"] = history
             if private:
                 conversation["private"] = True
+            if packets:
+                conversation["packets"] = True
             if not conversation.get("title_set") and conversation.get("title") in ("New chat", "") and turn.get("user"):
                 conversation["title"] = turn["user"].strip().splitlines()[0][:60] or "Chat"
             conversation["updated_at"] = datetime.now(timezone.utc).isoformat()

@@ -77,6 +77,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # default. Every scan shows the exact command and waits for the person's Allow, and the
     # risky ones (password, exploit, crash) pause and explain and are asked every time.
     "network_scan": False,
+    # Let Sam record this computer's own network traffic with Wireshark and read capture files
+    # (wireshark.py). Off by default. Every recording shows the exact command and waits for Allow.
+    "wireshark": False,
     # How much her face shows the mood of what she says (0 = today's calm face, 1 = full).
     "avatar_face_moods": 0.5,
     # How she rests in full body: "stand" (talks with a gesture) or "sit".
@@ -253,6 +256,8 @@ def validate_settings(value: dict[str, Any]) -> dict[str, Any]:
         raise SettingsError("avatar_face must be true or false.")
     if not isinstance(result["network_scan"], bool):
         raise SettingsError("network_scan must be true or false.")
+    if not isinstance(result["wireshark"], bool):
+        raise SettingsError("wireshark must be true or false.")
     runtime = str(result.get("avatar_face_runtime") or "").strip().strip('"')
     if len(runtime) > 1024 or "\x00" in runtime:
         raise SettingsError("avatar_face_runtime is not a valid path.")

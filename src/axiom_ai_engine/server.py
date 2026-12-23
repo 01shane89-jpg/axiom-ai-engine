@@ -627,6 +627,7 @@ class Services:
                 raise ApiError(409, "This chat is still working. Wait for it or press Stop.")
             run = Run(conversation_id)
             run.private = bool(conversation.get("private"))
+            run.packets = bool(conversation.get("packets"))
             self.runs[run.id] = run
             self.active_by_conversation[conversation_id] = run.id
         client = self.model_client(settings)
@@ -649,7 +650,7 @@ class Services:
         def on_done(finished: Run, history: list[dict[str, Any]]) -> None:
             steps = [event for event in finished.events if event["type"] in ("step", "note", "tasks", "helper_started", "helper_finished", "approval_needed", "approval_answered", "error")]
             turn = {"run_id": finished.id, "user": text, "final": finished.final, "events": steps}
-            self.conversations.save_turn(conversation_id, turn, _compact_history(history), private=finished.private)
+            self.conversations.save_turn(conversation_id, turn, _compact_history(history), private=finished.private, packets=finished.packets)
             self.audit.record("turn_finished", run_id=finished.id, conversation_id=conversation_id, stopped=finished.stop.is_set())
 
         language = self.turn_language.pop(conversation_id, None) if voice else None
@@ -712,7 +713,7 @@ class Services:
                 team._trim(messages)
                 prime = getattr(client, "prime", None)
                 if prime is not None:
-                    prime(messages, team.tools("lead", private=private))
+                    prime(messages, team.tools("lead", private=private, packets=bool(conversation.get("packets"))))
             except Exception:  # a warm-up must never get in the way
                 pass
 

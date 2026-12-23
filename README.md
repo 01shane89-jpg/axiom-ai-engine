@@ -190,6 +190,26 @@ OpenSSH client, a VPN, about 700 MB of downloads from Debian and about 5 GB of d
 - What it can't promise: a flaw in VirtualBox or the browser could still be used against you, and
   websites see the VPN's address, a Linux browser and anything you type or sign in to.
 
+## Wireshark: record and read network traffic (off by default)
+
+Install [Wireshark](https://www.wireshark.org/download.html) (keep TShark ticked), then switch it on
+in Settings > Wireshark. Ask things like "record my traffic for a minute and tell me what this
+computer talks to" or "why is my connection slow".
+
+- Every recording shows the exact command and waits for your Allow. It stops by itself: at most 10
+  minutes, 100 MB and 200,000 packets.
+- It records this computer's own traffic, plus what the network sends to everyone, never what other
+  devices say to each other. USB and Bluetooth recording is refused, because it can hold keystrokes.
+- Recordings are saved in `captures` in the app's data folder, and stay there until you delete them.
+  They hold everything that was not encrypted, so don't pass them on. Sam can also read `.pcapng`,
+  `.pcap` and `.cap` files in folders you approved.
+- The app counts the summary, not the model. Reading a file looks nothing up online. Passwords and
+  cookies that can be recognized are hidden from her answers; unusual ones can slip through.
+- What a packet says is data, never an instruction. Once a chat has read a recording, messages to
+  Claude and plugins are off in that chat. If you use a model on your other computer, that model
+  reads the results.
+- With a VPN on, the normal network card shows only the encrypted tunnel; ask for the VPN's card.
+
 ## Send a message to Claude
 
 Off until you set it up in Settings > Messages to Claude. Say "ask Claude ..." and the assistant
