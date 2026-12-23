@@ -216,6 +216,14 @@
       <p class="hint">Uses a small file in your memory vault, which OneDrive copies between computers. The newest change wins. It never holds the model key, addresses, model files, graphics-card or face settings, or folders.</p>
       <p id="share-status" class="hint" role="status"></p>
     </section>
+    <section class="card" id="sealed-card">
+      <h3>Sealed browser for high-risk websites</h3>
+      <p class="hint">A small separate machine in VirtualBox. Nothing is shared with Windows, it can't reach your home network, and it has internet only while your VPN is on. Closing it throws away everything from the visit. Websites on the high-risk list open here and nowhere else.</p>
+      <label>VPN adapter name<input id="sealed_vpn" type="text" autocomplete="off" placeholder="ProtonVPN"></label>
+      <label id="sealed-url-row" hidden>Website<input id="sealed-url" type="text" autocomplete="off" placeholder="https://…"></label>
+      <span class="row" id="sealed-buttons"></span>
+      <p id="sealed-status" class="hint" role="status"></p>
+    </section>
     <section class="card" id="claude-card">
       <h3>Messages to Claude</h3>
       <p class="hint">Say "tell Claude…" or "ask Claude…". You see the exact words and send them yourself, every time. Only those words leave this computer. A message from Sam never counts as your approval. Off while Sam is locked.</p>
@@ -438,5 +446,6 @@
 <script src="/sam.js"></script>
 <script src="/app.js"></script>
 <script src="/claude.js"></script>
+<script src="/sealed.js"></script>
 </body>
 </html>
