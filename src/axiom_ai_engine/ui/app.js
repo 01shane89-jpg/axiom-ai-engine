@@ -1867,33 +1867,42 @@ function beginSpeech() {
 // so after a piece under ~4 s she often fell silent for 1-3 s (15 of 21 such joins in the
 // 23 Dec overnight run, 2 of 32 after longer ones).
 const MIN_PIECE = 80;
+// Never joined past MAX_PIECE, so a long piece cut in two stays cut.
 function joinShort(pieces) {
   const out = [];
+  const fits = (a, b) => a.length + 1 + b.length <= MAX_PIECE;
   for (const piece of pieces) {
-    if (out.length && out[out.length - 1].length < MIN_PIECE) out[out.length - 1] += ` ${piece}`;
+    const last = out[out.length - 1];
+    if (last !== undefined && last.length < MIN_PIECE && fits(last, piece)) out[out.length - 1] += ` ${piece}`;
     else out.push(piece);
   }
-  if (out.length > 1 && out[out.length - 1].length < MIN_PIECE) out.splice(-2, 2, `${out[out.length - 2]} ${out[out.length - 1]}`);
+  const end = out.length - 1;
+  if (end > 0 && out[end].length < MIN_PIECE && fits(out[end - 1], out[end])) out.splice(-2, 2, `${out[end - 1]} ${out[end]}`);
   return out;
 }
 
-// Pieces longer than this are split at a sentence end, else a comma: a long piece takes
-// longer to make than the short one before it lasts, so she fell silent just before most
-// long pieces (5 of the last 6 pauses in the 23 Dec overnight run, pieces of 138-216 chars).
-const MAX_PIECE = 130;
+// Pieces longer than this are cut in two near the middle: a long piece takes longer to
+// make than the short one before it lasts, so she fell silent just before most long pieces
+// (5 of the last 6 pauses in the 23 Dec overnight run, pieces of 138-216 chars). Cuts go at
+// a sentence end, else a comma or dash, else before "and", "or", "which" or "because", with
+// at least MIN_HALF characters each side.
+const MAX_PIECE = 130, MIN_HALF = 60;
 function splitLong(pieces) {
   const out = [];
-  for (const piece of pieces) {
-    if (piece.length <= MAX_PIECE) { out.push(piece); continue; }
-    const parts = piece.split(/(?<=[.!?;:])\s+/).flatMap((part) => (part.length > MAX_PIECE ? part.split(/(?<=,)\s+/) : [part]));
-    // Put the parts back together into pieces of up to MAX_PIECE, none shorter than MIN_PIECE.
-    let current = "";
-    for (const part of parts) {
-      if (current && current.length >= MIN_PIECE && current.length + 1 + part.length > MAX_PIECE) { out.push(current); current = part; }
-      else current = current ? `${current} ${part}` : part;
+  const cut = (piece) => {
+    if (piece.length <= MAX_PIECE) { out.push(piece); return; }
+    const middle = piece.length / 2;
+    for (const mark of [/[.!?;:](?=\s)/g, /[,\u2013\u2014](?=\s)|\s-(?=\s)/g, /\s(?=(?:and|or|which|because)\s)/gi]) {
+      let best = -1;
+      for (const found of piece.matchAll(mark)) {
+        const at = found.index + found[0].length;
+        if (at >= MIN_HALF && piece.length - at >= MIN_HALF && (best < 0 || Math.abs(at - middle) < Math.abs(best - middle))) best = at;
+      }
+      if (best > 0) { cut(piece.slice(0, best).trim()); cut(piece.slice(best).trim()); return; }
     }
-    if (current) out.push(current);
-  }
+    out.push(piece);  // nowhere sensible to cut
+  };
+  for (const piece of pieces) cut(piece);
   return out;
 }
 
@@ -1973,8 +1982,9 @@ async function runSpeech(token) {
         const [opening, rest] = firstSentence(chunks[0]);
         // A short leftover spoken on its own brings back the pause (her face holds back its
         // last ~3 s): join it to the next piece, or don't cut when there is none yet.
+        // (never past MAX_PIECE: then the opening stays whole).
         if (rest && rest.length < MIN_PIECE) {
-          if (chunks.length > 1) chunks.splice(0, 2, opening, `${rest} ${chunks[1]}`);
+          if (chunks.length > 1 && rest.length + 1 + chunks[1].length <= MAX_PIECE) chunks.splice(0, 2, opening, `${rest} ${chunks[1]}`);
         } else if (rest) chunks.splice(0, 1, opening, rest);
       }
       const chunk = chunks.shift();
