@@ -212,3 +212,15 @@ def test_off_note_absent_in_test_runs(parts):
     team.settings["network_scan"] = False
     team.read_only = True
     assert "Settings > Network scanning" not in team.prompt("lead")
+
+
+def test_refused_option_is_explained_and_the_answer_goes_on(parts, monkeypatch):
+    monkeypatch.setattr(agents, "find_nmap", lambda: "/usr/bin/nmap")
+    monkeypatch.setattr(agents, "script_catalog", lambda nmap: {})
+    client = ScriptedClient([tool_call("nmap_scan", options="-oN x", targets="192.168.1.5"), answer("Without that option, then.")])
+    run = Run("c1")
+    history = finish(team_on(parts, client), run)
+    tool_result = json.loads(next(item["content"] for item in history if item.get("role") == "tool"))
+    assert "-oN is not needed" in tool_result["error"]
+    assert run.final == "Without that option, then."
+    assert not events_of(run, "approval_needed")
