@@ -322,7 +322,7 @@ def test_speech_route_sends_moods_only_when_turned_on(app, runtime, monkeypatch)
     server, services, holder = app
     sent = []
     monkeypatch.setattr(services.face, "feed", lambda session, seq, audio, mood="", strength=0.0: sent.append((mood, strength)) or (audio, 0, 1))
-    monkeypatch.setattr(services.tts, "synthesize", lambda text, settings: make_wav(0.2))
+    monkeypatch.setattr(services.tts, "synthesize", lambda text, settings, language=None: make_wav(0.2))
     for strength, want in ((0.5, ("question", 0.5)), (0.0, ("", 0.0))):
         current = json.loads(request(server, "GET", "/api/state")[1])["settings"]
         assert request(server, "POST", "/api/settings", {**current, "avatar_face_moods": strength})[0] == 200
