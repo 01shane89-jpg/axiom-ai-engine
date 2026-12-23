@@ -132,6 +132,9 @@ class AvatarStore:
     #   {"head": [cx, cy, w, angle],          her mouth on the live face's still (angle optional)
     #    "fullbody": [cx, cy, w, angle],      her mouth on the full-body picture
     #    "clips": {"idle": {"fps": 25, "frames": [[cx, cy, w, angle], ...]}, ...}}
+    # A clip frame may add a 5th number: her nose's height above the mouth centre in mouth
+    # widths, so the lip patch stops under her nose. A clip may add "gain": [r, g, b],
+    # a colour match for the patch (each 0.5 to 2).
     # A working clip may add "taps": [{"frame": n, "x": px, "y": px}, ...], where her
     # fingertip touches the code cluster, so its ripples start under her finger.
     # Pixels of that picture or clip; angle in degrees (head roll). Checked strictly:
@@ -156,6 +159,15 @@ def _numbers(value: object, count: int) -> list[float]:
     return numbers
 
 
+def _frame(value: object) -> list[float]:
+    """One clip frame: [cx, cy, w, angle], or with her nose height above the mouth
+    centre (in mouth widths) as a 5th number."""
+    numbers = _numbers(value, 5 if isinstance(value, list) and len(value) == 5 else 4)
+    if len(numbers) == 5 and not 0 < numbers[4] <= 2:
+        raise ValueError("bad nose height")
+    return numbers
+
+
 def _checked_mouths(data: object) -> dict:
     if not isinstance(data, dict):
         raise ValueError("not an object")
@@ -172,7 +184,13 @@ def _checked_mouths(data: object) -> dict:
         fps = float(track.get("fps") or 25)
         if not 1 <= fps <= 120:
             continue
-        result["clips"][name] = {"fps": fps, "frames": [_numbers(frame, 4) for frame in frames]}
+        result["clips"][name] = {"fps": fps, "frames": [_frame(frame) for frame in frames]}
+        # Optional colour match for her live lips over this clip: red, green, blue gains.
+        if track.get("gain") is not None:
+            gain = _numbers(track["gain"], 3)
+            if any(not 0.5 <= item <= 2 for item in gain):
+                raise ValueError("bad gain")
+            result["clips"][name]["gain"] = gain
         # Working clips: where her fingertip touches the code cluster ({frame, x, y} in clip pixels).
         taps = track.get("taps")
         if name.startswith("work") and isinstance(taps, list):
