@@ -212,7 +212,77 @@ const AxiomSam = (() => {
     return -1;
   }
   // Her live face is on screen: in her panel (not switched to full body) or on the stage.
-  function faceShown() { return !view.body || document.body.classList.contains("stage-on"); }
+  function faceShown() { return !view.body || view.mouthOn || document.body.classList.contains("stage-on"); }
+
+  // ---- her live lips in full body ------------------------------------------------
+  // The full-body clips are made once, so their mouths don't follow her words. Where we
+  // know where her mouth is (mouths.json, made with the clips: per clip frame, and on her
+  // live face's still), the mouth area of her live face is drawn over the clip, scaled,
+  // turned with her head and feathered at the edges. Her voice then waits for her face
+  // as it does in the close-up. Without a track for what is showing, nothing is drawn.
+  let mouths = null;
+  async function loadMouths() {
+    try { mouths = (await (await call("GET", "/api/avatar/mouths")).json()).mouths || null; } catch (error) { mouths = null; }
+  }
+  const feather = document.createElement("canvas");
+  function mouthTarget() {
+    const video = document.querySelector("video[data-sam-clip].on");
+    if (video && video.videoWidth && mouths?.clips?.[view.clip]) {
+      const track = mouths.clips[view.clip];
+      const index = Math.min(track.frames.length - 1, Math.max(0, Math.floor(video.currentTime * track.fps)));
+      return { at: track.frames[index], element: video, width: video.videoWidth, height: video.videoHeight };
+    }
+    const figure = document.querySelector(".sam-figure");
+    const img = document.querySelector("img[data-sam-figure]");
+    if (figure && !figure.classList.contains("clips") && img?.naturalWidth && mouths?.fullbody) {
+      return { at: mouths.fullbody, element: img, width: img.naturalWidth, height: img.naturalHeight };
+    }
+    return null;
+  }
+  function drawMouth() {
+    const canvas = document.querySelector("canvas[data-sam-mouth]");
+    if (!canvas) return;
+    const target = view.state === "ready" && view.lastShown && view.box && mouths?.head ? mouthTarget() : null;
+    view.mouthOn = Boolean(target);
+    if (!target) { if (!canvas.hidden) { canvas.hidden = true; canvas.width = canvas.height = 0; } return; }
+    canvas.hidden = false;
+    const box = canvas.getBoundingClientRect(), ratio = window.devicePixelRatio || 1;
+    const w = Math.round(box.width * ratio), h = Math.round(box.height * ratio);
+    if (!w || !h) return;
+    if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+    const ctx = canvas.getContext("2d");
+    ctx.clearRect(0, 0, w, h);
+    // Where the clip or picture sits on screen (object-fit: contain, top aligned).
+    const shown = target.element.getBoundingClientRect();
+    const fit = Math.min(shown.width / target.width, shown.height / target.height);
+    const left = shown.left - box.left + (shown.width - target.width * fit) / 2, top = shown.top - box.top;
+    const [cx, cy, mw, angle] = target.at;
+    const x = (left + cx * fit) * ratio, y = (top + cy * fit) * ratio, size = mw * fit * ratio;
+    if (size < 4) return;
+    // The same area on her live face: the frame covers view.box of her still picture.
+    const [hx, hy, hw, headAngle = 0] = mouths.head;
+    const [x0, y0, x1, y1] = view.box;
+    const frame = view.lastShown, sx = frame.width / (x1 - x0), sy = frame.height / (y1 - y0);
+    const srcW = hw * 1.9, srcH = hw * 1.35;
+    const outW = Math.ceil(size * 1.9), outH = Math.ceil(size * 1.35);
+    if (feather.width !== outW || feather.height !== outH) { feather.width = outW; feather.height = outH; }
+    const fctx = feather.getContext("2d");
+    fctx.globalCompositeOperation = "source-over";
+    fctx.clearRect(0, 0, outW, outH);
+    try {
+      fctx.drawImage(frame, (hx - srcW / 2 - x0) * sx, (hy - srcH * 0.45 - y0) * sy, srcW * sx, srcH * sy, 0, 0, outW, outH);
+    } catch (error) { return; }
+    const soft = fctx.createRadialGradient(outW / 2, outH * 0.45, 0, outW / 2, outH * 0.45, outW / 2);
+    soft.addColorStop(0, "rgba(0,0,0,1)"); soft.addColorStop(0.72, "rgba(0,0,0,1)"); soft.addColorStop(1, "rgba(0,0,0,0)");
+    fctx.globalCompositeOperation = "destination-in";
+    fctx.save(); fctx.translate(outW / 2, outH * 0.45); fctx.scale(1, outH / outW); fctx.translate(-outW / 2, -outH * 0.45);
+    fctx.fillStyle = soft; fctx.fillRect(0, 0, outW, outH * 2); fctx.restore();
+    ctx.save();
+    // Turn by the clip's head roll less the still's own roll, so her lips sit level.
+    ctx.translate(x, y); ctx.rotate((((angle || 0) - headAngle) * Math.PI) / 180);
+    ctx.drawImage(feather, -outW / 2, -outH * 0.45);
+    ctx.restore();
+  }
 
   function keepInSync() {
     const audio = view.audio;
@@ -371,10 +441,11 @@ const AxiomSam = (() => {
     const draw = () => {
       view.raf = requestAnimationFrame(draw);
       if (document.hidden) return;
-      if (view.body && !document.body.classList.contains("stage-on")) { drawRain(1); return; }
-      if (waking()) { drawRain(null); return; }
-      if (view.state !== "ready" || !view.still) return;
-      drawRain((performance.now() - view.readyAt) / REVEAL_MS);
+      const bodyOnly = view.body && !document.body.classList.contains("stage-on");
+      if (bodyOnly) drawRain(1);
+      else if (waking()) { drawRain(null); return; }
+      if (view.state !== "ready" || !view.still) { if (bodyOnly) drawMouth(); return; }
+      if (!bodyOnly) drawRain((performance.now() - view.readyAt) / REVEAL_MS);
       const before = view.source;
       const frame = current();
       // Switching between her quiet loop and speech: fade over a few frames, no jump.
@@ -393,6 +464,7 @@ const AxiomSam = (() => {
         } catch (error) { ctx.globalAlpha = 1; view.fadeFrom = null; }
 
       }
+      if (bodyOnly) drawMouth();
     };
     view.raf = requestAnimationFrame(draw);
   }
@@ -482,6 +554,7 @@ const AxiomSam = (() => {
       try { view.clips[name] = URL.createObjectURL(await (await call("GET", `/api/avatar/clips/${name}`)).blob()); } catch (error) { /* left out */ }
     }
     for (const video of document.querySelectorAll("video[data-sam-clip]")) { video.pause(); video.classList.remove("on"); video.hidden = true; video.removeAttribute("src"); }
+    await loadMouths();
     pickClip();
   }
   // While she looks something up or works with a tool (and isn't speaking yet), she works

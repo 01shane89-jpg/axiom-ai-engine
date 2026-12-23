@@ -127,6 +127,7 @@ LOCKED_ROUTES: list[tuple[str, re.Pattern[str], str]] = [
         ("POST", "/api/guard/lock", ""),
         ("GET", "/api/avatar", ""),
         ("GET", "/api/avatar/fullbody", ""),
+        ("GET", "/api/avatar/mouths", ""),
         ("GET", "/api/avatar/clips(/(idle|shift|work|sit|sit-shift|talk|explain|emphasis|question|concern|warm|count))?", ""),
         ("GET", "/api/face/(status|still|idle|frames)", ""),
         ("POST", "/api/face/(start|begin|end|cancel|clock)", ""),
@@ -817,6 +818,10 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
         return services.avatar.load("fullbody")
 
     # Her full-body motion clips (idle, talk, sit), played in the panel in full body.
+    @route("GET", "/api/avatar/mouths")
+    def get_avatar_mouths(body: dict, query: dict) -> Any:
+        return {"mouths": services.avatar.mouths()}
+
     @route("GET", "/api/avatar/clips")
     def list_avatar_clips(body: dict, query: dict) -> Any:
         return {"clips": services.avatar.clips()}

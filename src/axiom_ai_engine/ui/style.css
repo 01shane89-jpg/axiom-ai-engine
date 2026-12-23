@@ -258,6 +258,8 @@ body.sam-speaking .sam-figure img { animation: sam-breathe 5.5s ease-in-out infi
 .sam-figure video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; object-position: center top; opacity: 0; transition: opacity .3s ease; }
 .sam-figure video[hidden] { display: none; }
 .sam-figure video.on { opacity: 1; }
+.sam-mouth { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 1; }
+.sam-mouth[hidden] { display: none; }
 .sam-work { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 2; }
 .sam-work[hidden] { display: none; }
 .sam-figure.clips img { visibility: hidden; }
