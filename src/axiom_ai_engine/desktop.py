@@ -113,6 +113,7 @@ BLOCKED_APPS = {
 }
 BROWSERS = {"chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "vivaldi.exe", "arc.exe"}
 OWN_TITLE = "Axiom AI Engine"
+SCREEN_BUSY = "You are already working on the screen in another chat. Say that, and that they can ask again when that one is done."
 RISKY_SITE = "{} is on the high-risk website list, so I don't open it or work there. Don't look for another way in; tell the person."
 POINTS_AT_SCREEN = re.compile(r"\b(this|these|that|here|it says|(the|my) (page|screen|window|site|website|tab|document|form|e-?mail|message|article|sheet)|on screen|in front|looking at|reading)\b", re.I)
 COMMON_WORDS = {"open", "this", "that", "with", "from", "your", "page", "window", "untitled", "home", "work", "what", "type", "send", "file", "document", "message", "google", "microsoft", "times"}
@@ -278,6 +279,7 @@ class Desktop:
         self._guarding = False
         self._overlay = overlay  # the glow and her pointer (overlay.py), or None
         self._shown_for = ""
+        self._user = ""  # the chat that is working on the screen right now, if any
         self._front = 0
         self._lock = threading.RLock()
 
@@ -499,8 +501,13 @@ class Desktop:
             raise DesktopError("The answer to this step was no. Don't retry it or look for another way to do it. Ask: what would you like me to do instead?", shown="You said no, so she left it alone")
 
     def begin(self, chat: str, text: str, private: bool = False) -> None:
-        """A new request. Windows she was let into stay open to her for the rest of the chat."""
+        """A new request. Windows she was let into stay open to her for the rest of the chat.
+        One chat at a time: what belongs to a chat (its windows, whether it is private) is kept
+        for the one that began last."""
         with self._lock:
+            if self._user not in ("", chat):
+                raise DesktopError(SCREEN_BUSY)
+            self._user = chat
             if private:
                 self._private.add(chat)
             if chat != self._chat:
@@ -558,7 +565,10 @@ class Desktop:
         return spot is not None and spot[2]
 
     def finish(self, chat: str) -> None:
-        """The answer is there (or was stopped): take the glow and the pointer away."""
+        """The answer is there (or was stopped): take the glow and the pointer away, and let
+        another chat use the screen."""
+        if self._user == chat:
+            self._user = ""
         if self._overlay is not None and self._shown_for == chat:
             self._overlay.hide()
 
@@ -807,8 +817,26 @@ DESKTOP_SPECS = [
 ]
 DESKTOP_TOOLS = {spec["function"]["name"] for spec in DESKTOP_SPECS}
 
+def computer_note(available: bool, problem: str = "") -> str:
+    """For ordinary chat, where the steps below load on demand. Without it the model takes the
+    missing tools to mean it can't see or work the screen, and says so."""
+    if not available:
+        return f"\n\nWorking the person's apps and screen is something you can do, but it isn't working right now: {problem or 'this computer does not support it.'} If they ask for it, say that in one sentence."
+    return (
+        "\n\nYou CAN see and work the windows, apps, settings and websites on this computer. When the person wants something looked at, opened or done there, "
+        "call use_computer first, then do it. Never say that you can't see or control their screen, or that you have no tools for it."
+    )
+
+
+USE_COMPUTER_SPEC = {"type": "function", "function": {
+    "name": "use_computer",
+    "description": "Start working on the person's screen: see which windows are open, read them, click, type, and open apps and websites. Call this first; then those tools are yours for the rest of this answer.",
+    "parameters": {"type": "object", "properties": {}},
+}}
+
+ASSIST_INTRO = "You are in assist mode: a small window beside the person's work."
 ASSIST_RULES = (
-    "\n\nYou are in assist mode: a small window beside the person's work. You can work the apps on their computer with "
+    f"\n\n{ASSIST_INTRO} You can work the apps on their computer with "
     "list_windows, read_window, press, type_text, press_keys, scroll, switch_window, open_app and open_website.\n"
     "- Do exactly what was asked and no more. \"This\" or \"here\" means the window in front: call read_window without an id. After you open an app, use its window id: the window in front may be the person's own.\n"
     "- Read a window before you act in it, use only the control numbers from the last read, and read it again to check the "

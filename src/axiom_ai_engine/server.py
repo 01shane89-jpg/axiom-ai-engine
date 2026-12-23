@@ -25,7 +25,7 @@ from typing import Any, Callable
 from urllib.parse import parse_qs, urlsplit
 
 from . import APP_NAME, __version__
-from .agents import AgentTeam, Run, lead_system, memory_block, rules_block, run_turn
+from .agents import SCREEN_STEPS, AgentTeam, Run, lead_system, memory_block, rules_block, run_turn
 from .brain import FileIndex
 from .audit import AuditLog
 from .commands import CommandRunner
@@ -283,8 +283,9 @@ class Services:
         chat = self.conversations.memory(conversation_id) if conversation_id else ""
         return rules_block(self.rules()) + memory_block(self.memory.load(), chat)
 
-    def make_team(self, client: ChatClient, settings: dict[str, Any], remember: Callable[[str, str], str] | None, *, read_only: bool = False, skills: Any = None, assist: bool = False) -> AgentTeam:
-        return AgentTeam(client=client, folders=self.folders, files=self.files, commands=self.commands, audit=self.audit, settings=settings, skills=skills or self.skills, plugins=self.plugins, remember=remember, brain=self.brain, read_only=read_only, claude=self.claude, desktop=self.desktop if assist else None, private_client=lambda: self.private_client(settings))
+    def make_team(self, client: ChatClient, settings: dict[str, Any], remember: Callable[[str, str], str] | None, *, read_only: bool = False, skills: Any = None, assist: bool = False, screen: bool = True) -> AgentTeam:
+        return AgentTeam(client=client, folders=self.folders, files=self.files, commands=self.commands, audit=self.audit, settings=settings, skills=skills or self.skills, plugins=self.plugins, remember=remember, brain=self.brain, read_only=read_only, claude=self.claude, desktop=self.desktop if assist else None, private_client=lambda: self.private_client(settings),
+                         computer=self.desktop if screen and not read_only else None)
 
     # ---- self-check (see selfcheck.py) ----------------------------------------------------
     def _own_skills(self) -> dict[str, Path]:
@@ -618,7 +619,7 @@ class Services:
 
         if assist:
             # Working an app takes a look and a check around every click.
-            settings = {**settings, "max_steps_per_turn": max(30, settings["max_steps_per_turn"])}
+            settings = {**settings, "max_steps_per_turn": max(SCREEN_STEPS, settings["max_steps_per_turn"])}
         team = self.make_team(client, settings, remember, assist=assist and self.desktop.available)
         memory = self.instructions(conversation_id)
         passages = self.context_for(team, settings, text)
