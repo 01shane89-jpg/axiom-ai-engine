@@ -10,6 +10,7 @@ from __future__ import annotations
 import array
 import io
 import json
+import re
 import math
 import os
 import secrets
@@ -48,6 +49,69 @@ def check_runtime(folder_text: str) -> tuple[Path, Path]:
     if not (live / "face.py").is_file():
         raise FaceError(f"{live / 'face.py'} is missing. This folder does not look like Sam's face runtime.")
     return runtime_python(folder), live
+
+
+# Her expression per piece of speech, from its words: a light smile when the news is
+# good or she greets, a worried brow when it is bad, raised brows on a question. Words
+# only (never sent anywhere); the runtime turns the label into small smile and brow offsets.
+MOODS = ("neutral", "warm", "concerned", "question")
+_CONCERNED = re.compile(r"\b(sorry|unfortunately|sadly|worr\w*|concern\w*|danger\w*|risk\w*|warn\w*|threat\w*|kill\w*|dead|death|died|injur\w*|attack\w*|fail\w*|error\w*|broke\w*|problem\w*|can't|cannot|unable|lost|loss|missing|crash\w*|urgent|alarm\w*|bad news)\b", re.I)
+_WARM = re.compile(r"\b(hi|hello|hey|welcome|thanks|thank you|glad|great|good|nice|awesome|perfect|excellent|wonderful|fantastic|amazing|brilliant|lovely|congrat\w*|well done|happy|love|excited|passed|success\w*|won|safe|done|ready|fixed|works?|working|selamat)\b", re.I)
+# "never works", "not good", "isn't ready": a no-word just before stops the smile.
+_NOT_BEFORE = re.compile(r"\b(not|never|no|nothing|hardly|n't|isn't|wasn't|aren't|won't|doesn't|didn't|don't|can't|couldn't)\W+(?:\w+\W+){0,2}$", re.I)
+
+
+def _warm(text: str) -> bool:
+    return any(not _NOT_BEFORE.search(text[:match.start()]) for match in _WARM.finditer(text))
+
+
+def mood_for(text: str) -> str:
+    """Pick her mood for one spoken piece. Bad news beats a question beats good news."""
+
+    text = str(text or "")
+    if _CONCERNED.search(text):
+        return "concerned"
+    if text.rstrip().endswith("?"):
+        return "question"
+    if _warm(text):
+        return "warm"
+    return "neutral"
+
+
+# Her full-body gesture per spoken sentence, from its words, the same way as her mood.
+# Most sentences get none: she stands still, as people do for much of what they say.
+GESTURES = ("explain", "emphasis", "question", "concern", "warm", "count")
+_COUNT = re.compile(r"\b(first(ly)?|second(ly)?|third(ly)?|finally|lastly|next|(two|three|four|five) (things|points|reasons|ways|steps|options|issues|items|questions))\b|^\s*(\d+[.)]|[-*•])\s", re.I)
+_EMPHASIS = re.compile(r"\b(really|very|must|important\w*|key|critical\w*|crucial|never|always|definitely|absolutely|exactly|especially|above all)\b", re.I)
+_EXPLAIN = re.compile(r"\b(because|so that|which means|this means|that means|meaning|the reason|that's why|here's|basically|in short|in other words|for example|for instance|works by|how it|the idea)\b", re.I)
+_GREETING = re.compile(r"^\W*(hi|hello|hey|morning|good (morning|afternoon|evening)|thanks|thank you|welcome|selamat)\b", re.I)
+
+
+def gesture_for(text: str) -> str:
+    """Pick her full-body gesture for one spoken piece, or "" to stand still.
+
+    Order: worry, then a question, a greeting or thanks, a list, a stressed point, an
+    explanation. Short asides and plain statements get no gesture.
+    """
+
+    text = str(text or "").strip()
+    if not text:
+        return ""
+    if _CONCERNED.search(text):
+        return "concern"
+    if text.endswith("?"):
+        return "question"
+    if _GREETING.search(text) and _warm(text):
+        return "warm"
+    if len(text) < 25:
+        return ""
+    if _COUNT.search(text):
+        return "count"
+    if text.endswith("!") or _EMPHASIS.search(text):
+        return "emphasis"
+    if _EXPLAIN.search(text):
+        return "explain"
+    return ""
 
 
 def pad_wav_to_frames(data: bytes) -> tuple[bytes, int, int, bytes]:
@@ -256,9 +320,11 @@ class LiveFace:
             raise FaceError("That face session is over.")
         return session
 
-    def feed(self, session_id: str, seq: int, wav_bytes: bytes, timeout: float = 60.0) -> tuple[bytes, int, int]:
+    def feed(self, session_id: str, seq: int, wav_bytes: bytes, timeout: float = 60.0, mood: str = "", strength: float = 0.0) -> tuple[bytes, int, int]:
         """Add one piece of speech to the reply, in order. Returns the padded audio, the
-        first frame index of this piece on the reply's timeline, and its frame count."""
+        first frame index of this piece on the reply's timeline, and its frame count.
+        ``mood`` (see mood_for) and ``strength`` 0-1 tint her expression for this piece; a
+        runtime without moods ignores them."""
 
         padded, rate, frames, floats = pad_wav_to_frames(wav_bytes)
         deadline = time.monotonic() + timeout
@@ -276,6 +342,8 @@ class LiveFace:
             start = session.next_frame
             session.next_frame += frames
             session.next_seq += 1
+            if mood and strength > 0:
+                self._send("M", json.dumps({"mood": mood, "strength": round(float(strength), 3), "start": start, "frames": frames}).encode())
             self._send("P", struct.pack("<II", rate, frames) + floats)
             self.lock.notify_all()
         return padded, start, frames

@@ -24,6 +24,7 @@ Safety, whichever agent acts:
 from __future__ import annotations
 
 import json
+import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -38,11 +39,12 @@ from .commands import CommandRequest, CommandRunner
 from .desktop import ASSIST_RULES, DESKTOP_SPECS, DESKTOP_TOOLS, Desktop, DesktopError
 from .folders import VAULT_ID, FileTools, FolderError, FolderGrant, FolderRegistry
 from .llm import ChatClient, LLMError
-from .claude_line import NOT_SENT_NOTE, ClaudeLine, ClaudeLineError, ClaudeRequest, UnsureSend, asks_for_claude, claims_sent, clean_message
+from .claude_line import NOT_SENT_NOTE, ClaudeLine, ClaudeLineError, ClaudeRequest, UnsureSend, asks_for_claude, claims_sent, clean_message, claims_remembered, NOT_REMEMBERED_NOTE
 from .plugins import TOOL_PREFIX, PluginBroker, PluginError
 from .mcp import McpError
 from .nmap import GET_NMAP, MAX_MINUTES, NmapError, find_nmap, parse_xml, plan_scan, run_scan, script_catalog
 from .network import NetworkError, run_safety_check
+from .quotecheck import check_quotes
 from .safety import wrap_untrusted
 from .skills import SkillError, SkillLibrary
 
@@ -245,6 +247,15 @@ def folder_lines(grants: list[FolderGrant]) -> str:
     if vault:
         lines.append(VAULT_NOTE_FOR_AI)
     return "\n".join(lines)
+
+
+NETWORK_OFF_NOTE = (
+    "\n\nNetwork scanning: you CAN check whether a network is safe and run nmap scans, but the person "
+    "has it switched off. If they ask you to scan a network, check their Wi-Fi, or run nmap, do not say "
+    "you can't or that you have no tools for it. Tell them it is built in and switched off, and that they "
+    "can turn it on in Settings > Network scanning; then you can do it. Mention that every scan shows the "
+    "exact command and waits for their OK, and only scan networks they own or may test."
+)
 
 
 VAULT_NOTE_FOR_AI = (
@@ -486,8 +497,14 @@ class AgentTeam:
         budget_chars = int(self.settings["context_size"] * 0.7 * 3.5) - self.settings["max_output_tokens"] * 4
         def total() -> int:
             return sum(_token_chars(str(item.get("content") or "")) + len(json.dumps(item.get("tool_calls") or [])) for item in messages)
+        # Shortening an old message makes llama-server re-read everything after it (its prompt cache
+        # only keeps an unchanged start). Once over budget, shorten down to 3/4 of it in one go, so
+        # this happens once in a while rather than on every step. Dropping old exchanges or old steps
+        # goes to the same 3/4 (measured on the laptop: the cache fell back to the system prompt on
+        # 11 of 16 steps, because each step dropped just one old step to get back under the line).
+        target = budget_chars if total() <= budget_chars else budget_chars * 3 // 4
         index = 1
-        while total() > budget_chars and index < len(messages) - 4:
+        while total() > target and index < len(messages) - 4:
             item = messages[index]
             if item.get("role") == "tool" and len(str(item.get("content") or "")) > 300:
                 item["content"] = "[Older tool result removed to save memory. Run the tool again if you need it.]"
@@ -502,14 +519,14 @@ class AgentTeam:
         dropped = 0
         def last_user() -> int:
             return max((i for i, item in enumerate(messages) if item.get("role") == "user"), default=0)
-        while total() > budget_chars and 1 < last_user():
+        while total() > target and 1 < last_user():
             # older exchanges first: everything before the latest user message
             del messages[1]
             dropped += 1
             while 1 < last_user() and messages[1].get("role") != "user":
                 del messages[1]
                 dropped += 1
-        while total() > budget_chars:
+        while total() > target:
             # then the oldest steps of this turn: an assistant message and its tool results go together
             start = last_user() + 1
             if len(messages) - start <= 4:
@@ -538,7 +555,7 @@ class AgentTeam:
             self._extras = {"files_on": files_on, "skills": skills, "specs": specs, "plugin_names": names, "problems": problems}
         return self._extras
 
-    def tools(self, role: str) -> list[dict[str, Any]]:
+    def tools(self, role: str, *, private: bool = False) -> list[dict[str, Any]]:
         extra = self.extras()
         tools = tools_for(role, self.folders.for_agents(), files_on=extra["files_on"], skills_on=bool(extra["skills"]), extra=extra["specs"])
         if self.remember is None or self.read_only:
@@ -557,6 +574,9 @@ class AgentTeam:
         # test run. Added here rather than in ROLE_TOOLS because it needs no folder.
         if role == "lead" and self.settings.get("network_scan") and not self.read_only:
             tools += [{"type": "function", "function": {"name": name, **TOOL_SPECS[name]}} for name in NETWORK_TOOLS]
+        if private:
+            # Her own website surface keeps a fixed tool set, so scanning stays in a normal chat.
+            tools = [tool for tool in tools if tool["function"]["name"] in PRIVATE_TOOLS]
         return tools
 
     def prompt(self, role: str) -> str:
@@ -566,7 +586,10 @@ class AgentTeam:
         intro = ""
         if role == "lead" and name:
             intro = f"Your name is {name}" + (f", short for {full}" if full else "") + f". When the person says {name}, they mean you.\n"
-        return intro + system_prompt(role, self.folders.for_agents(), files_on=extra["files_on"], skills=extra["skills"], plugin_names=extra["plugin_names"])
+        base = intro + system_prompt(role, self.folders.for_agents(), files_on=extra["files_on"], skills=extra["skills"], plugin_names=extra["plugin_names"])
+        if role == "lead" and not self.settings.get("network_scan") and not self.read_only:
+            base += NETWORK_OFF_NOTE
+        return base
 
     # ---- messages to Claude --------------------------------------------------------
     def _write_to_claude(self, messages: list[dict[str, Any]], run: Run) -> None:
@@ -594,7 +617,11 @@ class AgentTeam:
         messages.append({"role": "tool", "tool_call_id": call["id"], "content": self.dispatch("lead", call, run, "lead")})
 
     def _checked(self, text: str, run: Run) -> str:
-        """Correct an answer that says a message went to Claude when none did."""
+        """Correct an answer that says a message went to Claude when none did, or that something
+        was remembered in a chat where nothing can be."""
+        if run.private and claims_remembered(text):
+            self.audit.record("memory_claim_corrected", run_id=run.id, conversation_id=run.conversation_id)
+            text = f"{text}\n\n{NOT_REMEMBERED_NOTE}"
         if self.claude is None or self.read_only or run.claude_used or not claims_sent(text):
             return text
         self.audit.record("claude_claim_corrected", run_id=run.id, conversation_id=run.conversation_id)
@@ -611,7 +638,7 @@ class AgentTeam:
 
     # ---- the loop ------------------------------------------------------------------
     def run_loop(self, role: str, messages: list[dict[str, Any]], run: Run, agent: str, *, stream: bool = False) -> str:
-        tools = [tool for tool in self.tools(role) if not run.private or tool["function"]["name"] in PRIVATE_TOOLS]
+        tools = self.tools(role, private=run.private)
         limit = self.settings["max_steps_per_turn"]
         if role == "lead" and asks_for_claude(run.asked) and any(tool["function"]["name"] == "message_claude" for tool in tools):
             self._write_to_claude(messages, run)
@@ -624,20 +651,47 @@ class AgentTeam:
             run.emit("thinking", agent=agent)
             repair_tool_history(messages)
             client = self._client(run)
-            asked_at, first = time.monotonic(), []
-            if stream:
-                draft = DraftStream(run, agent)
+            # Near the end of the turn the model is told how many steps are left, and on the last step
+            # that it must answer now, instead of the turn ending on "I reached my limit". The note goes
+            # to this call only, never the history, and sits at the very end, with the same tools as
+            # every other step: the prompt keeps the same start, so the model server's cache still holds.
+            left = limit - _step
+            last = limit > 1 and left == 1
+            note = LAST_STEP_NOTE if last else (STEPS_LEFT_NOTE.format(left=left) if limit >= 8 and left <= 4 else "")
+            asked = messages + [{"role": "user", "content": note}] if note else messages
 
-                def on_text(piece: str) -> None:
-                    if not first:
-                        first.append(time.monotonic())
-                    draft.add(piece)
+            def call(step_tools: list[dict[str, Any]], **how: bool) -> dict[str, Any]:
+                asked_at, first = time.monotonic(), []
+                if stream:
+                    draft = DraftStream(run, agent)
 
-                reply = client.chat(messages, tools, on_text=on_text)
-                draft.finish(cleared=bool(reply["tool_calls"]))
-            else:
-                reply = client.chat(messages, tools)
-            self._record_model_call(run, agent, _step, asked_at, first[0] if first else None, reply)
+                    def on_text(piece: str) -> None:
+                        if not first:
+                            first.append(time.monotonic())
+                        draft.add(piece)
+
+                    answer = client.chat(asked, step_tools, on_text=on_text, **how)
+                    draft.finish(cleared=bool(answer["tool_calls"]) and bool(step_tools))
+                else:
+                    answer = client.chat(asked, step_tools, **how)
+                self._record_model_call(run, agent, _step, asked_at, first[0] if first else None, answer)
+                return answer
+
+            reply = call(tools)
+            if last and reply["tool_calls"] and tools:
+                # It asked for a tool anyway: ask once more, with the same tools sent but none
+                # allowed, so the prompt's start is unchanged and the cache holds (sending no tools
+                # made the server re-read the whole prompt: 8705 tokens, 3.4 s on the laptop). A
+                # server that ignores that still gets a call with no tools at all.
+                reply = call(tools, no_calls=True)
+                # A model that can't call a tool may still write one out as text ("<tool_call>
+                # <function=read_file ..."). That is not an answer: cut it off, and if nothing is left,
+                # ask once with no tools at all.
+                cut = re.search(r"<tool_call>|<function=", reply["content"] or "")
+                if cut:
+                    reply = {**reply, "content": reply["content"][: cut.start()].rstrip()}
+                if reply["tool_calls"] or not (reply["content"] or "").strip():
+                    reply = call([])
             assistant: dict[str, Any] = {"role": "assistant", "content": reply["content"]}
             if reply["tool_calls"]:
                 assistant["tool_calls"] = [
@@ -1053,15 +1107,45 @@ class DraftStream:
         self._send(time.monotonic())
 
 
+STEPS_LEFT_NOTE = (
+    "({left} steps left for this message. If you already have enough, stop searching and write the answer now.)"
+)
+
+LAST_STEP_NOTE = (
+    "(This is your last step for this message: no more tools. Answer now from what you have already found, "
+    "and say plainly what you could not finish or check.)"
+)
+
+
 VOICE_RULES = (
     "\n\nThe person is talking with you out loud in conversation mode, and your answer will be "
     "spoken. Answer in one to three short sentences in plain spoken words: no lists, tables, "
     "headings, code or links, unless they ask for detail or for something to be written down "
-    "(then write it to a draft and say where it is). Answer in the language the person spoke."
+    "(then write it to a draft and say where it is). Answer in the language of the person's latest message. "
+    "Go by their latest message only, never by the language of your own earlier replies or of these instructions."
 )
 
 
-VOICE_NOTE = "\n\n(Said out loud in conversation mode: reply in one to three short spoken sentences.)"
+VOICE_NOTE = (
+    "\n\n(Said out loud in conversation mode: reply in one to three short spoken sentences, in the same "
+    "language as this message.)"
+)
+
+# whisper language codes the app can name in a note; others fall back to "the same language as this message".
+LANGUAGE_NAMES = {"en": "English", "id": "Indonesian", "ms": "Malay", "ja": "Japanese", "th": "Thai", "tl": "Tagalog",
+                  "es": "Spanish", "fr": "French", "de": "German", "zh": "Chinese", "ko": "Korean", "vi": "Vietnamese",
+                  "ru": "Russian", "ar": "Arabic", "pt": "Portuguese", "it": "Italian", "nl": "Dutch", "hi": "Hindi"}
+
+
+def voice_note(language: str | None = None) -> str:
+    """The note on a spoken turn. With the language speech recognition heard, it names it: a model whose
+    instructions and knowledge are all English drifts back to English on a topic like OSAP otherwise
+    (measured: Indonesian questions about the app got English answers)."""
+    name = LANGUAGE_NAMES.get(str(language or ""))
+    if not name:
+        return VOICE_NOTE
+    return (f"\n\n(Said out loud in conversation mode, in {name}: reply in {name}, in one to three short spoken sentences, "
+            "unless the person or a playbook asks for another language for this reply.)")
 
 
 def rules_block(rules: str) -> str:
@@ -1136,14 +1220,25 @@ def front_note(result: dict[str, Any]) -> str:
     return f"\n\n(In front of the person right now: window {result['window']}. {how})\n{wrapped}"
 
 
-def run_turn(team: AgentTeam, run: Run, history: list[dict[str, Any]], text: str, on_done: Callable[[Run, list[dict[str, Any]]], None], *, voice: bool = False, memory: str = "", passages: list[dict[str, Any]] | None = None, skills: list[tuple[str, str]] | None = None) -> None:
-    """Run the lead agent for one message. Called on a background thread."""
+def run_turn(team: AgentTeam, run: Run, history: list[dict[str, Any]], text: str, on_done: Callable[[Run, list[dict[str, Any]]], None], *, voice: bool = False, memory: str = "", passages: list[dict[str, Any]] | None = None, skills: list[tuple[str, str]] | None = None, language: str | None = None, exact_note: str = "", quote_check: dict | None = None) -> None:
+    """Run the lead agent for one message. Called on a background thread.
+
+    quote_check: from SkillLibrary.exact_check; the answer's quotes are checked against the
+    person's own messages in this chat before it is shown (quotecheck.py), so it is not streamed."""
 
     system = lead_system(team, memory, voice)
     # Models follow a reminder next to the question far better than one in the system
     # prompt, so a spoken turn also carries a short note. It is taken off again before
     # the conversation is saved.
-    user_message = {"role": "user", "content": text + skill_note(skills or []) + context_note(passages or []) + (VOICE_NOTE if voice else "")}
+    user_message = {"role": "user", "content": text + skill_note(skills or []) + context_note(passages or []) + (voice_note(language) if voice else "")}
+    if exact_note:
+        # A switched-on playbook's own note for exactly this message goes last, after the voice
+        # note, so the model reads it right before it answers. It overrides the playbook's other
+        # steps (on the laptop a mock interview's own closing line won over it 5 times in 6).
+        user_message["content"] += f"\n\n(For exactly this message the playbook says, and this comes before its other steps: {exact_note})"
+    # Skills handed over with the message count as loaded: loading one again put its whole text
+    # after the message, and its general steps then won over the note above.
+    run.__dict__.setdefault("skills_loaded", set()).update(("lead", name) for name, _text in skills or [])
     messages = [{"role": "system", "content": system}, *history, user_message]
     run.asked = text
     run.emit("started")
@@ -1162,7 +1257,17 @@ def run_turn(team: AgentTeam, run: Run, history: list[dict[str, Any]], text: str
     for problem in team.extras()["problems"]:
         run.emit("note", agent="lead", text=f"A plugin could not start: {problem}")
     try:
-        final = team.run_loop("lead", messages, run, "lead", stream=True)
+        final = team.run_loop("lead", messages, run, "lead", stream=quote_check is None)
+        if quote_check is not None:
+            said = [str(item.get("content") or "") for item in history if item.get("role") == "user"]
+            checked, changed = check_quotes(final, said, tuple(quote_check.get("codes") or ()))
+            if changed:
+                for item in reversed(messages):
+                    if item.get("role") == "assistant" and item.get("content") == final:
+                        item["content"] = checked
+                        break
+                run.emit("step", agent="lead", tool="check_quotes", ok=True, summary=f"Checked the quotes against your messages: {changed} line{'s' if changed != 1 else ''} changed")
+                final = checked
         run.final = final
         run.emit("final", text=final)
     except LLMError as error:
@@ -1173,6 +1278,8 @@ def run_turn(team: AgentTeam, run: Run, history: list[dict[str, Any]], text: str
         run.emit("error", text=run.final)
     finally:
         user_message["content"] = text
+        if team.desktop is not None:
+            team.desktop.finish(run.conversation_id)
         try:
             # Saved before "done": the next message may come at once and needs this one's chat on disk.
             on_done(run, messages[1:])

@@ -65,7 +65,7 @@ def test_step_limit_ends_the_turn(parts, workspace):
     client = ScriptedClient([tool_call("list_folder", call_id=str(i), folder_id=grant.id) for i in range(10)])
     run = Run("c000000000000")
     _finish(make_team(parts, client, max_steps_per_turn=3), run)
-    assert "limit" in run.final and len(client.calls) == 3
+    assert "limit" in run.final and len(client.calls) == 5 and client.calls[-1]["tools"] == []
 
 
 def test_read_budget_is_enforced(parts, workspace):
@@ -258,6 +258,82 @@ def test_a_broken_call_saved_in_an_old_chat_is_mended(parts):
     assert [json.loads(c["function"]["arguments"]) for m in sent for c in (m.get("tool_calls") or [])] == [{}]
 
 
+def test_last_step_answers_without_tools_instead_of_giving_up(parts, workspace):
+    registry, *_ = parts
+    grant = registry.add(str(workspace), "read")
+    client = ScriptedClient([tool_call("list_folder", call_id=str(i), folder_id=grant.id) for i in range(2)] + [answer("Here is what I found so far.")])
+    run = Run("c000000000000")
+    history = _finish(make_team(parts, client, max_steps_per_turn=3), run)
+    assert run.final == "Here is what I found so far."
+    last = client.calls[-1]
+    assert last["tools"] == client.calls[0]["tools"] and "last step" in last["messages"][-1]["content"]
+    assert not any("last step" in str(item.get("content")) for item in history)
+
+
+def test_last_step_tool_call_is_asked_again_with_the_same_tools_but_none_allowed(parts, workspace):
+    registry, *_ = parts
+    grant = registry.add(str(workspace), "read")
+    client = ScriptedClient([tool_call("list_folder", call_id=str(i), folder_id=grant.id) for i in range(3)] + [answer("Done, from what I found.")])
+    run = Run("c000000000000")
+    _finish(make_team(parts, client, max_steps_per_turn=3), run)
+    assert run.final == "Done, from what I found." and len(client.calls) == 4
+    # The same tools as the step before, so the prompt's start (and the server's cache) is unchanged.
+    assert client.calls[-1]["tools"] == client.calls[-2]["tools"] != [] and client.calls[-1]["no_calls"]
+
+
+def test_a_server_that_still_calls_a_tool_gets_asked_with_no_tools(parts, workspace):
+    registry, *_ = parts
+    grant = registry.add(str(workspace), "read")
+    client = ScriptedClient([tool_call("list_folder", call_id=str(i), folder_id=grant.id) for i in range(4)] + [answer("Done.")])
+    run = Run("c000000000000")
+    _finish(make_team(parts, client, max_steps_per_turn=3), run)
+    assert run.final == "Done." and client.calls[-1]["tools"] == [] and client.calls[-2]["no_calls"]
+
+
+def test_steps_left_note_near_the_end_only(parts, workspace):
+    registry, *_ = parts
+    grant = registry.add(str(workspace), "read")
+    client = ScriptedClient([tool_call("list_folder", call_id=str(i), folder_id=grant.id) for i in range(7)] + [answer("ok")])
+    run = Run("c000000000000")
+    history = _finish(make_team(parts, client, max_steps_per_turn=8), run)
+    notes = [call["messages"][-1]["content"] for call in client.calls]
+    assert "steps left" not in notes[3] and "4 steps left" in notes[4] and "2 steps left" in notes[6]
+    assert not any("steps left" in str(item.get("content")) for item in history)
+
+
+def test_trimming_shortens_well_below_budget_in_one_go(parts):
+    *_, = parts
+    team = make_team(parts, ScriptedClient([]), context_size=2048, max_output_tokens=64)
+    messages = [{"role": "system", "content": "s"}, {"role": "user", "content": "q"}]
+    for i in range(12):
+        messages += [{"role": "assistant", "content": "", "tool_calls": [{"id": str(i), "type": "function", "function": {"name": "x", "arguments": "{}"}}]},
+                     {"role": "tool", "tool_call_id": str(i), "content": "w" * 900}]
+    team._trim(messages)
+    shortened = sum("removed" in str(m.get("content")) for m in messages)
+    team._trim(messages)
+    messages += [{"role": "assistant", "content": "a"}, {"role": "tool", "tool_call_id": "z", "content": "w" * 400}]
+    before = [m["content"] for m in messages]
+    team._trim(messages)
+    assert shortened >= 1 and [m["content"] for m in messages] == before
+
+
+def test_dropping_old_turns_leaves_room_so_the_next_step_does_not_drop_again(parts):
+    # A fix-round turn after earlier turns: each step adds ~2k characters. Dropping just enough old
+    # turns to get under the line meant dropping one more on every step, and each drop makes the
+    # model server re-read everything after the system prompt.
+    team = make_team(parts, ScriptedClient([]), context_size=4096, max_output_tokens=64)
+    messages = [{"role": "system", "content": "s"}]
+    for turn in range(18):
+        messages += [{"role": "user", "content": f"turn {turn} " + "u" * 250}, {"role": "assistant", "content": "a" * 250}]
+    messages.append({"role": "user", "content": "fix it"})
+    drops = []
+    for i in range(10):
+        messages.extend([{"role": "assistant", "content": "", "tool_calls": [{"id": str(i), "type": "function", "function": {"name": "x", "arguments": "{}"}}]},
+                         {"role": "tool", "tool_call_id": str(i), "content": "w" * 280}])
+        drops.append(team._trim(messages) > 0)
+    assert sum(drops) <= 3, drops
+
+
 def test_each_model_call_records_where_the_time_went_without_words(parts, home):
     reply = answer("PRIVATE-ANSWER-WORDS here")
     reply["timings"] = {"prompt_n": 812, "cache_n": 4100, "prompt_ms": 640.4, "predicted_n": 37, "predicted_ms": 900.2}
@@ -270,3 +346,17 @@ def test_each_model_call_records_where_the_time_went_without_words(parts, home):
     assert call["first_text_ms"] is not None and call["tool_calls"] == 0
     log = (home / "audit.jsonl").read_text(encoding="utf-8")
     assert "PRIVATE-ANSWER-WORDS" not in log and "PRIVATE-QUESTION" not in log
+
+
+def test_a_tool_call_written_as_text_on_the_last_step_is_not_the_answer(parts, workspace):
+    registry, *_ = parts
+    grant = registry.add(str(workspace), "read")
+    leaked = answer('<tool_call>\n<function=read_file>\n<parameter=path>fill.json</parameter>\n</function>\n</tool_call>')
+    client = ScriptedClient([tool_call("list_folder", call_id=str(i), folder_id=grant.id) for i in range(3)] + [leaked, answer("Here is where it stands.")])
+    run = Run("c000000000000")
+    _finish(make_team(parts, client, max_steps_per_turn=3), run)
+    assert run.final == "Here is where it stands." and client.calls[-1]["tools"] == []
+    kept = ScriptedClient([tool_call("list_folder", call_id=str(i), folder_id=grant.id) for i in range(3)] + [answer("Two fixes are left. <tool_call> <function=read_file")])
+    run = Run("c000000000001")
+    _finish(make_team(parts, kept, max_steps_per_turn=3), run)
+    assert run.final == "Two fixes are left." and len(kept.calls) == 4

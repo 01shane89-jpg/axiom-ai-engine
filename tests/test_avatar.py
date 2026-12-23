@@ -62,3 +62,81 @@ def test_avatar_picture_size_limit(tmp_path):
     big.write_bytes(b"\xff\xd8\xff" + b"\0" * MAX_PICTURE_BYTES)
     with pytest.raises(AvatarError):
         AvatarStore(tmp_path / "home").set_from(str(big))
+
+
+def test_avatar_fullbody_picture_is_its_own_slot(app, tmp_path):  # noqa: F811
+    server, *_ = app
+    assert call(server, "GET", "/api/avatar/fullbody")[1]["picture"] is None
+    face = tmp_path / "face.png"
+    face.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\1" * 64)
+    body = tmp_path / "body.jpg"
+    body.write_bytes(b"\xff\xd8\xff" + b"\2" * 64)
+    assert call(server, "POST", "/api/avatar", {"path": str(face)})[0] == 200
+    status, data = call(server, "POST", "/api/avatar/fullbody", {"path": str(body)})
+    assert status == 200 and data["picture"].startswith("data:image/jpeg;base64,")
+    # The two pictures don't replace or remove each other.
+    assert call(server, "GET", "/api/avatar")[1]["picture"].startswith("data:image/png")
+    assert call(server, "DELETE", "/api/avatar")[1]["picture"] is None
+    assert call(server, "GET", "/api/avatar/fullbody")[1]["picture"] == data["picture"]
+    # Checked by its bytes, and only with the app's token.
+    fake = tmp_path / "evil.png"
+    fake.write_text("<svg onload=alert(1)>")
+    assert call(server, "POST", "/api/avatar/fullbody", {"path": str(fake)})[0] == 400
+    assert request(server, "POST", "/api/avatar/fullbody", {"path": str(body)}, token=False)[0] in (401, 403)
+    assert call(server, "DELETE", "/api/avatar/fullbody")[1]["picture"] is None
+
+
+def test_avatar_store_refuses_unknown_slot(tmp_path):
+    import pytest
+    from axiom_ai_engine.avatar import AvatarStore
+    with pytest.raises(ValueError):
+        AvatarStore(tmp_path).load("../secrets")
+
+
+def test_sam_panel_has_full_body_switch(app):  # noqa: F811
+    server, *_ = app
+    page = request(server, "GET", "/", token=False)[1]
+    assert b'id="sam-body"' in page and b"data-sam-figure" in page and b'id="avatar-body-use"' in page
+    script = request(server, "GET", "/sam.js", token=False)[1].decode()
+    # Her voice is never held back for a face that isn't on screen.
+    assert "faceShown() && view.after" in script
+
+
+def test_avatar_clips_set_served_and_checked(app, tmp_path):  # noqa: F811
+    server, *_ = app
+    assert call(server, "GET", "/api/avatar/clips")[1]["clips"] == []
+    video = tmp_path / "sam-idle.mp4"
+    video.write_bytes(b"\0\0\0\x18ftypisom" + b"\3" * 64)
+    status, data = call(server, "POST", "/api/avatar/clips/idle", {"path": str(video)})
+    assert status == 200 and data["clips"] == ["idle"]
+    status, payload, headers = request(server, "GET", "/api/avatar/clips/idle")
+    assert status == 200 and headers["Content-Type"] == "video/mp4" and payload == video.read_bytes()
+    assert request(server, "GET", "/api/avatar/clips/sit")[0] == 404
+    # Not a video, an unknown clip name, or no token: refused.
+    fake = tmp_path / "evil.mp4"
+    fake.write_text("<script>alert(1)</script>")
+    assert call(server, "POST", "/api/avatar/clips/talk", {"path": str(fake)})[0] == 400
+    assert request(server, "POST", "/api/avatar/clips/..%2Fsecret", {"path": str(video)})[0] == 404
+    assert request(server, "GET", "/api/avatar/clips/idle", token=False)[0] in (401, 403)
+    assert call(server, "DELETE", "/api/avatar/clips/idle")[1]["clips"] == []
+
+
+def test_body_pose_setting_is_checked(app):  # noqa: F811
+    server, *_ = app
+    assert call(server, "POST", "/api/settings", {"avatar_body_pose": "sit"})[0] == 200
+    assert call(server, "POST", "/api/settings", {"avatar_body_pose": "dance"})[0] == 400
+
+
+def test_gesture_and_posture_clips_are_accepted(app, tmp_path):  # noqa: F811
+    server, *_ = app
+    video = tmp_path / "clip.mp4"
+    video.write_bytes(b"\0\0\0\x18ftypisom" + b"\4" * 64)
+    for name in ("shift", "work", "sit-shift", "question", "count"):
+        assert call(server, "POST", f"/api/avatar/clips/{name}", {"path": str(video)})[0] == 200
+    assert set(call(server, "GET", "/api/avatar/clips")[1]["clips"]) == {"shift", "work", "sit-shift", "question", "count"}
+    assert request(server, "POST", "/api/avatar/clips/dance", {"path": str(video)})[0] == 404
+    page = request(server, "GET", "/", token=False)[1]
+    assert b"data-sam-work" in page
+    script = request(server, "GET", "/sam.js", token=False)[1].decode()
+    # A gesture plays once (no loop) and returns to rest; working ends when she speaks.
+    assert "show(clip, false)" in script and 'classList.contains("sam-speaking")) return "work"' in script

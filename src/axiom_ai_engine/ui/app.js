@@ -1441,7 +1441,7 @@ async function apiSpeechFace(text, face) {
     throw new Error(payload.error || `Request failed (${response.status})`);
   }
   const start = response.headers.get("X-Face-Start");
-  return { blob: await response.blob(), faceStart: start === null ? null : Number(start) };
+  return { blob: await response.blob(), faceStart: start === null ? null : Number(start), gesture: response.headers.get("X-Sam-Gesture") || "" };
 }
 
 function hint(text) { $("composer-hint").textContent = text || ""; }
@@ -1602,8 +1602,19 @@ async function startConversation() {
   }
   const settings = state.data?.settings || {};
   convo.on = true;
-  convo.detector = new SpeechDetector({ pauseMs: Math.round((Number(settings.voice_conversation_pause) || 0.8) * 1000) });
+  convo.detector = new SpeechDetector({ pauseMs: Math.round((Number(settings.voice_conversation_pause) || 0.8) * 1000), checkMs: settings.voice_smart_turn ? TURN_CHECK_MS : 0 });
+  convo.watch = null;
   convo.ctx = new AudioContext();
+  if (settings.voice_smart_turn) {
+    const rate = convo.ctx.sampleRate, detector = convo.detector;
+    convo.watch = new TurnWatch({
+      detector,
+      judge: (frames) => apiAudio("/api/voice/turn", encodeWav(downsample(frames, rate).slice(-8 * TARGET_RATE), TARGET_RATE)),
+      hear: (frames) => hearWords(frames, rate),
+      finished: (text, speechMs) => heardInConversation(Promise.resolve(text), speechMs),
+      live: () => convo.on && convo.detector === detector && convo.phase === "hearing" && !convo.muted,
+    });
+  }
   convo.source = convo.ctx.createMediaStreamSource(convo.stream);
   convo.node = convo.ctx.createScriptProcessor(2048, 1, 1);
   convo.node.onaudioprocess = (event) => onConvoAudio(new Float32Array(event.inputBuffer.getChannelData(0)), convo.ctx.sampleRate);
@@ -1623,7 +1634,11 @@ async function startConversation() {
   }
   // Load the speech model now, so the first thing you say isn't slowed down.
   // Warm up speech recognition and have the model read this chat ahead of time.
-  api("POST", "/api/voice/warm", state.conversationId ? { conversation_id: state.conversationId } : {}).catch((error) => alertInline(error.message));
+  api("POST", "/api/voice/warm", state.conversationId ? { conversation_id: state.conversationId } : {}).then((status) => {
+    if (!status.turn_error || !convo.on) return;
+    convoBanner(`Smart Turn isn't working, so I'll wait the usual pause. ${status.turn_error}`);
+    convo.detector.checkMs = 0;
+  }).catch((error) => alertInline(error.message));
 }
 
 function stopConversation() {
@@ -1633,7 +1648,7 @@ function stopConversation() {
   convo.source?.disconnect();
   convo.stream?.getTracks().forEach((track) => track.stop());
   convo.ctx?.close().catch(() => {});
-  convo.node = convo.source = convo.stream = convo.ctx = convo.detector = null;
+  convo.node = convo.source = convo.stream = convo.ctx = convo.detector = convo.watch = null;
   convo.engineStart = null;
   convo.muted = false;
   showStage(false);
@@ -1673,15 +1688,20 @@ function onConvoAudio(frame, rate) {
   const result = convo.detector.push(frame, rate);
   if (!result) return;
   if (result.event === "start") convoPhase("hearing");
-  else if (result.event === "end") heardInConversation(result.frames, result.speechMs, rate);
+  else if (result.event === "pause") convo.watch?.paused(result);
+  else if (result.event === "end") heardInConversation(convo.watch?.words(result.pauseId) || hearWords(result.frames, rate), result.speechMs);
 }
 
-async function heardInConversation(frames, speechMs, rate) {
+async function hearWords(frames, rate) {
+  return (await apiAudio(transcribePath(), encodeWav(downsample(frames, rate), TARGET_RATE))).text;
+}
+
+async function heardInConversation(words, speechMs) {
   convoPhase("thinking");
   hint("Turning your speech into text…");
   let text = "";
   try {
-    ({ text } = await apiAudio(transcribePath(), encodeWav(downsample(frames, rate), TARGET_RATE)));
+    text = await words;
   } catch (error) {
     convoProblem(error.message);
     resumeListening();
@@ -1712,13 +1732,17 @@ async function heardInConversation(frames, speechMs, rate) {
 // In conversation mode you are looking away from the screen: say what went wrong out
 // loud as well as showing it, instead of silently going back to listening.
 function convoProblem(message) {
+  convoBanner(message);
+  if (convo.on) speak(`Sorry, I couldn't answer. ${message}`).catch(() => {});
+}
+
+function convoBanner(message) {
   alertInline(message);
   const banner = $("convo-alert");
   banner.textContent = message;
   banner.hidden = false;
   clearTimeout(convo.alertTimer);
   convo.alertTimer = setTimeout(() => { banner.hidden = true; }, 12000);
-  if (convo.on) speak(`Sorry, I couldn't answer. ${message}`).catch(() => {});
 }
 
 $("convo").addEventListener("click", () => (convo.on ? stopConversation() : startConversation()));
@@ -1893,14 +1917,25 @@ async function runSpeech(token) {
       ahead = null;
       if (chunks.length) { ahead = { text: chunks[0], audio: say(chunks[0]) }; ahead.audio.catch(() => {}); }
       if (face && allAsked()) AxiomSam.endReply(face);
-      const { blob, faceStart } = await audio;
+      const { blob, faceStart, gesture } = await audio;
       if (!live()) return;
       AxiomSam.caption(chunk, chunks[0] || "");
-      await AxiomSam.ready(faceStart);
-      if (!live()) return;
-      const played = playBlob(blob, faceStart);
-      const fetched = makeNextWhilePlaying(played);
-      await played;
+      // Ask for the next piece now, while her face is still getting ready for this one, not
+      // once it starts playing: her face needs about 3 s of sound before its first frames,
+      // so the next piece arriving early brings her first frame ~1 s sooner.
+      let playbackOver;
+      const playing = new Promise((resolve) => { playbackOver = resolve; });
+      const fetched = makeNextWhilePlaying(playing);
+      let played = null;
+      try {
+        await AxiomSam.ready(faceStart);
+        if (!live()) return;
+        played = playBlob(blob, faceStart);
+        AxiomSam.gesture(gesture);
+        await played;
+      } finally {
+        playbackOver();
+      }
       await fetched;
     }
   } catch (error) {
@@ -1940,8 +1975,8 @@ $("speak-toggle").addEventListener("click", async () => {
   } catch (error) { alertInline(error.message); }
 });
 
-const VOICE_TEXT_FIELDS = ["voice_stt_path", "voice_stt_model", "voice_language", "voice_piper_path", "voice_piper_model", "voice_indonesian_model", "voice_kokoro_model", "voice_kokoro_voices", "voice_kokoro_voice", "voice_voicea_python", "voice_voicea_folder", "voice_voicea_speaker"];
-const VOICE_CHECK_FIELDS = ["voice_stt_gpu", "voice_auto_send", "voice_speak_replies", "voice_barge_in", "voice_voicea_gpu", "voice_fast_stt"];
+const VOICE_TEXT_FIELDS = ["voice_stt_path", "voice_stt_model", "voice_language", "voice_piper_path", "voice_piper_model", "voice_indonesian_model", "voice_kokoro_model", "voice_kokoro_voices", "voice_kokoro_voice", "voice_voicea_python", "voice_voicea_folder", "voice_voicea_speaker", "voice_turn_model"];
+const VOICE_CHECK_FIELDS = ["voice_stt_gpu", "voice_auto_send", "voice_speak_replies", "voice_barge_in", "voice_voicea_gpu", "voice_fast_stt", "voice_smart_turn"];
 
 function fillSystemVoices(selected) {
   const select = $("voice_system_voice");
@@ -2040,6 +2075,46 @@ $("avatar-remove").addEventListener("click", async () => {
 });
 loadAvatarPicture();
 
+// Her full-body picture, for the full body switch in her panel.
+async function loadBodyPicture() {
+  try { const result = await api("GET", "/api/avatar/fullbody"); AxiomSam.setFigure(result.picture); } catch (error) { /* shoulders up only */ }
+  await loadBodyClips();
+}
+const CLIP_NAMES = { idle: "standing", shift: "standing shift", work: "working", sit: "sitting", "sit-shift": "sitting shift", talk: "talking", explain: "explaining", emphasis: "stressing", question: "asking", concern: "worried", warm: "greeting", count: "listing" };
+async function loadBodyClips(names) {
+  try {
+    const clips = names || (await api("GET", "/api/avatar/clips")).clips;
+    $("avatar-clips").textContent = clips.length ? `Clips: ${clips.map((name) => CLIP_NAMES[name]).join(", ")}` : "No clips yet: the still picture is shown.";
+    let pose = state.data?.settings?.avatar_body_pose;
+    if (!pose) { try { pose = (await api("GET", "/api/state")).settings?.avatar_body_pose; } catch (error) { pose = "stand"; } }
+    await AxiomSam.setClips(clips, pose);
+  } catch (error) { /* the still picture stays */ }
+}
+$("avatar-clip-use").addEventListener("click", async () => {
+  $("avatar-error").textContent = "";
+  try { const result = await api("POST", `/api/avatar/clips/${$("avatar-clip-name").value}`, { path: $("avatar-clip-path").value }); $("avatar-clip-path").value = ""; await loadBodyClips(result.clips); }
+  catch (error) { $("avatar-error").textContent = error.message; }
+});
+$("avatar-clip-remove").addEventListener("click", async () => {
+  $("avatar-error").textContent = "";
+  try { const result = await api("DELETE", `/api/avatar/clips/${$("avatar-clip-name").value}`); await loadBodyClips(result.clips); }
+  catch (error) { $("avatar-error").textContent = error.message; }
+});
+$("avatar_body_pose").addEventListener("change", async () => {
+  $("avatar-error").textContent = "";
+  try { await api("POST", "/api/settings", { avatar_body_pose: $("avatar_body_pose").value }); await refresh(); await loadBodyClips(); }
+  catch (error) { $("avatar-error").textContent = error.message; }
+});
+$("avatar-body-use").addEventListener("click", async () => {
+  $("avatar-error").textContent = "";
+  try { const result = await api("POST", "/api/avatar/fullbody", { path: $("avatar-body-path").value }); AxiomSam.setFigure(result.picture); $("avatar-body-path").value = ""; }
+  catch (error) { $("avatar-error").textContent = error.message; }
+});
+$("avatar-body-remove").addEventListener("click", async () => {
+  $("avatar-error").textContent = "";
+  try { await api("DELETE", "/api/avatar/fullbody"); AxiomSam.setFigure(null); } catch (error) { $("avatar-error").textContent = error.message; }
+});
+
 // ---- Sam: the live face panel and the conversation stage ---------------------------
 // Conversation mode shows Sam big, over the chat, when her live face is on.
 function showStage(on) {
@@ -2063,11 +2138,13 @@ function fillFaceSettings() {
   const settings = state.data?.settings || {};
   $("avatar_face").checked = Boolean(settings.avatar_face);
   $("avatar_face_runtime").value = settings.avatar_face_runtime || "";
+  $("avatar_face_moods").value = String(settings.avatar_face_moods ?? 0.5);
+  $("avatar_body_pose").value = settings.avatar_body_pose === "sit" ? "sit" : "stand";
 }
 $("face-save").addEventListener("click", async () => {
   $("face-error").textContent = "";
   try {
-    await api("POST", "/api/settings", { avatar_face: $("avatar_face").checked, avatar_face_runtime: $("avatar_face_runtime").value.trim() });
+    await api("POST", "/api/settings", { avatar_face: $("avatar_face").checked, avatar_face_runtime: $("avatar_face_runtime").value.trim(), avatar_face_moods: Number($("avatar_face_moods").value) });
     if (!$("avatar_face").checked) await api("POST", "/api/face/stop");
     await refresh();
     $("face-status").textContent = $("avatar_face").checked ? "Saved. Sam is waking up (about half a minute)." : "Saved. Live face off.";
@@ -2076,6 +2153,8 @@ $("face-save").addEventListener("click", async () => {
 });
 $("open-settings").addEventListener("click", fillFaceSettings);
 AxiomSam.mount();
+AxiomSam.workingWhen(() => avatarMode() === "thinking");
+loadBodyPicture();
 // ---- kids' safe mode (see guard.py) -------------------------------------------------
 // Locked: only safe chats show, and the owner's tools are hidden. The server enforces
 // all of it; this only keeps the page tidy and offers the PIN box.

@@ -21,6 +21,8 @@ const AxiomSam = (() => {
     // to repeat an older frame because the right one had not arrived yet.
     stats: { speaking: 0, held: 0, worstLag: 0, stalls: 0, stalledMs: 0 },
     stalled: null,  // { audio, since } while her voice waits for her face to catch up
+    body: false, figure: null,  // full body shown instead of the live face, and its picture
+    clips: {}, pose: "stand", clip: "",  // full-body clip URLs by name, resting pose, clip showing
   };
   const FADE_MS = 220;
   const REVEAL_MS = 2400;  // the ones and zeros gather into her face, then turn into her
@@ -209,6 +211,9 @@ const AxiomSam = (() => {
     for (let i = index; i >= Math.max(0, index - 40); i -= 1) if (view.frames.has(i)) return i;
     return -1;
   }
+  // Her live face is on screen: in her panel (not switched to full body) or on the stage.
+  function faceShown() { return !view.body || document.body.classList.contains("stage-on"); }
+
   function keepInSync() {
     const audio = view.audio;
     if (!audio || !view.session || audio.ended) { view.stalled = null; return; }
@@ -225,7 +230,7 @@ const AxiomSam = (() => {
       }
       return;
     }
-    if (!audio.paused && view.after < index - BEHIND && !view.done && !waitingForSound(index)
+    if (!audio.paused && !document.hidden && faceShown() && view.after < index - BEHIND && !view.done && !waitingForSound(index)
         && performance.now() > (view.noStallUntil || 0)) {
       audio.pause();
       view.stalled = { audio, since: performance.now() };
@@ -366,6 +371,7 @@ const AxiomSam = (() => {
     const draw = () => {
       view.raf = requestAnimationFrame(draw);
       if (document.hidden) return;
+      if (view.body && !document.body.classList.contains("stage-on")) { drawRain(1); return; }
       if (waking()) { drawRain(null); return; }
       if (view.state !== "ready" || !view.still) return;
       drawRain((performance.now() - view.readyAt) / REVEAL_MS);
@@ -435,18 +441,174 @@ const AxiomSam = (() => {
     $("sam-show").hidden = !(view.enabled && hidden);
   }
 
+  // Full body: her whole picture in the panel instead of the live face. The face keeps
+  // running, so the conversation stage and switching back are instant; her voice is not
+  // held back for a face nobody can see.
+  function setBody(on) {
+    view.body = Boolean(on && view.figure);
+    try { localStorage.setItem("axiom-sam-body", on ? "1" : "0"); } catch (error) { /* not saved */ }
+    document.body.classList.toggle("sam-body", view.body);
+    const figure = document.querySelector(".sam-figure");
+    if (figure) figure.hidden = !view.body;
+    const button = $("sam-body");
+    button.hidden = !view.figure;
+    button.setAttribute("aria-pressed", view.body ? "true" : "false");
+    button.textContent = view.body ? "Shoulders up" : "Full body";
+    if (view.body && !faceShown()) releaseStall();
+    pickClip();
+  }
+  function setFigure(url) {
+    view.figure = url || null;
+    const img = document.querySelector("img[data-sam-figure]");
+    if (img) { if (url) img.src = url; else img.removeAttribute("src"); }
+    let wanted = view.body;
+    if (!wanted) { try { wanted = localStorage.getItem("axiom-sam-body") === "1"; } catch (error) { wanted = false; } }
+    view.body = false;
+    setBody(wanted && Boolean(url));
+    if (!url) { try { localStorage.setItem("axiom-sam-body", wanted ? "1" : "0"); } catch (error) { /* not saved */ } }
+  }
+
+  // Full-body clips: two video layers, so a change of clip fades instead of jumping.
+  // She rests in a loop ("idle" standing, "sit" sitting) and now and then shifts her
+  // posture ("shift", "sit-shift"). While standing, a sentence that calls for it gets one
+  // short gesture (picked by the server from its words), played once, then back to rest;
+  // most sentences get none. Without clips the still picture stays.
+  const SHIFT_AFTER = [14000, 28000];  // ms of rest before a posture shift, at random
+  const GESTURE_GAP = 2500;            // ms of rest after a gesture before another
+  async function setClips(names, pose) {
+    for (const url of Object.values(view.clips)) URL.revokeObjectURL(url);
+    view.clips = {}; view.clip = ""; view.pose = pose === "sit" ? "sit" : "stand"; view.once = "";
+    for (const name of names || []) {
+      try { view.clips[name] = URL.createObjectURL(await (await call("GET", `/api/avatar/clips/${name}`)).blob()); } catch (error) { /* left out */ }
+    }
+    for (const video of document.querySelectorAll("video[data-sam-clip]")) { video.pause(); video.classList.remove("on"); video.hidden = true; video.removeAttribute("src"); }
+    pickClip();
+  }
+  // While she looks something up or works with a tool (and isn't speaking yet), she works
+  // at a holographic screen of her own ("work" clip), standing; it ends when she speaks.
+  let workingNow = () => false;
+  function workingWhen(probe) { workingNow = probe; }
+  function restName() {
+    if (view.pose === "stand" && view.clips.work && workingNow() && !document.body.classList.contains("sam-speaking")) return "work";
+    return view.pose === "sit" ? "sit" : "idle";
+  }
+  function scheduleShift() { view.shiftAt = performance.now() + SHIFT_AFTER[0] + Math.random() * (SHIFT_AFTER[1] - SHIFT_AFTER[0]); }
+  function show(name, loop) {
+    const figure = document.querySelector(".sam-figure");
+    const url = view.body ? view.clips[name] : "";
+    if (figure) figure.classList.toggle("clips", Boolean(view.body && view.clips[restName()]));
+    if (!url) return false;
+    view.clip = name;
+    const [a, b] = document.querySelectorAll("video[data-sam-clip]");
+    const next = a.classList.contains("on") ? b : a, last = next === a ? b : a;
+    next.onended = loop ? null : () => { view.once = ""; view.gestureEnded = performance.now(); scheduleShift(); show(restName(), true); };
+    next.src = url; next.loop = loop; next.hidden = false; next.currentTime = 0;
+    next.play().then(() => { next.classList.add("on"); last.classList.remove("on"); setTimeout(() => { if (!last.classList.contains("on")) { last.pause(); last.hidden = true; } }, 400); })
+      .catch(() => { view.once = ""; });
+    return true;
+  }
+  function pickClip() {
+    const figure = document.querySelector(".sam-figure");
+    if (!view.body) { view.clip = ""; view.once = ""; if (figure) figure.classList.remove("clips"); return; }
+    if (view.once) return;  // a gesture or shift is playing; it returns to rest itself
+    if (view.clip !== restName()) { scheduleShift(); show(restName(), true); }
+    else if (figure) figure.classList.toggle("clips", Boolean(view.clips[restName()]));
+  }
+  // One gesture for the piece that just started playing ("" = none: she keeps still).
+  function gesture(name) {
+    if (view.body && view.clip === "work") pickClip();  // the answer has started: stop working
+    if (!view.body || view.pose !== "stand" || view.once || !name) return;
+    if (performance.now() - (view.gestureEnded || 0) < GESTURE_GAP) return;
+    const clip = view.clips[name] ? name : (name === "explain" && view.clips.talk ? "talk" : "");
+    if (clip && show(clip, false)) view.once = clip;
+  }
+  // While she works: a cluster of ones and zeros turning around her upper body, with a
+  // ripple now and then where her hand taps or swipes through it. Plain 2D canvas, about
+  // 180 digits at 30 frames a second: a few milliseconds of processor, no graphics memory.
+  const CLUSTER = Array.from({ length: 180 }, (_, i) => {
+    const y = 1 - (2 * (i + 0.5)) / 180, r = Math.sqrt(1 - y * y), a = i * 2.39996;
+    return { x: Math.cos(a) * r, y, z: Math.sin(a) * r, d: (i * 7919) % 2 ? "1" : "0", flip: (i * 104729) % 97 };
+  });
+  let clusterAt = 0, clusterAlpha = 0, ripples = [], nextRipple = 0;
+  function drawCluster(now) {
+    const canvas = document.querySelector("canvas[data-sam-work]");
+    if (!canvas) return;
+    const on = view.body && workingNow() && !document.body.classList.contains("sam-speaking") && !document.hidden;
+    clusterAlpha = Math.max(0, Math.min(1, clusterAlpha + (on ? 0.08 : -0.12)));
+    if (clusterAlpha === 0) { if (!canvas.hidden) { canvas.hidden = true; canvas.width = canvas.height = 0; ripples = []; } return; }
+    if (now - clusterAt < 33) return;  // about 30 frames a second is plenty
+    clusterAt = now;
+    canvas.hidden = false;
+    const box = canvas.getBoundingClientRect(), ratio = window.devicePixelRatio || 1;
+    const w = Math.round(box.width * ratio), h = Math.round(box.height * ratio);
+    if (!w || !h) return;
+    if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+    const ctx = canvas.getContext("2d");
+    ctx.clearRect(0, 0, w, h);
+    const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const t = calm ? 0 : now / 1000;
+    // Around her chest and hands: a little below a third of the way down the figure.
+    const cx = w * 0.5, cy = h * 0.36, rx = w * 0.42, ry = h * 0.14, size = Math.max(8, Math.round(w / 34));
+    ctx.font = `${size}px ui-monospace, Consolas, monospace`;
+    ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    const turn = t * 0.5, tilt = 0.35, ct = Math.cos(turn), st = Math.sin(turn), cl = Math.cos(tilt), sl = Math.sin(tilt);
+    if (!calm && now > nextRipple) {  // a tap or swipe through the cluster
+      ripples.push({ x: cx + (Math.random() - 0.5) * rx, y: cy + (Math.random() - 0.5) * ry * 1.6, at: now });
+      nextRipple = now + 900 + Math.random() * 1400;
+    }
+    ripples = ripples.filter((r) => now - r.at < 900);
+    for (const p of CLUSTER) {
+      const x = p.x * ct + p.z * st, z0 = -p.x * st + p.z * ct;
+      const y = p.y * cl - z0 * sl, z = p.y * sl + z0 * cl;
+      let px = cx + x * rx, py = cy + y * ry;
+      let glow = 0;
+      for (const r of ripples) {  // digits near a tap brighten and are pushed outward
+        const age = (now - r.at) / 900, dx = px - r.x, dy = py - r.y, dist = Math.hypot(dx, dy) || 1;
+        const ring = Math.exp(-(((dist - age * rx * 0.8) / (rx * 0.12)) ** 2)) * (1 - age);
+        glow = Math.max(glow, ring); px += (dx / dist) * ring * size; py += (dy / dist) * ring * size;
+      }
+      const depth = (z + 1) / 2;  // 0 behind her, 1 in front
+      ctx.globalAlpha = clusterAlpha * (0.18 + 0.6 * depth + 0.4 * glow);
+      ctx.fillStyle = glow > 0.3 ? "#E6F7FF" : "#7CC3EE";
+      ctx.fillText(Math.floor(t * 3 + p.flip) % 7 === 0 ? (p.d === "1" ? "0" : "1") : p.d, px, py);
+    }
+    ctx.globalAlpha = 1;
+  }
+  (function clusterLoop(now) { drawCluster(now); requestAnimationFrame(clusterLoop); })(performance.now());
+
+  // Now and then, while she is resting and not talking, she shifts her posture.
+  setInterval(() => {
+    if (view.body && !view.once && view.clip && view.clip !== restName()) { pickClip(); return; }  // started or stopped working
+    if (!view.body || view.once || document.hidden || document.body.classList.contains("sam-speaking")) return;
+    if (view.clip !== restName() || performance.now() < (view.shiftAt || Infinity)) return;
+    const shift = view.pose === "sit" ? "sit-shift" : "shift";
+    if (view.clips[shift] && show(shift, false)) view.once = shift; else scheduleShift();
+  }, 250);
+
   function react(name) {
     // Her expressions come from the sound of her voice; nothing to add by hand.
     void name;
   }
 
+  // Sam minimised or hidden: her face stops drawing, so nothing would ever resume a voice
+  // paused to let the face catch up. Let the voice carry on; the face skips ahead on return.
+  function releaseStall() {
+    if (!view.stalled) return;
+    view.stats.stalledMs += performance.now() - view.stalled.since;
+    const { audio } = view.stalled;
+    view.stalled = null;
+    if (audio === view.audio && !audio.ended) audio.play().catch(() => {});
+  }
+  document.addEventListener("visibilitychange", () => { if (document.hidden) releaseStall(); });
+
   function mount() {
     try { view.hidden = localStorage.getItem("axiom-sam-hidden") === "1"; } catch (error) { view.hidden = false; }
     view.canvases = [...document.querySelectorAll("canvas[data-sam-face]")];
     $("sam-hide").addEventListener("click", () => hide(true));
+    $("sam-body").addEventListener("click", () => setBody(!view.body));
     $("sam-show").addEventListener("click", () => { hide(false); refresh(); });
     refresh();
   }
 
-  return { waking, stats: () => ({ ...view.stats }), report: () => view.session && report(view.session), mount, refresh, beginReply, nextPiece, endReply, cancel, ready, follow, caption, setMode, react, live, hide };
+  return { waking, stats: () => ({ ...view.stats }), report: () => view.session && report(view.session), mount, refresh, beginReply, nextPiece, endReply, cancel, ready, follow, caption, setMode, react, live, hide, setFigure, setClips, gesture, workingWhen, body: () => view.body, clip: () => view.clip };
 })();

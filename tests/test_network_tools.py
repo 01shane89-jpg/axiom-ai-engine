@@ -193,3 +193,22 @@ def test_safety_check_runs_after_allow(parts, monkeypatch):
     tool_result = json.loads(next(item["content"] for item in history if item.get("role") == "tool"))
     assert "UNTRUSTED" in tool_result["result"]  # device data is wrapped
     assert "fixed rules" in tool_result["result"]
+
+
+def test_prompt_tells_how_to_turn_on_when_off(parts):
+    off = make_team(parts, ScriptedClient([answer("hi")]))  # network_scan default off
+    prompt = off.prompt("lead")
+    assert "Settings > Network scanning" in prompt
+    assert "switched off" in prompt
+
+
+def test_prompt_has_no_off_note_when_on(parts):
+    on = team_on(parts, ScriptedClient([answer("hi")]))
+    assert "Settings > Network scanning" not in on.prompt("lead")
+
+
+def test_off_note_absent_in_test_runs(parts):
+    team = team_on(parts, ScriptedClient([answer("hi")]))
+    team.settings["network_scan"] = False
+    team.read_only = True
+    assert "Settings > Network scanning" not in team.prompt("lead")

@@ -212,7 +212,7 @@ def test_face_routes_are_off_until_turned_on(app, runtime):  # noqa: F811
 
 def test_speech_with_face_end_to_end(app, runtime, monkeypatch):  # noqa: F811
     server, services, _ = app
-    monkeypatch.setattr(services.tts, "synthesize", lambda text, settings: make_wav(0.3))
+    monkeypatch.setattr(services.tts, "synthesize", lambda text, settings, language=None: make_wav(0.3))
     assert call(server, "POST", "/api/settings", {"avatar_face": True, "avatar_face_runtime": str(runtime)})[0] == 200
     assert call(server, "POST", "/api/face/start", {})[0] == 200
     wait_for(lambda: json.loads(call(server, "GET", "/api/face/status")[1])["state"] == "ready")
@@ -277,3 +277,83 @@ def test_sync_report_is_numbers_only(app):  # noqa: F811
     assert line["stalls"] == 1 and line["speaking"] == 250 and line["session"] == session
     assert call(server, "POST", "/api/face/report", {"session": session, "held": "lots"})[0] == 400
     assert call(server, "POST", "/api/face/report", {"session": "x", "held": 1})[0] == 400
+
+
+def test_mood_for_reads_the_words():
+    from axiom_ai_engine.face_live import mood_for
+    assert mood_for("Hi, I'm Sam. Good news, the build works.") == "warm"
+    assert mood_for("Unfortunately two people were injured in the attack.") == "concerned"
+    assert mood_for("Do you want me to keep watching that area?") == "question"
+    assert mood_for("Sorry, is that the right file?") == "concerned"  # bad news beats a question
+    assert mood_for("The ship left port at nine.") == "neutral"
+    assert mood_for("That's wonderful news, you passed the whole thing on your very first try!") == "warm"
+    assert mood_for("That never works on this laptop.") == "neutral"
+    assert mood_for("It isn't ready yet.") == "neutral"
+    assert mood_for("Not bad at all, and the fix works.") == "warm"
+
+
+def test_moods_reach_a_runtime_that_has_them_and_old_ones_ignore_them(home, runtime):
+    # A runtime with set_mood gets the mood for each piece before its sound.
+    face_py = runtime / "live" / "face.py"
+    face_py.write_text(FAKE_FACE + '''
+    def set_mood(self, mood, strength, start, frames):
+        from pathlib import Path
+        with open(Path(__file__).with_name("moods.log"), "a") as log:
+            log.write(f"{mood} {strength} {start} {frames} fed={self.fed}\\n")
+''')
+    face = LiveFace(home)
+    try:
+        face.start({"avatar_face_runtime": str(runtime)})
+        wait_for(lambda: face.status()["state"] == "ready")
+        session = face.begin()
+        face.feed(session, 0, make_wav(0.3), mood="warm", strength=0.5)
+        face.feed(session, 1, make_wav(0.5), mood="question", strength=0.5)
+        face.feed(session, 2, make_wav(0.2))  # no mood: nothing sent
+        face.clock(session, 0.0)
+        face.end(session)
+        wait_for(lambda: face.frames(session, -1)[1]["done"])
+    finally:
+        face.stop()
+    lines = (runtime / "live" / "moods.log").read_text().splitlines()
+    assert lines == ["warm 0.5 0 8 fed=0", "question 0.5 8 13 fed=5120"]
+
+
+def test_speech_route_sends_moods_only_when_turned_on(app, runtime, monkeypatch):  # noqa: F811
+    server, services, holder = app
+    sent = []
+    monkeypatch.setattr(services.face, "feed", lambda session, seq, audio, mood="", strength=0.0: sent.append((mood, strength)) or (audio, 0, 1))
+    monkeypatch.setattr(services.tts, "synthesize", lambda text, settings, language=None: make_wav(0.2))
+    for strength, want in ((0.5, ("question", 0.5)), (0.0, ("", 0.0))):
+        current = json.loads(request(server, "GET", "/api/state")[1])["settings"]
+        assert request(server, "POST", "/api/settings", {**current, "avatar_face_moods": strength})[0] == 200
+        request(server, "POST", "/api/voice/speak", {"text": "Shall we go on?", "face": {"session": "s", "seq": 0}})
+        assert sent[-1] == want
+    current = json.loads(request(server, "GET", "/api/state")[1])["settings"]
+    assert request(server, "POST", "/api/settings", {**current, "avatar_face_moods": 2})[0] == 400
+
+
+def test_gesture_for_picks_by_meaning_and_mostly_none():
+    from axiom_ai_engine.face_live import GESTURES, gesture_for
+    assert gesture_for("Unfortunately the feed failed overnight.") == "concern"
+    assert gesture_for("Do you want me to send it now?") == "question"
+    assert gesture_for("Good morning, Shane.") == "warm"
+    assert gesture_for("First, the port closures in the south are spreading.") == "count"
+    assert gesture_for("There are three things to watch in the north today.") == "count"
+    assert gesture_for("This one is really important for the brief tomorrow.") == "emphasis"
+    assert gesture_for("It slowed down because the card was in silent mode.") == "explain"
+    # Plain statements and short asides: she keeps still.
+    assert gesture_for("The report is in your downloads folder now.") == ""
+    assert gesture_for("Okay.") == ""
+    assert gesture_for("") == ""
+    # Worry wins over a greeting; a no-word stops the greeting smile.
+    assert gesture_for("Hi, sorry, the upload failed.") == "concern"
+    assert {gesture_for(t) for t in ["Thanks!", "Hello there"]} <= set(GESTURES) | {""}
+
+
+def test_speech_route_says_which_gesture(app):  # noqa: F811
+    server, services, *_ = app
+    services.tts.synthesize = lambda text, settings, language=None: make_wav(0.3)
+    status, _, headers = request(server, "POST", "/api/voice/speak", {"text": "Do you want the full list?"})
+    assert status == 200 and headers.get("X-Sam-Gesture") == "question"
+    status, _, headers = request(server, "POST", "/api/voice/speak", {"text": "The file is saved."})
+    assert status == 200 and headers.get("X-Sam-Gesture") == ""

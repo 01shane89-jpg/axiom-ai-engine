@@ -1,4 +1,7 @@
-"""The avatar picture: one image the user chose, kept in the app's data folder.
+"""The avatar pictures: images the user chose, kept in the app's data folder.
+
+Two slots: "picture" (her face, looking straight ahead) and "fullbody" (all of her, shown
+when the Sam panel is switched to full body).
 
 The picture is never part of the app's code (the repository is public), it stays on this
 computer. Only PNG, JPEG and WebP files up to 8 MB are taken, checked by their first bytes,
@@ -11,10 +14,22 @@ from pathlib import Path
 
 MAX_PICTURE_BYTES = 8 * 1024 * 1024
 KINDS = {"png": "image/png", "jpg": "image/jpeg", "webp": "image/webp"}
+SLOTS = ("picture", "fullbody")
+# Full-body motion clips, made once on this computer: standing and sitting loops, a
+# posture shuffle for each (played now and then while she waits), working at a
+# holographic screen (while she looks things up), a
+# general talking gesture (used for explaining when there is no "explain" clip), and one
+# short gesture per kind of sentence (see face_live.GESTURES).
+CLIPS = ("idle", "shift", "work", "sit", "sit-shift", "talk", "explain", "emphasis", "question", "concern", "warm", "count")
+MAX_CLIP_BYTES = 64 * 1024 * 1024
 
 
 class AvatarError(Exception):
     """A picture that can't be used, with a reason a person can act on."""
+
+
+def _is_mp4(data: bytes) -> bool:
+    return len(data) > 12 and data[4:8] == b"ftyp"
 
 
 def _kind(data: bytes) -> str | None:
@@ -31,16 +46,22 @@ class AvatarStore:
     def __init__(self, home: Path) -> None:
         self.folder = home / "avatar"
 
-    def _current(self) -> Path | None:
+    @staticmethod
+    def _slot(slot: str) -> str:
+        if slot not in SLOTS:
+            raise ValueError(f"unknown avatar slot {slot!r}")
+        return slot
+
+    def _current(self, slot: str = "picture") -> Path | None:
         for kind in KINDS:
-            path = self.folder / f"picture.{kind}"
+            path = self.folder / f"{self._slot(slot)}.{kind}"
             if path.is_file():
                 return path
         return None
 
-    def load(self) -> dict[str, str | None]:
+    def load(self, slot: str = "picture") -> dict[str, str | None]:
         """The picture as a data: URL (the page only loads images from itself or data:)."""
-        path = self._current()
+        path = self._current(slot)
         if path is None:
             return {"picture": None}
         data = path.read_bytes()
@@ -49,7 +70,7 @@ class AvatarStore:
             return {"picture": None}
         return {"picture": f"data:{KINDS[kind]};base64,{base64.b64encode(data).decode('ascii')}"}
 
-    def set_from(self, source: str) -> str:
+    def set_from(self, source: str, slot: str = "picture") -> str:
         """Copy the chosen file in. Returns its kind."""
         path = Path(str(source or "").strip().strip('"'))
         if not str(path) or not path.is_file():
@@ -61,10 +82,43 @@ class AvatarStore:
         if kind is None:
             raise AvatarError("That file is not a PNG, JPEG or WebP picture.")
         self.folder.mkdir(parents=True, exist_ok=True)
-        self.remove()
-        (self.folder / f"picture.{kind}").write_bytes(data)
+        self.remove(slot)
+        (self.folder / f"{self._slot(slot)}.{kind}").write_bytes(data)
         return kind
 
-    def remove(self) -> None:
+    def remove(self, slot: str = "picture") -> None:
         for kind in KINDS:
-            (self.folder / f"picture.{kind}").unlink(missing_ok=True)
+            (self.folder / f"{self._slot(slot)}.{kind}").unlink(missing_ok=True)
+
+    # ---- full-body clips ----------------------------------------------------------
+    def _clip_path(self, name: str) -> Path:
+        if name not in CLIPS:
+            raise AvatarError("Unknown clip. Use one of: " + ", ".join(CLIPS) + ".")
+        return self.folder / "clips" / f"{name}.mp4"
+
+    def clips(self) -> list[str]:
+        """The clips that are there, in the order idle, talk, sit."""
+        return [name for name in CLIPS if self._clip_path(name).is_file()]
+
+    def clip(self, name: str) -> bytes | None:
+        path = self._clip_path(name)
+        if not path.is_file() or path.stat().st_size > MAX_CLIP_BYTES:
+            return None
+        data = path.read_bytes()
+        return data if _is_mp4(data) else None
+
+    def set_clip(self, name: str, source: str) -> None:
+        target = self._clip_path(name)
+        path = Path(str(source or "").strip().strip('"'))
+        if not str(path) or not path.is_file():
+            raise AvatarError("Pick an MP4 video file.")
+        if path.stat().st_size > MAX_CLIP_BYTES:
+            raise AvatarError("That video is bigger than 64 MB. Use a shorter one.")
+        data = path.read_bytes()
+        if not _is_mp4(data):
+            raise AvatarError("That file is not an MP4 video.")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+
+    def remove_clip(self, name: str) -> None:
+        self._clip_path(name).unlink(missing_ok=True)

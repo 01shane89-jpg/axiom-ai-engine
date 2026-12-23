@@ -259,6 +259,36 @@ class WindowsBackend:
             time.sleep(0.1)
         raise DesktopError("I can't tell where the cursor is in that window, so I'm not pressing keys there.")
 
+    def spot(self, window: Window, control: Control | None) -> tuple[int, int, bool] | None:
+        """The middle of a control (or window) in real screen pixels, and whether some other
+        program's window covers it there. None when it isn't on the screen."""
+        user32 = self.user32
+        user32.SetThreadDpiAwarenessContext.restype = ctypes.c_void_p
+        user32.SetThreadDpiAwarenessContext.argtypes = (ctypes.c_void_p,)
+        user32.GetWindowRect.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.RECT))
+        user32.WindowFromPoint.restype = user32.GetAncestor.restype = wintypes.HWND
+        user32.WindowFromPoint.argtypes = (wintypes.POINT,)
+        user32.GetAncestor.argtypes = (wintypes.HWND, wintypes.UINT)
+        user32.MonitorFromPoint.restype = ctypes.c_void_p
+        user32.MonitorFromPoint.argtypes = (wintypes.POINT, wintypes.DWORD)
+        before = user32.SetThreadDpiAwarenessContext(-4)
+        try:
+            frame = wintypes.RECT()
+            if user32.IsIconic(window.handle) or not user32.GetWindowRect(window.handle, ctypes.byref(frame)):
+                return None
+            rect = control.ref.CurrentBoundingRectangle if control is not None else frame
+            left, top, right, bottom = max(rect.left, frame.left), max(rect.top, frame.top), min(rect.right, frame.right), min(rect.bottom, frame.bottom)
+            if right <= left or bottom <= top:
+                return None
+            point = wintypes.POINT((left + right) // 2, (top + bottom) // 2)
+            if not user32.MonitorFromPoint(point, 0):
+                return None
+            top_window = int(user32.GetAncestor(user32.WindowFromPoint(point), 2) or 0)
+            return point.x, point.y, top_window != window.handle and self._pid(top_window) != window.pid
+        finally:
+            if before:
+                user32.SetThreadDpiAwarenessContext(before)
+
     # ---- acting without the mouse or keyboard ------------------------------------------
     def press(self, window: Window, control: Control) -> None:
         if control.kind in ("box", "document"):

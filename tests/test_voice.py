@@ -237,7 +237,7 @@ def test_voice_api(app, monkeypatch):
     log = (services.home / "audit.jsonl").read_text(encoding="utf-8")
     assert "voice_heard" in log and "open the notes" not in log  # sizes only, never the words
 
-    monkeypatch.setattr(services.tts, "synthesize", lambda text, settings: make_wav(0.2))
+    monkeypatch.setattr(services.tts, "synthesize", lambda text, settings, language=None: make_wav(0.2))
     status, data, headers = call(server, "POST", "/api/voice/speak", json.dumps({"text": "hello"}))
     assert status == 200 and headers["Content-Type"] == "audio/wav" and data[:4] == b"RIFF"
     assert "media-src 'self' blob:" in headers["Content-Security-Policy"]
@@ -250,6 +250,66 @@ def test_voice_api_needs_token(app):
     assert connection.getresponse().status == 403
     connection.close()
 
+
+def test_heard_language_reads_whisper_verbose_json():
+    from axiom_ai_engine.voice import heard_language
+    assert heard_language({"language": "indonesian", "language_probabilities": {"id": 0.97, "ms": 0.02}}) == ("id", 0.97)
+    assert heard_language({"detected_language": "english", "detected_language_probability": 0.5}) == ("en", 0.5)
+    assert heard_language({}) == (None, None)
+
+
+def test_a_short_unsure_clip_keeps_the_chat_language_and_a_clear_one_changes_it():
+    from axiom_ai_engine.voice import settle_language
+    # measured: Indonesian sentences of ~5 s heard at p 0.97; 1.4-2 s clips at p 0.46-0.57
+    assert settle_language(None, "id", 0.97, 5.7) == ("id", False)
+    assert settle_language("id", "en", 0.5, 1.45) == ("id", True)       # heard again in Indonesian
+    assert settle_language("id", "en", 0.55, 3.1) == ("id", False)      # longer: kept as heard, no switch
+    assert settle_language("id", "en", 0.9, 3.1) == ("en", False)       # clear English switches back
+
+
+def test_indonesian_chat_gets_the_indonesian_voice_for_lines_the_word_check_misses():
+    from axiom_ai_engine.voice import looks_english, looks_indonesian
+    line = "Apa buktinya?"
+    assert not looks_indonesian(line) and not looks_english(line)
+    assert looks_english("You can open the map and pick a country.")
+    # The line the OPI feedback form always ends with went to the Indonesian voice on the laptop.
+    assert looks_english("Practice estimate: 1+ to 2. Practice estimate only, not an official rating.")
+    assert not looks_english("Tesnya sudah cukup.") and not looks_english("Apa yang Anda lakukan di sana?")
+
+
+def test_spoken_turn_note_names_the_language_heard():
+    from axiom_ai_engine.agents import VOICE_NOTE, voice_note
+    assert "reply in Indonesian" in voice_note("id")
+    assert voice_note(None) == VOICE_NOTE and voice_note("xx") == VOICE_NOTE
+
+
+def test_transcribe_route_hears_a_short_unsure_clip_in_the_chats_language(app, monkeypatch):
+    server, services = app
+    asked = []
+
+    def fake(audio, settings, **kw):
+        asked.append(kw.get("language"))
+        if kw.get("language"):
+            return {"text": "Ya!", "seconds": 1.4, "took": 0.1, "language": kw["language"], "language_p": None}
+        clear = len(asked) == 1
+        return {"text": "Hari ini Anda bisa membantu saya." if clear else "Yeah!", "seconds": 5.0 if clear else 1.4,
+                "took": 0.1, "language": "id" if clear else "en", "language_p": 0.97 if clear else 0.5}
+
+    monkeypatch.setattr(services.stt, "transcribe", fake)
+    call(server, "POST", "/api/voice/transcribe?conversation=c1", make_wav(), kind="audio/wav")
+    assert services.spoken_language["c1"] == "id" and services.turn_language["c1"] == "id"
+    status, data, _ = call(server, "POST", "/api/voice/transcribe?conversation=c1", make_wav(), kind="audio/wav")
+    assert json.loads(data)["text"] == "Ya!" and asked == [None, None, "id"] and services.turn_language["c1"] == "id"
+
+
+def test_feedback_labels_keep_the_main_voice_in_an_indonesian_chat():
+    from axiom_ai_engine.voice import speak_indonesian
+
+    for line in ["**Practice Estimate:** 1+ to 2.", "**Held:**", "**Broke down:**", "1.", "- You said:", "The mock test is over."]:
+        assert not speak_indonesian(line, "id"), line
+    for line in ["Apa buktinya?", "Bagus!", "Baik, terima kasih.", "Silakan coba dalam bahasa Indonesia.", "Tesnya sudah cukup."]:
+        assert speak_indonesian(line, "id"), line
+    assert not speak_indonesian("Held:", None) and speak_indonesian("Saya pergi ke pantai dengan teman saya.", None)
 
 def test_clean_for_speech_drops_emoji_and_symbols_read_aloud():
     # Shane, 22 Dec: "sam reads emojies and also punchtuation". Kokoro/espeak read these as

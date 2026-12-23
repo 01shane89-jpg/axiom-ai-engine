@@ -72,22 +72,27 @@ class ChatClient:
         except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as error:
             raise LLMError(f"Could not reach the model server ({error}).") from error
 
-    def chat(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None, on_text: Callable[[str], None] | None = None, *, must_call: bool = False) -> dict[str, Any]:
+    def chat(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None, on_text: Callable[[str], None] | None = None, *, must_call: bool = False, no_calls: bool = False) -> dict[str, Any]:
         """One model call. With on_text, the answer streams: on_text gets each new piece
         of text as the model writes it, so the app can show and speak it early.
-        must_call: the model has to use one of the tools instead of just talking."""
+        must_call: the model has to use one of the tools instead of just talking.
+        no_calls: the tools are still sent (so the prompt starts the same and the model
+        server's cache holds), but the model may not call any of them."""
 
         body: dict[str, Any] = {
             "model": self.model,
             "messages": messages,
             "temperature": self.temperature,
-            "max_tokens": self.max_tokens,
+            # With tools on, a single call can carry a whole file (write_file of a 5 KB fill.json
+            # needed 2,023-2,048 tokens on the laptop and was cut off at the 2,048 cap). The cap is
+            # only a ceiling: an ordinary answer stops on its own long before it.
+            "max_tokens": max(self.max_tokens, TOOL_CALL_TOKENS) if tools and not no_calls else self.max_tokens,
             "stream": on_text is not None,
             "chat_template_kwargs": {"enable_thinking": self.thinking},
         }
         if tools:
             body["tools"] = tools
-            body["tool_choice"] = "required" if must_call else "auto"
+            body["tool_choice"] = "none" if no_calls else ("required" if must_call else "auto")
         request = urllib.request.Request(
             f"{self.base_url}/v1/chat/completions",
             data=json.dumps(body).encode("utf-8"),
@@ -150,6 +155,7 @@ def _tool_calls(raw: list[Any]) -> list[dict[str, Any]]:
 
 
 MAX_STREAM_BYTES = 8 * 1024 * 1024
+TOOL_CALL_TOKENS = 4096
 
 
 def _read_stream(response: Any, on_text: Callable[[str], None]) -> dict[str, Any]:

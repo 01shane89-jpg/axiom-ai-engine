@@ -17,7 +17,9 @@ from axiom_ai_engine.agents import AgentTeam, Run, run_turn
 from axiom_ai_engine.app import assist_place
 from axiom_ai_engine.config import DEFAULT_SETTINGS, SettingsError, validate_settings
 from axiom_ai_engine.desktop import DESKTOP_TOOLS, Control, Desktop, DesktopError, OneThread, Window, clean_url, match_app, names_window, risk_url, risky_site
+from axiom_ai_engine.claude_line import NOT_REMEMBERED_NOTE, claims_remembered
 from axiom_ai_engine.llm import LLMError
+from axiom_ai_engine.remote import must_stay
 from conftest import ScriptedClient, answer, auto_answer, make_team, tool_call
 from test_server import app, request  # noqa: F401  (fixture)
 
@@ -395,7 +397,7 @@ def test_a_step_that_hangs_is_given_up_on(monkeypatch):
 
 
 def test_settings_and_place():
-    for bad in ({"assist_side": "top"}, {"assist_autonomy": "never"}, {"assist_need_name": 1}):
+    for bad in ({"assist_side": "top"}, {"assist_autonomy": "never"}, {"assist_need_name": 1}, {"assist_show": "yes"}):
         with pytest.raises(SettingsError):
             validate_settings({**DEFAULT_SETTINGS, **bad})
     assert assist_place((0, 0, 1920, 1040), 1, "right", False) == (1558, 448, 350, 580)
@@ -544,6 +546,71 @@ def test_a_browser_that_just_started_gets_time_to_say_where_it_is():
     assert do("read_window", window=opened["window"])[0]["window"] == opened["window"]
 
 
+def test_the_persons_own_tab_for_her_site_is_hidden_behind_another_page():
+    backend, ask, desktop, do = make_own("deny")
+    window = next(item for item in backend.wins if item.app == "chrome.exe" and item.handle != 109)
+    backend.sites[window.handle] = "https://news.example/"
+    tab, other, close = Control("tab", "AXIOM App - Memory usage - 64 MB"), Control("tab", "Apple pie recipe"), Control("button", "Close")
+    backend.controls[window.handle] = [tab, other, close]
+    desktop._welcome.add(window.handle)
+    ids = numbers(do("read_window", window=desktop._id_for(window.handle))[0])
+    assert list(ids) == ["Apple pie recipe", "Close"]
+    do("press", control=ids["Apple pie recipe"])
+    with pytest.raises(DesktopError, match="was no"):  # it can't tell whose tab that closes
+        do("press", control=ids["Close"])
+    window.id = desktop._id_for(window.handle)
+    with pytest.raises(DesktopError, match="next tab could be"):
+        do("press_keys", keys="ctrl+tab", window=desktop._id_for(window.handle))
+    search = Control("button", "Tab search")
+    backend.controls[window.handle].append(search)
+    window.id = desktop._id_for(window.handle)
+    desktop._controls["98"] = (window, search)
+    with pytest.raises(DesktopError, match="lists all"):
+        do("press", control="98")
+    desktop._controls["99"] = (window, tab)  # as if it had been read before the tab went behind
+    with pytest.raises(DesktopError, match="own app.example.com"):
+        do("press", control="99")
+    backend.sites[window.handle] = "about:blank"  # a report the site opened in a new tab
+    with pytest.raises(DesktopError, match="which website made this page"):
+        do("read_window", window=desktop._id_for(window.handle))
+
+
+def test_her_window_still_loading_is_not_called_off_limits(monkeypatch):
+    backend, _, _, do = make_own()
+    opened = do("open_website", url="app.example.com")[0]["window"]
+    known, backend.address = backend.address, lambda window: None
+    monkeypatch.setattr("axiom_ai_engine.desktop.OWN_PAGE_SECONDS", 0.05)
+    with pytest.raises(DesktopError, match="still loading. It is not off limits"):
+        do("read_window", window=opened)
+    monkeypatch.setattr("axiom_ai_engine.desktop.OWN_PAGE_SECONDS", 5.0)
+    ready = time.monotonic() + 0.4
+    backend.address = lambda window: known(window) if time.monotonic() > ready else None
+    assert do("read_window", window=opened)[0]["window"] == opened
+
+
+def test_other_chats_get_only_the_name_of_her_window():
+    backend, _, desktop, do = make_own()
+    do("open_website", url="app.example.com")
+    window = next(item for item in backend.wins if item.handle == 109)
+    window.title = "Secret place - report"
+    backend.wins.insert(0, backend.wins.pop(backend.wins.index(window)))
+    desktop.begin("c2", "what's the weather")
+    front, listed = desktop.front("what's the weather")[0], do("list_windows")[0]
+    assert front["from_window"]["title"] == listed["from_window"][0]["title"] == "My own window for app.example.com"
+    assert "Secret" not in json.dumps([front, listed]) and not desktop.private()
+
+
+def test_a_private_chat_asks_before_any_other_website():
+    backend, ask, desktop, do = make_own("deny")
+    do("open_website", url="app.example.com")
+    with pytest.raises(DesktopError, match="was no"):
+        do("open_website", url="https://words-i-read.example.org")
+    assert "words-i-read" in ask.asked[0] and not any(step[0] == "open_url" for step in backend.done)
+    desktop.begin("c2", "")
+    do("open_website", url="https://example.org")  # other chats open plain addresses as before
+    assert len(ask.asked) == 1
+
+
 def test_what_she_read_there_goes_nowhere_else():
     backend, ask, desktop, do = make_own()
     do("list_windows")
@@ -582,7 +649,7 @@ def test_a_private_chat_uses_only_this_computers_model_and_no_way_out(parts):
     _, _, desktop, _ = make_own()
     settings = dict(DEFAULT_SETTINGS)
     other = ScriptedClient([tool_call("open_website", url="app.example.com")])
-    here = ScriptedClient([tool_call("read_window", window="w5"), *(tool_call(name) for name in ("remember", "write_draft", "message_claude", "run_command", "plugin__web__fetch")), answer("Here it is.")])
+    here = ScriptedClient([tool_call("read_window", window="w5"), *(tool_call(name) for name in ("remember", "write_draft", "message_claude", "run_command", "plugin__web__fetch")), answer("I've remembered it.")])
     sent = []
 
     class Line:
@@ -594,7 +661,8 @@ def test_a_private_chat_uses_only_this_computers_model_and_no_way_out(parts):
     build = lambda client, local: AgentTeam(client=client, folders=registry, files=files, commands=commands, audit=audit, settings=settings, desktop=desktop, claude=Line(), remember=lambda *fact: remembered.append(fact), private_client=lambda: local)  # noqa: E731
     run = Run("c9")
     run_turn(build(other, here), run, [], "open the app", lambda finished, history: None)
-    assert run.final == "Here it is." and run.private and not sent and not remembered
+    assert run.final.endswith(NOT_REMEMBERED_NOTE) and run.private and not sent and not remembered
+    assert must_stay(here.calls[-1]["messages"])  # what the last gate goes by
     assert len(other.calls) == 1 and "words on the page" not in json.dumps(other.calls)  # the other computer never saw it
     refused = [event["tool"] for event in run.events if event["type"] == "step" and not event["ok"]]
     assert refused == ["remember", "write_draft", "message_claude", "run_command", "plugin__web__fetch"]
@@ -618,6 +686,13 @@ def test_a_private_chat_stays_private_after_saving(app, monkeypatch):  # noqa: F
     monkeypatch.setattr(services.engine, "status", lambda: {"state": "failed", "error": "No model."})
     with pytest.raises(LLMError, match="stays on this computer"):
         services.private_client(services.settings.load())
+
+
+def test_a_claim_to_have_remembered_is_corrected():
+    for text in ("I've remembered the button names for every chat.", "Done. I will remember that.", "Those are saved for every chat now.", "Those names are saved to memory.", "I will keep those names in mind for every chat."):
+        assert claims_remembered(text), text
+    for text in ("I can't remember things in this chat.", "I don\u2019t remember.", "Nothing is saved for every chat here.", "The page has a Remember me box.", "It is saved in the plan.", "I will keep it short.", "Nothing was saved to memory."):
+        assert not claims_remembered(text), text
 
 
 def test_own_site_setting():
@@ -722,5 +797,7 @@ def test_real_windows_form(tmp_path):
         backend.bring_to_front(target)
         assert backend.focused(target) is not None
         assert backend.apps(), "the Start menu list is empty"
+        desktop.finish("c1")
+        time.sleep(0.5)  # the glow is gone before the next test looks
     finally:
         form.kill()

@@ -77,6 +77,10 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # default. Every scan shows the exact command and waits for the person's Allow, and the
     # risky ones (password, exploit, crash) pause and explain and are asked every time.
     "network_scan": False,
+    # How much her face shows the mood of what she says (0 = today's calm face, 1 = full).
+    "avatar_face_moods": 0.5,
+    # How she rests in full body: "stand" (talks with a gesture) or "sit".
+    "avatar_body_pose": "stand",
     # A note in the memory vault with standing rules: how the person wants work done.
     # Its text goes into the lead's instructions on every turn. Empty = no rules note.
     "rules_note": "Sam Rules.md",
@@ -118,6 +122,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # Conversation mode: how long a pause (seconds) means you have finished talking.
     "voice_conversation_pause": 0.8,
     "voice_fast_stt": True,
+    # Conversation mode: answer sooner when a sentence clearly sounds finished (turn.py).
+    "voice_smart_turn": False,
+    "voice_turn_model": "",
     # Conversation mode: talking over a spoken answer stops it and listens to you.
     "voice_barge_in": True,
     # ---- assist mode: the small window beside your work (see desktop.py) ----
@@ -136,10 +143,12 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "assist_own_site": "",
     # Only act on what is said after her name (or right after she answered).
     "assist_need_name": True,
+    # A glow around the screen and a pointer of her own while she works other apps.
+    "assist_show": True,
 }
 
-VOICE_PATH_KEYS = ("voice_stt_path", "voice_stt_model", "voice_piper_path", "voice_piper_model", "voice_indonesian_model", "voice_kokoro_model", "voice_kokoro_voices", "voice_voicea_python", "voice_voicea_folder")
-VOICE_BOOL_KEYS = ("voice_stt_gpu", "voice_speak_replies", "voice_auto_send", "voice_barge_in", "voice_voicea_gpu", "voice_fast_stt")
+VOICE_PATH_KEYS = ("voice_stt_path", "voice_stt_model", "voice_piper_path", "voice_piper_model", "voice_indonesian_model", "voice_kokoro_model", "voice_kokoro_voices", "voice_voicea_python", "voice_voicea_folder", "voice_turn_model")
+VOICE_BOOL_KEYS = ("voice_stt_gpu", "voice_speak_replies", "voice_auto_send", "voice_barge_in", "voice_voicea_gpu", "voice_fast_stt", "voice_smart_turn")
 TTS_MODES = ("system", "piper", "kokoro", "voicea", "off")
 
 SETTING_LIMITS: dict[str, tuple[int, int]] = {
@@ -244,6 +253,15 @@ def validate_settings(value: dict[str, Any]) -> dict[str, Any]:
             raise SettingsError("The face runtime must be the full path of a folder that exists (for example C:\\AXIOM\\avatar-ditto).")
         runtime = str(folder)
     result["avatar_face_runtime"] = runtime
+    try:
+        moods = float(result.get("avatar_face_moods", 0.5))
+    except (TypeError, ValueError):
+        raise SettingsError("avatar_face_moods must be a number from 0 to 1.") from None
+    if not 0 <= moods <= 1:
+        raise SettingsError("avatar_face_moods must be a number from 0 to 1.")
+    result["avatar_face_moods"] = moods
+    if result.get("avatar_body_pose", "stand") not in ("stand", "sit"):
+        raise SettingsError("avatar_body_pose must be stand or sit.")
     vault = str(result.get("memory_vault") or "").strip().strip('"')
     if len(vault) > 1024 or "\x00" in vault:
         raise SettingsError("memory_vault is not a valid path.")
@@ -282,8 +300,9 @@ def validate_settings(value: dict[str, Any]) -> dict[str, Any]:
         raise SettingsError("The assist window goes on the left or the right.")
     if result["assist_autonomy"] not in ("risky", "every"):
         raise SettingsError("Assist mode asks before risky steps or before every step.")
-    if not isinstance(result["assist_need_name"], bool):
-        raise SettingsError("assist_need_name must be true or false.")
+    for key in ("assist_need_name", "assist_show"):
+        if not isinstance(result[key], bool):
+            raise SettingsError(f"{key} must be true or false.")
     result["assist_blocked"] = str(result["assist_blocked"] or "").strip()
     if len(result["assist_blocked"]) > 4000:
         raise SettingsError("The keep-out list is too long.")
