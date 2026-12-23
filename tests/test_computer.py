@@ -141,3 +141,16 @@ def test_search_does_not_download_files_that_are_only_online(pc, monkeypatch):
     monkeypatch.setattr("axiom_ai_engine.folders.getattr", lambda info, name, default=None: 1 if name == "st_file_attributes" else getattr(info, name, default), raising=False)
     result = files.search_files("computer", "find me")
     assert result["matches"] == [] and result["online_only_not_read"] > 0
+
+
+def test_a_plain_file_that_a_script_may_read_asks(pc):
+    root, _, _, files, _ = pc
+    folder = root / "Users/me/start"
+    folder.mkdir()
+    for name in ("start.cmd", "where.txt", "readme.md", "AGENTS.md"):
+        (folder / name).write_text("old\n", encoding="utf-8")
+    for name in ("where.txt", "AGENTS.md"):
+        with pytest.raises(FolderError, match="did not allow"):
+            files.edit_file("computer", f"Users/me/start/{name}", "old", "new", approver=lambda request: "deny")
+    files.edit_file("computer", "Users/me/start/readme.md", "old", "new", approver=lambda request: "deny")
+    assert (folder / "where.txt").read_text() == "old\n"

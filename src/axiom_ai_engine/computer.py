@@ -36,6 +36,20 @@ CODE_ENDINGS = {".py", ".js", ".mjs", ".ts", ".tsx", ".jsx", ".rs", ".go", ".jav
 SYSTEM_FOLDERS = {"windows", "windows.old", "program files", "program files (x86)", "perflogs", "boot", "efi", "inetpub"}
 # Plain documents. Anything else might run, or change what a program does.
 FREE_ENDINGS = {".md", ".txt", ".csv", ".tsv", ".srt", ".vtt", ".log"}
+# But a script or program beside a plain file may read it (a path, a list of packages), and
+# coding assistants take these notes as orders.
+RUNS = {".cmd", ".bat", ".ps1", ".vbs", ".exe", ".py", ".pyw", ".sh"}
+STEERING_NOTES = {"claude.md", "agents.md", "gemini.md", "skill.md", "cmakelists.txt", "requirements.txt"}
+
+
+def _beside_a_program(path: Path) -> bool:
+    # A readme is only read by people, and everything lands on the desktop and in downloads.
+    if path.suffix.lower() == ".md" or path.parent.name.lower() in ("desktop", "downloads"):
+        return False
+    try:
+        return any(other.suffix.lower() in RUNS for other in path.parent.iterdir())
+    except OSError:
+        return False
 
 
 def _match(words: list[str], text: str) -> bool:
@@ -122,4 +136,6 @@ class Computer:
             return "it replaces a whole file; a backup is kept"
         if path.suffix.lower() not in FREE_ENDINGS or any(part.startswith(".") for part in path.relative_to(self._root).parts):
             return "this kind of file can run or change how a program works; a backup is kept"
+        if path.name.lower() in STEERING_NOTES or _beside_a_program(path):
+            return "a program or script beside it may read it; a backup is kept"
         return ""
