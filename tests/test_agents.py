@@ -422,3 +422,20 @@ def test_after_three_blocked_repeats_the_next_step_is_the_last_and_says_where_it
     assert "stuck" in reply
     assert len(client.calls) == 6  # 2 real reads, 3 refused, then one last step instead of looping on
     assert "tools are now off" in client.calls[-1]["messages"][-1]["content"]
+
+
+def test_refusals_with_real_steps_between_them_do_not_end_the_turn(parts, workspace):
+    registry, *_ = parts
+    grant = registry.add(str(workspace), "read")
+    read = lambda n, path="notes.txt": tool_call("read_file", call_id=f"r{n}", folder_id=grant.id, path=path)  # noqa: E731
+    client = ScriptedClient([
+        read(1), read(2), read(3),          # third is refused (1 in a row)
+        read(4, "src/app.py"),              # a real step resets the count
+        read(5), read(6, "src/app.py"),     # refused (1 in a row), then src/app.py a 2nd time runs (reset)
+        read(7), read(8, "src/app.py"),     # refused, refused (app.py a 3rd time): only 2 in a row
+        answer("done"),
+    ])
+    run = Run("c000000000000")
+    history = _finish(make_team(parts, client), run)
+    assert history[-1]["content"] == "done"
+    assert not any("tools are now off" in str(call["messages"][-1]["content"]) for call in client.calls)

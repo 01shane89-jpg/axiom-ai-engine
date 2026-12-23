@@ -742,7 +742,7 @@ class AgentTeam:
             left = limit - _step
             # Blocked repeats mean it is stuck: overnight one coding task made the same search 49
             # times, kept retrying after every refusal, and only stopped at the step cap. After
-            # REPEAT_STOP refusals the next step is its last, with no tools: it says where it got stuck.
+            # REPEAT_STOP refusals in a row the next step is its last, with no tools: it says where it got stuck.
             stuck = run.__dict__.get("repeat_blocks", {}).get(agent, 0) >= REPEAT_STOP
             last = (limit > 1 and left == 1) or stuck
             note = STUCK_NOTE if stuck else LAST_STEP_NOTE if last else (STEPS_LEFT_NOTE.format(left=left) if limit >= 8 and left <= 4 else "")
@@ -892,6 +892,9 @@ class AgentTeam:
             blocks = run.__dict__.setdefault("repeat_blocks", {})
             blocks[agent] = blocks.get(agent, 0) + 1
             return json.dumps({"error": repeat})
+        # Only refusals in a row count as stuck: on the bench, scattered refusals between real
+        # reads and edits cut short a task that was solving (thplaces, keeper).
+        run.__dict__.setdefault("repeat_blocks", {})[agent] = 0
         started = time.monotonic()
         try:
             content, summary, extra = self._call(name, args, run, agent)
