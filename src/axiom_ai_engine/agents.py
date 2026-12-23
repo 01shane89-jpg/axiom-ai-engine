@@ -740,8 +740,12 @@ class AgentTeam:
             # to this call only, never the history, and sits at the very end, with the same tools as
             # every other step: the prompt keeps the same start, so the model server's cache still holds.
             left = limit - _step
-            last = limit > 1 and left == 1
-            note = LAST_STEP_NOTE if last else (STEPS_LEFT_NOTE.format(left=left) if limit >= 8 and left <= 4 else "")
+            # Blocked repeats mean it is stuck: overnight one coding task made the same search 49
+            # times, kept retrying after every refusal, and only stopped at the step cap. After
+            # REPEAT_STOP refusals the next step is its last, with no tools: it says where it got stuck.
+            stuck = run.__dict__.get("repeat_blocks", {}).get(agent, 0) >= REPEAT_STOP
+            last = (limit > 1 and left == 1) or stuck
+            note = STUCK_NOTE if stuck else LAST_STEP_NOTE if last else (STEPS_LEFT_NOTE.format(left=left) if limit >= 8 and left <= 4 else "")
             asked = messages + [{"role": "user", "content": note}] if note else messages
 
             def call(step_tools: list[dict[str, Any]], **how: bool) -> dict[str, Any]:
@@ -885,6 +889,8 @@ class AgentTeam:
         if repeat:
             run.emit("step", agent=agent, tool=name, ok=False, summary=f"{name}: same call a third time, not run")
             self.audit.record("repeat_blocked", run_id=run.id, agent=agent, tool=name)
+            blocks = run.__dict__.setdefault("repeat_blocks", {})
+            blocks[agent] = blocks.get(agent, 0) + 1
             return json.dumps({"error": repeat})
         started = time.monotonic()
         try:
@@ -1336,6 +1342,14 @@ class DraftStream:
 
 STEPS_LEFT_NOTE = (
     "({left} steps left for this message. If you already have enough, stop searching and write the answer now.)"
+)
+
+REPEAT_STOP = 3
+
+STUCK_NOTE = (
+    "(You have repeated the same step several times without anything changing, so you are stuck and the tools "
+    "are now off for this message. Answer now from what you have found: say what you tried, where you got stuck, "
+    "and what you would try next.)"
 )
 
 LAST_STEP_NOTE = (

@@ -293,7 +293,7 @@ def test_a_server_that_still_calls_a_tool_gets_asked_with_no_tools(parts, worksp
 def test_steps_left_note_near_the_end_only(parts, workspace):
     registry, *_ = parts
     grant = registry.add(str(workspace), "read")
-    client = ScriptedClient([tool_call("list_folder", call_id=str(i), folder_id=grant.id) for i in range(7)] + [answer("ok")])
+    client = ScriptedClient([tool_call("list_folder", call_id=str(i), folder_id=grant.id, path=f"d{i}") for i in range(7)] + [answer("ok")])
     run = Run("c000000000000")
     history = _finish(make_team(parts, client, max_steps_per_turn=8), run)
     notes = [call["messages"][-1]["content"] for call in client.calls]
@@ -410,3 +410,15 @@ def test_the_same_call_a_third_time_is_not_run_until_something_changes(parts, wo
     results = {item["tool_call_id"]: item["content"] for item in history if item["role"] == "tool"}
     assert "twice in this turn" in results["r3"]
     assert "twice" not in results["r4"] and "hi world" in results["r4"]
+
+
+def test_after_three_blocked_repeats_the_next_step_is_the_last_and_says_where_it_got_stuck(parts, workspace):
+    registry, *_ = parts
+    grant = registry.add(str(workspace), "read")
+    read = lambda n: tool_call("read_file", call_id=f"r{n}", folder_id=grant.id, path="notes.txt")  # noqa: E731
+    client = ScriptedClient([read(n) for n in range(1, 6)] + [answer("I got stuck reading notes.txt; next I would try src/.")])
+    run = Run("c000000000000")
+    reply = _finish(make_team(parts, client), run)[-1]["content"]
+    assert "stuck" in reply
+    assert len(client.calls) == 6  # 2 real reads, 3 refused, then one last step instead of looping on
+    assert "tools are now off" in client.calls[-1]["messages"][-1]["content"]
