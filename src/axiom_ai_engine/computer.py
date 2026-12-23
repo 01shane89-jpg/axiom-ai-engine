@@ -28,7 +28,7 @@ SECRET_ENDINGS = {
     ".pem", ".key", ".pfx", ".p12", ".jks", ".keystore", ".kdbx", ".kdb", ".ppk", ".asc", ".gpg", ".ovpn", ".rdp", ".1pux",
     ".agilekeychain", ".opvault", ".wallet", ".dat",
 }
-SECRET_FILES = re.compile(r"\.env(\..*)?|.*\.env|id_(rsa|dsa|ecdsa|ed25519).*|\.?netrc|_netrc|\.npmrc|\.pypirc|\.git-credentials|\.pgpass|model_key|pagefile\.sys|hiberfil\.sys|swapfile\.sys", re.I)
+SECRET_FILES = re.compile(r"\.env(\..*)?|.*\.env|id_(rsa|dsa|ecdsa|ed25519).*|\.?netrc|_netrc|\.npmrc|\.pypirc|\.git-credentials|\.pgpass|rclone\.conf|model_key|pagefile\.sys|hiberfil\.sys|swapfile\.sys", re.I)
 # A name like this on a document or data file. Program code may well be called tokens.py.
 SECRET_WORDS = re.compile(r"passwo?r?d|passwd|passcode|passphrase|secret|credential|recovery.?(code|key|phrase)|seed.?phrase|api.?key|private.?key|access.?key|client.?secret|(?<![a-z])(tokens?|logins?|2fa|pins?)(?![a-z])|パスワード|kata.?sandi", re.I)
 CODE_ENDINGS = {".py", ".js", ".mjs", ".ts", ".tsx", ".jsx", ".rs", ".go", ".java", ".cs", ".c", ".cpp", ".h", ".css", ".html", ".sh", ".ps1", ".sql"}
@@ -89,7 +89,7 @@ class Computer:
         name = parts[-1] if parts else ""
         # Programs keep their sign-ins and history in dot folders and files of the person's own folder.
         person = parts[len(self._home.relative_to(self._root).parts):] if self._home in path.parents else parts[2:] if parts[:1] == ["users"] else []
-        if person and person[0].startswith(".") or (".git" in parts and name == "config"):
+        if person and (person[0].startswith(".") or person[0].startswith("onedrive") and len(person) > 1 and person[1].startswith(".")) or (".git" in parts and name == "config"):
             return "Programs keep sign-ins there, so it is off limits. Only the person opens it."
         ending = Path(name).suffix
         if (SECRET_FOLDERS & set(parts) or SECRET_FILES.fullmatch(name) or ending in SECRET_ENDINGS

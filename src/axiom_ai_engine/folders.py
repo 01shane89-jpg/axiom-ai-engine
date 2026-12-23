@@ -67,6 +67,10 @@ COMPUTER_ID = "computer"  # the whole computer, when the person switched that on
 NAME_SEARCH_SECONDS = 8.0
 # Windows marks files that are only in the cloud (OneDrive): offline, recall on open, recall on data access.
 ONLINE_ONLY = 0x1000 | 0x40000 | 0x400000
+NO_TEXT_INSIDE = {
+    ".jpg", ".jpeg", ".png", ".gif", ".webp", ".heic", ".ico", ".mp3", ".wav", ".m4a", ".flac", ".mp4", ".mov", ".avi", ".mkv", ".webm", ".zip", ".7z", ".rar",
+    ".gz", ".exe", ".msi", ".dll", ".iso", ".vdi", ".gguf", ".onnx", ".bin", ".safetensors", ".pdf", ".docx", ".xlsx", ".pptx", ".psd", ".ttf", ".woff2",
+}
 SEARCH_FIRST = ("documents", "desktop", "onedrive", "downloads", "pictures", "videos")
 
 
@@ -368,47 +372,65 @@ class FileTools:
         results: list[dict[str, Any]] = []
         scanned = 0
         online_only = 0
+        out_of_time = False
         name_matches: list[str] = []
+        waiting: list[tuple[float, Path]] = []  # the whole computer: all names first, then what is inside
+
+        def look_inside(file_path: Path) -> None:
+            nonlocal online_only
+            try:
+                info = file_path.stat()
+                if info.st_size > MAX_SEARCH_FILE_BYTES:
+                    return
+                if getattr(info, "st_file_attributes", 0) & ONLINE_ONLY:
+                    online_only += 1  # reading it would download it
+                    return
+                data = file_path.read_bytes()
+            except OSError:
+                return
+            if _looks_binary(data):
+                return
+            for number, line in enumerate(data.decode("utf-8", errors="replace").splitlines(), start=1):
+                if pattern.search(line):
+                    results.append({"path": _display(root, file_path), "line": number, "text": line.strip()[:240]})
+                    if len(results) >= MAX_SEARCH_RESULTS:
+                        return
+
         for directory, folders, files in os.walk(base, followlinks=False):
             folders[:] = [name for name in folders if name not in SKIP_DIRS and not is_link_or_junction(Path(directory) / name) and not self._hidden(grant, Path(directory) / name)]
             if whole:
                 folders.sort(key=_search_order)
-            if whole and time.monotonic() > give_up:
-                scanned = MAX_SEARCH_FILES + 1
-                break
+                if time.monotonic() > give_up:
+                    out_of_time = True
+                    break
             for name in sorted(files):
                 file_path = Path(directory) / name
-                if whole and scanned > MAX_SEARCH_FILES and not pattern.search(name):
-                    continue
                 if not fnmatch.fnmatch(name.lower(), glob.lower()) or is_link_or_junction(file_path) or self._hidden(grant, file_path):
                     continue
                 if pattern.search(name) and len(name_matches) < MAX_SEARCH_RESULTS:
                     name_matches.append(_display(root, file_path))
+                if whole:
+                    if file_path.suffix.lower() not in NO_TEXT_INSIDE:
+                        try:
+                            waiting.append((file_path.stat().st_mtime, file_path))
+                        except OSError:
+                            pass
+                    continue
                 scanned += 1
-                if whole and scanned > MAX_SEARCH_FILES:
-                    continue  # a whole computer: names are still matched when no more files are read
                 if scanned > MAX_SEARCH_FILES or len(results) >= MAX_SEARCH_RESULTS:
                     break
-                try:
-                    info = file_path.stat()
-                    if info.st_size > MAX_SEARCH_FILE_BYTES:
-                        continue
-                    if getattr(info, "st_file_attributes", 0) & ONLINE_ONLY:
-                        online_only += 1  # reading it would download it
-                        continue
-                    data = file_path.read_bytes()
-                except OSError:
-                    continue
-                if _looks_binary(data):
-                    continue
-                for number, line in enumerate(data.decode("utf-8", errors="replace").splitlines(), start=1):
-                    if pattern.search(line):
-                        results.append({"path": _display(root, file_path), "line": number, "text": line.strip()[:240]})
-                        if len(results) >= MAX_SEARCH_RESULTS:
-                            break
-            if (scanned > MAX_SEARCH_FILES and not whole) or len(results) >= MAX_SEARCH_RESULTS:
+                look_inside(file_path)
+            if scanned > MAX_SEARCH_FILES or len(results) >= MAX_SEARCH_RESULTS:
                 break
-        cut = scanned > MAX_SEARCH_FILES or len(results) >= MAX_SEARCH_RESULTS
+        waiting.sort(key=lambda item: item[0], reverse=True)  # the newest are the likeliest
+        give_up = time.monotonic() + NAME_SEARCH_SECONDS
+        for _, file_path in waiting:
+            if scanned >= MAX_SEARCH_FILES or len(results) >= MAX_SEARCH_RESULTS or time.monotonic() > give_up:
+                out_of_time = True
+                break
+            scanned += 1
+            look_inside(file_path)
+        cut = out_of_time or scanned > MAX_SEARCH_FILES or len(results) >= MAX_SEARCH_RESULTS
         found = {
             "folder": grant.label,
             "matches": results,
@@ -419,7 +441,7 @@ class FileTools:
         if online_only:
             found["online_only_not_read"] = online_only
         if whole and cut:
-            found["note"] = "Not every file was looked at. To be sure, search again with the path of one folder."
+            found["note"] = "Not every file was looked at (names first, then the newest files). To be sure, search again with the path of one folder."
         return found
 
     def file_info(self, folder_id: str, path: str) -> dict[str, Any]:

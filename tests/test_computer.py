@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 
 import pytest
 
@@ -18,7 +19,7 @@ SHUT = [
     "Users/me/AppData/Local/Google/Login Data", "Users/me/.ssh/config", "Users/me/Documents/my passwords.txt", "Users/me/Documents/Recovery codes.docx",
     "Users/me/project/.env", "Users/me/project/.env.local", "Users/me/project/server.pem", "Users/me/project/app-store-keys/readme.txt",
     "Users/me/Documents/vault.kdbx", "ProgramData/x/y.txt", "Users/me/NTUSER.DAT", "Users/me/Documents/Taxes 2026/sum.txt",
-    "Users/me/SamData/settings.json", "Users/me/.codex/auth.json", "Users/me/.claude.json", "Users/me/.config/gh/hosts.yml", "Users/me/.bash_history", "Users/other/.android/adbkey", "Users/me/project/.git/config", "Users/me/Documents/github token.txt", "Users/me/AppData./x.txt",
+    "Users/me/SamData/settings.json", "Users/me/.codex/auth.json", "Users/me/.claude.json", "Users/me/.config/gh/hosts.yml", "Users/me/.bash_history", "Users/me/Documents/rclone.conf", "Users/me/OneDrive - Home/.config/x.txt", "Users/other/.android/adbkey", "Users/me/project/.git/config", "Users/me/Documents/github token.txt", "Users/me/AppData./x.txt",
 ]
 OPEN = ["Users/me/project/.github/notes.md", "Users/me/Documents/plan.md", "Users/me/project/tokens.py", "Windows/notes.txt", "Users/me/Documents/monkey.txt", "Users/me/Documents/tokenized funds.md", "Sam/app.py"]
 
@@ -60,7 +61,7 @@ def test_places_for_secrets_stay_shut(pc):
     for name in OPEN:
         assert files.read_file("computer", name)["text"] == "find me\n"
     listed = {entry["name"] for entry in files.list_folder("computer", "Users/me")["entries"]}
-    assert listed == {"Documents", "project"}
+    assert listed == {"Documents", "project", "OneDrive - Home"}
     found = files.search_files("computer", "find me")  # starts at the person's own files
     assert {match["path"] for match in found["matches"]} == {name for name in OPEN if name.startswith("Users/me")}
     assert files.search_files("computer", "password")["file_name_matches"] == []
@@ -120,13 +121,15 @@ def test_a_turn_uses_it_with_a_click(pc):
     assert "echo hi" not in json.dumps([line for line in audit.path.read_text().splitlines()])
 
 
-def test_search_starts_with_the_persons_own_places(pc, monkeypatch):
+def test_search_names_first_then_the_newest_files(pc, monkeypatch):
     root, _, _, files, _ = pc
-    for name in ("Users/me/aaa/found.txt", "Users/me/OneDrive - Home/found.txt", "Users/me/Desktop/found.txt"):
+    for age, name in enumerate(("Users/me/Desktop/found.txt", "Users/me/aaa/found.txt", "Users/me/OneDrive - Home/found.txt")):
         (root / name).parent.mkdir(parents=True, exist_ok=True)
         (root / name).write_text("needle\n", encoding="utf-8")
+        os.utime(root / name, (2e9 - age, 2e9 - age))
     result = files.search_files("computer", "needle")
-    assert [hit["path"].split("/")[2] for hit in result["matches"]] == ["Desktop", "OneDrive - Home", "aaa"] and "note" not in result
+    assert [hit["path"].split("/")[2] for hit in result["matches"]] == ["Desktop", "aaa", "OneDrive - Home"] and "note" not in result  # newest first
+    assert [path.split("/")[2] for path in files.search_files("computer", "found")["file_name_matches"]] == ["Desktop", "OneDrive - Home", "aaa"]
     monkeypatch.setattr("axiom_ai_engine.folders.NAME_SEARCH_SECONDS", -1)
     result = files.search_files("computer", "needle")
     assert result["truncated"] and "one folder" in result["note"]
