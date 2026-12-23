@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import ast
 import json
+import re
 import sys
 import time
 
@@ -60,7 +62,15 @@ class FakeLink:
         self.said.append((command, text))
         if "poweroff" in command:
             FakeLink.machine.on.clear()
+        if "python3" in command:
+            return '{"ok": true}'
         return "step: done\n" if "step.sh" in command and not FakeLink.broken else "E: broken\n"
+
+    def opened(self):
+        """The address in the last page step: it goes in as data, never on a command line."""
+        command, text = self.said[-1]
+        assert "http" not in command
+        return json.loads(ast.literal_eval(re.search(r"json\.loads\((['\"].*['\"])\)\)\)\)\n$", text)[1]))["url"]
 
     def open_tunnel(self, port): self.up = port > 0
     def tunnel_up(self): return self.up
@@ -110,7 +120,7 @@ def test_set_up_open_close_and_remove(sealed):
     machine.done.clear()
     sealed.open("https://a.test/x?y=1")
     assert machine.done == [("restore", OURS), ("start", OURS, True)] and sealed.is_open()  # clean, in a window
-    assert FakeLink.last.said[-1][1] == "https://a.test/x?y=1\n" and "a.test" not in FakeLink.last.said[-1][0]
+    assert FakeLink.last.opened() == "https://a.test/x?y=1"
     sealed.open("https://b.test")  # already open: another tab
     assert len(machine.done) == 2
     for bad in ("file:///etc/passwd", "https://a.test\nrm", "https://a.test/a b", "javascript:1", ""):
@@ -200,7 +210,7 @@ def test_assist_opens_listed_sites_only_in_there(sealed):
         do("open_website", url="https://a.test")  # not set up: still blocked
     assert finish(sealed, "setup") == ""
     result, line = do("open_website", url="https://a.test/x")
-    assert "sealed browser" in line and "sealed browser" in ask.asked[0] and FakeLink.last.said[-1][1] == "https://a.test/x\n"
+    assert "sealed browser" in line and "sealed browser" in ask.asked[0] and FakeLink.last.opened() == "https://a.test/x"
     do("open_website", url="https://normal.example")
     assert backend.done == [("open_url", "https://normal.example")]  # everything else as before
     with pytest.raises(DesktopError, match="keep-out"):

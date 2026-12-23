@@ -182,7 +182,7 @@ def test_what_comes_out_of_the_machine_is_checked(sealed, monkeypatch):  # noqa:
 # ---- on a real browser ----------------------------------------------------------------------
 PAGE = """<title>T</title><h1>Hello <b>there</b></h1><a href=/two>Next</a><button onclick="alert('boo');document.title='clicked'">Go</button>
 <label>Name <input value=abc oninput="document.title=this.value"></label><input type=password placeholder=pw><select name=colour><option>Red<option>Blue</select>
-<a href=/two target=_blank>Pop</a><p style="display:none">HIDDEN</p><button disabled>Off</button><input type=file aria-label=Upload>
+<a href=/two target=_blank>Pop</a><a href=/slow>Slow</a><a href=/slow2 target=_blank>Slow tab</a><p style="display:none">HIDDEN</p><button disabled>Off</button><input type=file aria-label=Upload>
 <div style="position:relative"><button>Under</button><div style="position:absolute;inset:0;background:#fff"></div></div>
 <div style="height:3000px"></div><p>Bottom words</p><button>End</button>"""
 
@@ -195,6 +195,8 @@ def browser(tmp_path_factory):
 
     class Site(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
+            if self.path.startswith("/slow"):
+                time.sleep(1.5)
             self.send_response(200)
             self.send_header("Content-Type", "text/html")
             self.end_headers()
@@ -250,3 +252,11 @@ def test_real_pages(browser):
     assert page["title"] == "Two" and page["back"] is True
     do(do="press", url=url + "two", back=True)
     assert do(do="read")["url"] == url
+    # Nothing is read before it is there: a slow page, in this tab, in a new one and from a new address.
+    do(do="press", control=named["Slow"])
+    assert do(do="read")["url"] == url + "slow"
+    do(do="press", url=url + "slow", back=True)
+    do(do="press", control=named["Slow tab"])
+    assert do(do="read")["url"] == url + "slow2"
+    assert do(do="open", url=url + "slow3?a=1&b=%20c") == {"ok": True}
+    assert do(do="read")["url"] == url + "slow3?a=1&b=%20c"

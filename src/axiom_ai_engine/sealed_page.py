@@ -16,10 +16,13 @@ import socket
 import struct
 import time
 from typing import Any
+from urllib.parse import quote
 
 SHOWN = 90
 FOUND = 400  # the most controls looked at on one page
 TEXT = 2500
+START_SECONDS = 60  # the browser starts a little after the machine
+LOAD_SECONDS = 15
 
 # Runs in a world of its own next to the page, so the page's scripts can't change how it is read.
 LOOK = r"""
@@ -110,7 +113,7 @@ class Browser:
     """One conversation with the browser, over its debugging port (a WebSocket)."""
 
     def __init__(self, port: int) -> None:
-        self.port, self.number, self.closed_box = port, 0, ""
+        self.port, self.number, self.closed_box, self.loading = port, 0, "", False
 
     def ask(self, path: str, method: str = "GET") -> bytes:
         link = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
@@ -125,6 +128,7 @@ class Browser:
         return [tab for tab in json.loads(self.ask("/json/list")) if tab.get("type") == "page" and not str(tab.get("url")).startswith(("devtools://", "chrome-extension://"))]
 
     def join(self, tab: dict[str, Any]) -> None:
+        self.tab, self.loading = tab["id"], False
         self.wire = socket.create_connection(("127.0.0.1", self.port), timeout=20)
         key = base64.b64encode(os.urandom(16)).decode()
         self.wire.sendall(f"GET /devtools/page/{tab['id']} HTTP/1.1\r\nHost: 127.0.0.1:{self.port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n".encode())
@@ -167,6 +171,9 @@ class Browser:
                 self.closed_box = str(told["params"].get("message"))[:300]
                 self.number += 1
                 self._send(json.dumps({"id": self.number, "method": "Page.handleJavaScriptDialog", "params": {"accept": False}}).encode())
+            elif told.get("method") in ("Page.frameRequestedNavigation", "Page.frameStartedLoading", "Page.frameStoppedLoading"):
+                if told["params"].get("frameId") == self.tab:  # the page itself, not something inside it
+                    self.loading = told["method"] != "Page.frameStoppedLoading"
             elif told.get("id") == mine:
                 if "error" in told:
                     raise Refused("silent")
@@ -181,13 +188,20 @@ class Browser:
             raise Refused("unreadable")
         return told["result"].get("value")
 
-    def settle(self, seconds: float = 6) -> None:
-        """Give a click's result time to show."""
+    def settle(self) -> None:
+        """Wait for what was just done to show: a page that is still coming in, or a new tab.
+        A slow page is left to load after LOAD_SECONDS; reading it then gives what is there."""
         time.sleep(0.4)
-        deadline = time.monotonic() + seconds
+        deadline = time.monotonic() + LOAD_SECONDS
         while time.monotonic() < deadline:
+            front = self.tabs()
+            if front and front[0]["id"] != self.tab:
+                self.leave()
+                self.join(front[0])
+                self.do("Page.enable")
             try:
-                if self.do("Runtime.evaluate", expression="document.readyState", returnByValue=True)["result"].get("value") == "complete":
+                shows = self.do("Runtime.evaluate", expression="document.readyState + ' ' + location.href", returnByValue=True)["result"].get("value")
+                if not self.loading and str(shows).startswith("complete ") and shows != "complete about:blank":
                     return
             except Refused:
                 pass  # between two pages
@@ -304,9 +318,30 @@ def scroll(browser: Browser, job: dict[str, Any]) -> None:
     time.sleep(0.5)
 
 
+def open_page(browser: Browser, url: str) -> None:
+    """A new tab in front, and wait until its page is there."""
+    deadline = time.monotonic() + START_SECONDS
+    while True:
+        try:
+            browser.join(json.loads(browser.ask("/json/new?" + quote(url, safe=""), "PUT")))
+            break
+        except (OSError, ValueError):
+            if time.monotonic() > deadline:
+                raise
+            time.sleep(1)
+    try:
+        browser.do("Page.enable")
+        browser.settle()
+    finally:
+        browser.leave()
+
+
 def step(job: dict[str, Any], port: int = 9222) -> dict[str, Any]:
     browser = Browser(port)
     try:
+        if job["do"] == "open":
+            open_page(browser, job["url"])
+            return {"ok": True}
         tabs = browser.tabs()
         if job["do"] == "tab":
             if job["tab"] not in [tab["id"] for tab in tabs]:

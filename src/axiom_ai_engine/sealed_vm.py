@@ -521,7 +521,7 @@ class SealedBrowser:
             if not (self.is_open() and machine.running(vm_id)):
                 self._start(machine, vm_id)
             self._check()
-            self._link.do("sudo -u web env DISPLAY=:0 XAUTHORITY=/home/web/.Xauthority /usr/local/bin/sealed-open", text=url + "\n")
+            self._page_step({"do": "open", "url": url})
         finally:
             self._now = {**self._now, "doing": "", "step": ""}
             self._work.release()
@@ -535,10 +535,13 @@ class SealedBrowser:
             raise SealedError("The sealed browser is busy. Wait for the current step to finish.")
         try:
             self._check()
-            code = PAGE.read_text(encoding="utf-8").replace("\r\n", "\n") + f"\nprint(json.dumps(step(json.loads({json.dumps(job)!r}))))\n"
-            told = self._link.do(f"sudo -u web timeout 40 python3 -I - | head -c {PAGE_BYTES}", text=code, timeout=60)
+            return self._page_step(job)
         finally:
             self._work.release()
+
+    def _page_step(self, job: dict[str, Any]) -> dict[str, Any]:
+        code = PAGE.read_text(encoding="utf-8").replace("\r\n", "\n") + f"\nprint(json.dumps(step(json.loads({json.dumps(job)!r}))))\n"
+        told = self._link.do(f"sudo -u web timeout 90 python3 -I - | head -c {PAGE_BYTES}", text=code, timeout=100)
         try:
             answer = json.loads(told)
         except ValueError:
