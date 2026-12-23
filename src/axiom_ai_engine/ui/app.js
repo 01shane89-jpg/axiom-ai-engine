@@ -721,10 +721,10 @@ class TurnView {
       ? el("div", { class: "actions" }, el("span", { text: "Expired" }))
       : el("div", { class: "actions" },
           el("button", { class: "primary", type: "button", text: event.request_kind === "claude" ? "Send to Claude" : "Allow once", onclick: () => decide("allow") }),
-          event.request_kind === "claude" ? null : el("button", { type: "button", text: "Allow for this chat", onclick: () => decide("allow_session") }),
+          ["claude", "desktop", "file"].includes(event.request_kind) ? null : el("button", { type: "button", text: "Allow for this chat", onclick: () => decide("allow_session") }),
           el("button", { class: "danger", type: "button", text: event.request_kind === "claude" ? "Don't send" : "Deny", onclick: () => decide("deny") }));
     return el("div", { class: "approval", "data-approval": event.approval_id, role: "group", "aria-label": event.request_kind === "claude" ? "Message to Claude" : "Command approval" },
-      el("h3", { text: event.request_kind === "claude" ? `${assistantName() || "The assistant"} wants to send this to Claude, exactly as written` : event.request_kind === "desktop" ? `OK to do this in ${event.folder}?` : event.request_kind === "plugin"
+      el("h3", { text: event.request_kind === "claude" ? `${assistantName() || "The assistant"} wants to send this to Claude, exactly as written` : event.request_kind === "desktop" ? `OK to do this in ${event.folder}?` : event.request_kind === "file" ? "OK to make this change?" : event.request_kind === "plugin"
         ? `${event.agent.charAt(0).toUpperCase()}${event.agent.slice(1)} wants to use the ${event.folder} plugin`
         : `${event.agent.charAt(0).toUpperCase()}${event.agent.slice(1)} wants to run a command in ${event.folder}${event.cwd && event.cwd !== "." ? "/" + event.cwd : ""}` }),
       el("pre", { text: event.command }), actions);
@@ -953,6 +953,8 @@ function fillSettings() {
   $("assistant_name").value = settings.assistant_name || "";
   $("assistant_full_name").value = settings.assistant_full_name || "";
   $("app_icon").value = settings.app_icon || "";
+  $("whole_computer").checked = settings.whole_computer === true;
+  $("computer_keep_out").value = settings.computer_keep_out || "";
   $("rules_note").value = settings.rules_note || "";
   $("tests_folder").value = settings.tests_folder || "";
   renderTests();
@@ -1089,6 +1091,8 @@ async function saveSettings() {
   body.assistant_name = $("assistant_name").value;
   body.assistant_full_name = $("assistant_full_name").value;
   body.app_icon = $("app_icon").value;
+  body.whole_computer = $("whole_computer").checked;
+  body.computer_keep_out = $("computer_keep_out").value;
   body.rules_note = $("rules_note").value;
   body.tests_folder = $("tests_folder").value;
   Object.assign(body, voiceSettingsBody());

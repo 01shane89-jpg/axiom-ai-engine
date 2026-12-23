@@ -64,4 +64,6 @@ def is_link_or_junction(path: Path) -> bool:
         return False
     attributes = getattr(info, "st_file_attributes", 0)
     reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
-    return path.is_symlink() or bool(attributes & reparse_flag)
+    # OneDrive marks its folders and files this way too (tags 0x9000?01A); those lead nowhere else.
+    cloud = getattr(info, "st_reparse_tag", 0) & 0xFFFF0FFF == 0x9000001A
+    return path.is_symlink() or (bool(attributes & reparse_flag) and not cloud)

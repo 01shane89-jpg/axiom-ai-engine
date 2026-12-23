@@ -101,6 +101,18 @@ Set it up once in **Settings > Voice**:
   when the words end near a number, on a joining word ("and", "karena") or are a single word, when
   you start talking again, and whenever anything goes wrong.
 
+## Your whole computer (off by default)
+
+Instead of adding folders one by one you can switch on **Settings > This computer**. She can then
+find and read files anywhere on the main drive, and change notes and documents, with an Undo for
+every change. She asks first before she runs a command, replaces a whole file, or touches anything
+that can run or change how a program works.
+
+Off limits even with a yes: places that hold passwords, keys and sign-ins (AppData, `.ssh`, `.env`,
+key files, files named like a password list), Windows' own files, this app itself, and whatever you
+list there. A command you allow is not held back by this list, so read it before you allow it. With
+the chat model on another computer, what she reads goes to that computer.
+
 ## Assist mode: a small window beside your work
 
 Press the side-window button in the tool rail. The full app is put away and a small window
@@ -117,6 +129,8 @@ apps and websites, read the window you are in, click, type and scroll in your ow
 - She asks first before steps that send, post, delete, buy, install, sign in or confirm
   something. You can make her ask before every click. Allowing is always a click, never a spoken
   word. Say "stop", press Stop or Esc to stop her.
+- In the full app you can ask for the same things in any chat. She turns to the screen only when a
+  question needs it, under the same rules, and in one chat at a time.
 - She looks only into the window you were in when you asked, ones you name, and ones she opened.
   For any other window she asks first.
 - Never touched: this app's own window, password boxes, password managers, terminals and system

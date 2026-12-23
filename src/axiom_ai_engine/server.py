@@ -30,6 +30,7 @@ from .brain import FileIndex
 from .audit import AuditLog
 from .commands import CommandRunner
 from .config import SettingsError, SettingsStore
+from .computer import Computer
 from .desktop import open_desktop
 from .engine import EngineError, EngineManager, list_external_models
 from .folders import FileTools, FolderError, FolderRegistry
@@ -148,7 +149,7 @@ class Services:
         self.home = home
         self.settings = SettingsStore(home)
         vault = lambda: self.settings.load().get("memory_vault") or ""  # noqa: E731
-        self.folders = FolderRegistry(home, vault)
+        self.folders = FolderRegistry(home, vault, Computer(self.settings.load, [Path(__file__).resolve().parents[2], home]))
         self.files = FileTools(self.folders, home / "backups")
         self.commands = CommandRunner(self.files)
         self.audit = AuditLog(home)

@@ -75,9 +75,7 @@ class CommandRunner:
         stop_flag: threading.Event | None = None,
     ) -> dict:
         grant, root = self.files._grant(folder_id, need="code")
-        from .folders import resolve_inside
-
-        cwd = resolve_inside(root, path)
+        cwd = self.files._open(grant, root, path)
         if not cwd.is_dir():
             raise FolderError("The working folder for the command does not exist.")
         command = str(command or "").strip()

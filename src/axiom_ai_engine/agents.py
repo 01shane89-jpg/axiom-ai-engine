@@ -37,7 +37,7 @@ from .audit import AuditLog
 from .brain import FileIndex
 from .commands import CommandRequest, CommandRunner
 from .desktop import ASSIST_INTRO, ASSIST_RULES, DESKTOP_SPECS, DESKTOP_TOOLS, USE_COMPUTER_SPEC, Desktop, DesktopError, computer_note
-from .folders import VAULT_ID, FileTools, FolderError, FolderGrant, FolderRegistry
+from .folders import COMPUTER_ID, VAULT_ID, FileTools, FolderError, FolderGrant, FolderRegistry
 from .llm import ChatClient, LLMError
 from .claude_line import NOT_SENT_NOTE, ClaudeLine, ClaudeLineError, ClaudeRequest, UnsureSend, asks_for_claude, claims_sent, clean_message, claims_remembered, NOT_REMEMBERED_NOTE
 from .plugins import TOOL_PREFIX, PluginBroker, PluginError
@@ -205,7 +205,11 @@ SHARED_RULES = (
 HELPER_REPORTING = "You cannot talk to the person. When your job is done, reply with your report to the lead, without calling a tool. Keep it under 300 words."
 
 
-def folder_lines(grants: list[FolderGrant]) -> str:
+def folder_lines(grants: list[FolderGrant], home: str = "") -> str:
+    computer = next((grant for grant in grants if grant.id == COMPUTER_ID), None)
+    if computer:
+        rest = [grant for grant in grants if grant.id != COMPUTER_ID]
+        return (folder_lines(rest) + "\n" if rest else "") + COMPUTER_NOTE_FOR_AI.format(home=home, root=computer.path)
     if not grants:
         return "Approved folders: none yet. If the person wants you to work on files, ask them to add a folder in the sidebar. You have no memory vault set (Settings > Memory)."
     folders = [grant for grant in grants if grant.id != VAULT_ID]
@@ -217,6 +221,14 @@ def folder_lines(grants: list[FolderGrant]) -> str:
     if vault:
         lines.append(VAULT_NOTE_FOR_AI)
     return "\n".join(lines)
+
+
+COMPUTER_NOTE_FOR_AI = (
+    "The whole computer (folder id: computer) is yours to use as well, like a code folder. Paths in it start at {root}; the person's own files are under {home} "
+    "(Documents, Downloads, Desktop, often inside OneDrive). When you don't know where something is, use search_files there with part of its name; the file brain does not cover it. "
+    "Edit a file rather than replacing it. To move, delete, install or start something, use run_command: the person sees it and decides. "
+    "Places that hold passwords, keys and sign-ins are off limits, and so are Windows' own files; if a tool refuses one, say so and leave it."
+)
 
 
 VAULT_NOTE_FOR_AI = (
@@ -256,8 +268,8 @@ def skill_lines(skills: list[Any]) -> str:
     return "\n".join(lines)
 
 
-def system_prompt(role: str, grants: list[FolderGrant], *, files_on: bool = True, skills: list[Any] | None = None, plugin_names: list[str] | None = None) -> str:
-    parts = [ROLE_BRIEFS[role], SHARED_RULES, folder_lines(grants) if files_on else "File tools are switched off by the person (Files plugin)."]
+def system_prompt(role: str, grants: list[FolderGrant], *, files_on: bool = True, skills: list[Any] | None = None, plugin_names: list[str] | None = None, home: str = "") -> str:
+    parts = [ROLE_BRIEFS[role], SHARED_RULES, folder_lines(grants, home) if files_on else "File tools are switched off by the person (Files plugin)."]
     if role == "lead" and skills:
         parts.append(skill_lines(skills))
     if plugin_names:
@@ -532,7 +544,8 @@ class AgentTeam:
         intro = ""
         if role == "lead" and name:
             intro = f"Your name is {name}" + (f", short for {full}" if full else "") + f". When the person says {name}, they mean you.\n"
-        return intro + system_prompt(role, self.folders.for_agents(), files_on=extra["files_on"], skills=extra["skills"], plugin_names=extra["plugin_names"])
+        return intro + system_prompt(role, self.folders.for_agents(), files_on=extra["files_on"], skills=extra["skills"], plugin_names=extra["plugin_names"],
+                                     home=self.folders.computer.home if self.folders.computer else "")
 
     # ---- messages to Claude --------------------------------------------------------
     def _write_to_claude(self, messages: list[dict[str, Any]], run: Run) -> None:
@@ -792,11 +805,11 @@ class AgentTeam:
             result = self.files.write_draft(folder, str(args.get("name") or ""), str(args.get("content") or ""))
             return json.dumps(result, ensure_ascii=False), f"Saved draft {result['path']} ({_kb(result['bytes_written'])})", {"path": result["path"]}
         if name == "write_file":
-            result = self.files.write_file(folder, path, str(args.get("content") or ""), run_id=run.id)
+            result = self.files.write_file(folder, path, str(args.get("content") or ""), run_id=run.id, approver=lambda request: run.request_approval(request, agent))
             verb = "Created" if result["created"] else "Rewrote"
             return json.dumps(result, ensure_ascii=False), f"{verb} {result['path']} ({_kb(result['bytes_written'])})", {"path": result["path"], "change_id": result["change_id"]}
         if name == "edit_file":
-            result = self.files.edit_file(folder, path, str(args.get("old_text") or ""), str(args.get("new_text") or ""), bool(args.get("replace_all")), run_id=run.id)
+            result = self.files.edit_file(folder, path, str(args.get("old_text") or ""), str(args.get("new_text") or ""), bool(args.get("replace_all")), run_id=run.id, approver=lambda request: run.request_approval(request, agent))
             return json.dumps(result, ensure_ascii=False), f"Edited {result['path']} ({result['replacements']} change{'s' if result['replacements'] != 1 else ''})", {"path": result["path"], "change_id": result["change_id"]}
         if name == "run_command":
             result = self.commands.run(

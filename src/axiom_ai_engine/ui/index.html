@@ -251,6 +251,12 @@
       <label>Full name<input id="assistant_full_name" type="text" maxlength="80" placeholder="Axiom Synthetic Analyst Module"></label>
       <label>App icon (.ico, Windows; applies at next start)<span class="row"><input id="app_icon" type="text" placeholder="Full path to a .ico file"><button id="app-icon-browse" type="button" class="ghost">Browse…</button></span></label>
     </section>
+    <section class="card grid">
+      <h3>This computer</h3>
+      <label class="check"><input id="whole_computer" type="checkbox"> Let the assistant use all files on this computer</label>
+      <p class="hint">Reading, and changing notes and documents, goes ahead, with an Undo for every change. Commands, programs, scripts and replacing a whole file ask you first. Always off limits: places for passwords, keys and sign-ins, Windows' own files and this app itself.</p>
+      <label>Also keep out of (parts of folder or file names)<textarea id="computer_keep_out" rows="3" placeholder="For example: Taxes, Medical"></textarea></label>
+    </section>
     <section class="card" id="training-card">
       <h3>Rules and tests</h3>
       <p class="hint">The rules note is a note in your memory vault with how you want work done. It goes into every answer. Tests check the answers against ideal ones, so you can see whether a change helped.</p>
