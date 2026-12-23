@@ -188,6 +188,7 @@
     if (app.audio) { app.audio.pause(); URL.revokeObjectURL(app.audio.src); app.audio = null; }
     app.doneSpeaking?.();
     app.doneSpeaking = null;
+    app.over?.end();
     app.talk?.nudge();
     app.talk = null;
   }
@@ -230,6 +231,7 @@
   async function playSound(blob) {
     const audio = new Audio(URL.createObjectURL(blob));
     app.audio = audio;
+    if (app.mic) app.over?.hers.follow(blob, audio, app.mic.ctx);
     await play((done) => { audio.onended = audio.onerror = done; audio.play().catch(done); });
     if (app.audio === audio) { URL.revokeObjectURL(audio.src); app.audio = null; }
   }
@@ -260,12 +262,28 @@
       finished: (text, speechMs) => { app.hearing = false; heard(Promise.resolve(text), speechMs); },
       live: () => app.listening && app.detector === detector && !app.busyHearing,
     }) : null;
+    app.over = app.settings.voice_smart_talkover === true && app.settings.voice_barge_in !== false ? new TalkOver({
+      rate: ctx.sampleRate, downsample: AssistCore.downsample,
+      ask: (sound, start) => call("POST", `/api/voice/talkover${start ? "?start=1" : ""}`, sound, { raw: true, headers: { "Content-Type": "application/octet-stream", "X-Axiom-Background": "1" } }),
+      hear: async (frames) => (await call("POST", "/api/voice/transcribe", wavOf(AssistCore.downsample(frames, ctx.sampleRate)), WAV)).text,
+      stop: (frames, said) => {
+        if (!app.listening || !app.doneSpeaking) return;
+        if (said && AssistCore.isStop(said, name())) stop();
+        else cutIn(frames, ctx.sampleRate);
+      },
+    }) : null;
     app.listening = true;
     show();
     ensureChat().then((chat) => call("POST", "/api/voice/warm", { conversation_id: chat, assist: true })).then((status) => {
-      if (!status?.turn_error || app.detector !== detector) return;
-      line("a-hint", `Smart Turn isn't working, so I'll wait the usual pause. ${status.turn_error}`);
-      detector.checkMs = 0;
+      if (!status || app.detector !== detector) return;
+      if (status.turn_error) {
+        line("a-hint", `Smart Turn isn't working, so I'll wait the usual pause. ${status.turn_error}`);
+        detector.checkMs = 0;
+      }
+      if (status.talkover_error) {
+        line("a-hint", `The talk-over check isn't working, so any loud sound can stop me. ${status.talkover_error}`);
+        app.over = null;
+      }
     }).catch((error) => { if (error.status !== 423) line("a-error", error.message); });
   }
 
@@ -275,7 +293,7 @@
     app.mic.node.disconnect(); app.mic.source.disconnect();
     app.mic.stream.getTracks().forEach((track) => track.stop());
     app.mic.ctx.close().catch(() => {});
-    app.mic = app.detector = app.watch = null;
+    app.mic = app.detector = app.watch = app.over = null;
     show();
   }
 
@@ -283,14 +301,29 @@
     if (!app.listening || Date.now() < app.ignoreUntil) return;
     if (app.doneSpeaking) {
       // Talking over her stops her, when that setting is on.
-      if (app.settings.voice_barge_in === false || Date.now() - app.playingSince < 600) return;
+      if (app.settings.voice_barge_in === false) return;
+      if (app.over && app.audio && !app.audio.paused) {
+        if (app.overSince !== app.playingSince) { app.overSince = app.playingSince; app.over.begin(); }
+        if (app.over.working) { app.loud = 0; app.over.push(frame, app.detector.floor); return; }
+      }
+      if (Date.now() - app.playingSince < 600) return;
       app.loud = SpeechDetector.rms(frame) > Math.max(0.05, app.detector.floor * 8) ? app.loud + 1 : 0;
-      if (app.loud < 6) return;
-      app.loud = 0;
-      hush();
-      app.detector.reset();
-      app.followUntil = Date.now() + FOLLOW_UP_MS;
+      if (app.loud >= 6) cutIn([frame], rate);
+      return;
     }
+    listenTo(frame, rate);
+  }
+
+  // You talked over her: stop, and go on from what you have said so far.
+  function cutIn(frames, rate) {
+    app.loud = 0;
+    hush();
+    app.detector.reset();
+    app.followUntil = Date.now() + FOLLOW_UP_MS;
+    for (const frame of frames) listenTo(frame, rate);
+  }
+
+  function listenTo(frame, rate) {
     const result = app.detector.push(frame, rate);
     if (!result) return;
     if (result.event === "pause") { app.watch?.paused(result); return; }

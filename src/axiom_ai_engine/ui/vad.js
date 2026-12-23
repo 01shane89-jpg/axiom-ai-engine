@@ -149,6 +149,126 @@ class TurnWatch {
   }
 }
 
+const TALK_CHUNK_MS = 120;   // sound is sent to the talk-over model in pieces this long
+const TALK_KEEP_MS = 1600;   // what you said while it was deciding, handed on when she stops
+const TALK_SETTLE_MS = 600;  // her first moments: often the end of your own sentence
+const TALK_LATE_MS = 1000;   // an answer this slow is no use: go by loudness instead
+
+// Her own voice as samples, so the model can tell it from yours in the microphone.
+class HerVoice {
+  constructor() { this.samples = null; this.at = 0; }
+
+  // From one piece of speech and the player saying it. Until it is ready she counts as silent.
+  async follow(blob, player, ctx) {
+    this.samples = null;
+    this.player = player;
+    try {
+      const sound = await ctx.decodeAudioData(await blob.arrayBuffer());
+      if (this.player !== player) return;
+      this.rate = sound.sampleRate;
+      this.samples = sound.getChannelData(0);
+      this.at = 0;
+    } catch (error) { /* the microphone alone still says something */ }
+  }
+
+  // The next stretch, the same length as a microphone frame at the same rate.
+  take(count) {
+    const out = new Float32Array(count);
+    if (!this.samples || this.player.paused) return out;
+    const now = Math.floor(this.player.currentTime * this.rate) - count;
+    // Go on where the last frame ended, unless the player has drifted or jumped.
+    if (Math.abs(now - this.at) > this.rate * 0.1) this.at = Math.max(0, now);
+    out.set(this.samples.subarray(this.at, this.at + count));
+    this.at += count;
+    return out;
+  }
+}
+
+// Said on its own, one of these stops her: too short for the model to be sure of.
+const HOLD_ON = new Set(["stop", "stop it", "stop talking", "wait", "wait a minute", "wait a second", "hold on", "hang on", "pause", "enough", "that's enough", "quiet", "be quiet",
+  "berhenti", "stop dulu", "tunggu", "tunggu dulu", "tunggu sebentar", "sebentar", "cukup", "sudah cukup", "diam"]);
+function isHoldOn(text) {
+  const plain = String(text || "").toLowerCase().replace(/\u2019/g, "'").replace(/[^a-z' ]+/g, " ").replace(/\b(please|sam|hey|okay|ok|no|tolong)\b/g, " ").replace(/\s+/g, " ").trim();
+  const words = plain.split(" ");
+  // "Stop, stop, stop" and "wait wait" too.
+  return HOLD_ON.has(plain) || (words.length > 1 && words.every((word) => word === words[0]) && HOLD_ON.has(words[0]));
+}
+
+// While she talks: sends both voices to the talk-over model and stops her when it hears a
+// real interruption, or when a short loud sound turns out to be "stop" or "wait". If the
+// model fails or is slow, working turns false and the ordinary loudness rule takes over
+// until her next answer.
+class TalkOver {
+  constructor({ rate, downsample, ask, hear, stop, now = () => Date.now() }) {
+    Object.assign(this, { rate, downsample, ask, hear, stop, now });
+    this.hers = new HerVoice();
+    this.turn = 0;
+    this.end();
+  }
+
+  begin() { this.end(); this.working = true; this.startedAt = this.now(); }
+
+  end() {
+    this.turn += 1;
+    this.working = false;
+    this.fresh = true;
+    this.asking = false;
+    this.mic = []; this.her = []; this.recent = [];
+    this.word = null;
+    this.loudRun = 0;
+  }
+
+  push(frame, floor) {
+    const ms = (frame.length / this.rate) * 1000;
+    this.mic.push(frame);
+    this.her.push(this.hers.take(frame.length));
+    this.recent.push(frame);
+    while (this.recent.length * ms > TALK_KEEP_MS) this.recent.shift();
+    this.listenForWord(frame, floor, ms);
+    if (this.asking) { if (this.now() - this.askedAt > TALK_LATE_MS) this.working = false; return; }
+    if (this.mic.length * ms >= TALK_CHUNK_MS) this.send(this.turn);
+  }
+
+  async send(turn) {
+    const mic = this.downsample(this.mic, this.rate), her = this.downsample(this.her, this.rate);
+    const pair = new Int16Array(mic.length * 2);
+    const whole = (value) => Math.round(Math.max(-1, Math.min(1, value)) * 32767);
+    for (let i = 0; i < mic.length; i += 1) { pair[2 * i] = whole(mic[i]); pair[2 * i + 1] = whole(her[i]); }
+    this.mic = []; this.her = [];
+    this.asking = true;
+    this.askedAt = this.now();
+    const start = this.fresh;
+    this.fresh = false;
+    try {
+      const result = await this.ask(new Blob([pair]), start);
+      if (turn !== this.turn || !this.working) return;
+      this.asking = false;
+      if (result.stop) this.stop(this.recent.slice());
+    } catch (error) { if (turn === this.turn) this.working = false; }
+  }
+
+  listenForWord(frame, floor, ms) {
+    const level = SpeechDetector.rms(frame), loud = Math.max(0.05, floor * 8);
+    if (!this.word) {
+      this.loudRun = level > loud ? this.loudRun + 1 : 0;
+      if (this.loudRun >= 2 && this.now() - this.startedAt > TALK_SETTLE_MS) this.word = { frames: this.recent.slice(-6), quiet: 0 };
+      return;
+    }
+    const word = this.word;
+    word.frames.push(frame);
+    word.quiet = level > loud / 3 ? 0 : word.quiet + ms;
+    if (word.frames.length * ms > 2000) word.long = true;  // a sentence: the model's to judge
+    if (word.long) word.frames = [];
+    if (word.quiet < 250) return;
+    this.word = null;
+    this.loudRun = 0;
+    if (word.long || this.hearing) return;
+    const turn = this.turn;
+    this.hearing = true;
+    this.hear(word.frames).then((text) => { if (turn === this.turn && isHoldOn(text)) this.stop([], text); }).catch(() => {}).finally(() => { this.hearing = false; });
+  }
+}
+
 // Whisper sometimes "hears" these in a short noise. Only dropped when the sound was short.
 const HEARD_IN_NOISE = new Set(["thank you", "thanks for watching", "thank you for watching", "you", "bye", "okay", "so", "uh", "um", "hmm"]);
 function likelyNoise(text, speechMs) {
@@ -179,4 +299,4 @@ function takeSentences(text) {
   return [out, text.slice(used)];
 }
 
-if (typeof module !== "undefined") module.exports = { TURN_CHECK_MS, SpeechDetector, TurnWatch, soundsUnfinished, likelyNoise, isStopPhrase, takeSentences };
+if (typeof module !== "undefined") module.exports = { TURN_CHECK_MS, SpeechDetector, TurnWatch, TalkOver, HerVoice, isHoldOn, soundsUnfinished, likelyNoise, isStopPhrase, takeSentences };
