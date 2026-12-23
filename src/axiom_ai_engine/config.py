@@ -157,6 +157,11 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # to keep out of there, separated by commas or new lines.
     "whole_computer": False,
     "computer_keep_out": "",
+    # Another computer of yours that runs the helper (helper.py), as one more folder while it is
+    # connected: its home-network address and port, and what to call it. The pairing code is in its own file.
+    "other_computer": False,
+    "other_computer_address": "",
+    "other_computer_name": "",
 }
 
 VOICE_PATH_KEYS = ("voice_stt_path", "voice_stt_model", "voice_piper_path", "voice_piper_model", "voice_indonesian_model", "voice_kokoro_model", "voice_kokoro_voices", "voice_voicea_python", "voice_voicea_folder", "voice_turn_model", "voice_talkover_model")
@@ -314,7 +319,7 @@ def validate_settings(value: dict[str, Any]) -> dict[str, Any]:
         raise SettingsError("The assist window goes on the left or the right.")
     if result["assist_autonomy"] not in ("risky", "every"):
         raise SettingsError("Assist mode asks before risky steps or before every step.")
-    for key in ("assist_need_name", "assist_show", "whole_computer"):
+    for key in ("assist_need_name", "assist_show", "whole_computer", "other_computer"):
         if not isinstance(result[key], bool):
             raise SettingsError(f"{key} must be true or false.")
     result["assist_blocked"] = str(result["assist_blocked"] or "").strip()
@@ -323,6 +328,14 @@ def validate_settings(value: dict[str, Any]) -> dict[str, Any]:
     result["computer_keep_out"] = str(result["computer_keep_out"] or "").strip()
     if len(result["computer_keep_out"]) > 4000:
         raise SettingsError("The list of folders to keep out of is too long.")
+    from .other_computer import is_cable_address
+
+    result["other_computer_address"] = str(result["other_computer_address"] or "").strip()
+    if result["other_computer_address"] and not is_cable_address(result["other_computer_address"]):
+        raise SettingsError("The other computer's address must be a home-network number and a port, like 192.168.50.2:8095.")
+    result["other_computer_name"] = " ".join(str(result["other_computer_name"] or "").split())
+    if not re.fullmatch(r"[\w .'-]{0,40}", result["other_computer_name"]):
+        raise SettingsError("The other computer's name can be up to 40 letters and digits.")
     result["assist_risky_sites"] = str(result["assist_risky_sites"] or "").strip()
     if len(result["assist_risky_sites"]) > 4000:
         raise SettingsError("The high-risk website list is too long.")

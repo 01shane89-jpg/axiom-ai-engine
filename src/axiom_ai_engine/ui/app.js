@@ -975,6 +975,11 @@ function fillSettings() {
   $("app_icon").value = settings.app_icon || "";
   $("whole_computer").checked = settings.whole_computer === true;
   $("computer_keep_out").value = settings.computer_keep_out || "";
+  $("other_computer").checked = settings.other_computer === true;
+  $("other_computer_address").value = settings.other_computer_address || "";
+  $("other_computer_name").value = settings.other_computer_name || "";
+  $("pairing-code").value = "";
+  renderOtherStatus();
   $("rules_note").value = settings.rules_note || "";
   $("tests_folder").value = settings.tests_folder || "";
   renderTests();
@@ -1065,6 +1070,32 @@ $("model-key-save").addEventListener("click", async () => {
   if (!$("settings-error").textContent) flashSaved();
 });
 $("model-key-clear").addEventListener("click", () => saveModelKey(""));
+function renderOtherStatus() {
+  const other = state.data.other_computer || {};
+  const words = { off: "Off.", checking: "Checking…", up: "Connected.", down: other.error || "Not reachable." };
+  $("other-status").textContent = `${words[other.state] || ""} ${other.code_set ? "A pairing code is set." : ""}`.trim();
+  $("pairing-code").placeholder = other.code_set ? "Set (hidden). Type a new one to replace it." : "Not set";
+}
+async function savePairing(code) {
+  try {
+    if (code !== null) await api("POST", "/api/pairing-code", { code });
+    $("pairing-code").value = "";
+    for (let tries = 0; tries < 6; tries += 1) {  // the first look takes a second or two
+      await refresh();
+      renderOtherStatus();
+      if (state.data.other_computer?.state !== "checking") break;
+      await new Promise((done) => setTimeout(done, 700));
+    }
+    $("settings-error").textContent = "";
+    return true;
+  } catch (error) { $("settings-error").textContent = error.message; return false; }
+}
+$("pairing-save").addEventListener("click", async () => {
+  const code = $("pairing-code").value;
+  if (!(await saveSettings())) return;
+  if (await savePairing(code || null)) flashSaved();
+});
+$("pairing-clear").addEventListener("click", () => savePairing(""));
 $("external-model-load").addEventListener("click", async () => {
   try {
     await api("POST", "/api/settings", { ...state.data.settings, engine_mode: "external", external_url: $("external-url").value });
@@ -1115,6 +1146,9 @@ async function saveSettings() {
   body.app_icon = $("app_icon").value;
   body.whole_computer = $("whole_computer").checked;
   body.computer_keep_out = $("computer_keep_out").value;
+  body.other_computer = $("other_computer").checked;
+  body.other_computer_address = $("other_computer_address").value;
+  body.other_computer_name = $("other_computer_name").value;
   body.rules_note = $("rules_note").value;
   body.tests_folder = $("tests_folder").value;
   Object.assign(body, voiceSettingsBody());
@@ -1134,6 +1168,7 @@ $("settings-form").addEventListener("keydown", async (event) => {
   event.preventDefault();
   if (field.id.startsWith("guard")) return;  // PIN boxes: their own buttons, never a Settings save
   if (field.id === "model-path") { $("model-add").click(); return; }
+  if (["pairing-code", "other_computer_address", "other_computer_name"].includes(field.id)) { $("pairing-save").click(); return; }
   if (field.id === "model-key" || field.id === "remote_model_url" || field.id === "remote_model_name") { $("model-key-save").click(); return; }
   if (await saveSettings()) flashSaved();
 });

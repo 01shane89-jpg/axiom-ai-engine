@@ -39,6 +39,7 @@ from .face_live import FaceError, LiveFace, gesture_for, mood_for
 from .claude_line import ClaudeLine
 from .guard import Guard, GuardError, safe_reply
 from .remote import FallbackClient, ModelKey, RemoteModel
+from .other_computer import OtherComputer, PairingCode
 from .prefsync import PrefSync
 from .sealed_net import NetError
 from .sealed_vm import SealedBrowser, SealedError
@@ -157,7 +158,8 @@ class Services:
         self.home = home
         self.settings = SettingsStore(home)
         vault = lambda: self.settings.load().get("memory_vault") or ""  # noqa: E731
-        self.folders = FolderRegistry(home, vault, Computer(self.settings.load, [Path(__file__).resolve().parents[2], home]))
+        self.pairing_code = PairingCode(home)
+        self.folders = FolderRegistry(home, vault, Computer(self.settings.load, [Path(__file__).resolve().parents[2], home]), OtherComputer(self.settings.load, self.pairing_code, lambda: self.guard.locked()))
         self.files = FileTools(self.folders, home / "backups")
         self.commands = CommandRunner(self.files)
         self.audit = AuditLog(home)
@@ -205,6 +207,7 @@ class Services:
         # settings.json) is picked up within 30 s, without reopening Sam. With no address it
         # only reads settings; it never touches the network.
         self.remote.start()
+        self.folders.other.start()
         self.last_activity = 0.0  # time.monotonic() of the person's last chat or voice
         self.selfcheck = SelfCheck(home, Hooks(
             settings=self.settings.load, health=self.health_checks, load_tests=lambda: load_tests(self.tests_folder())[0],
@@ -514,6 +517,7 @@ class Services:
             "guard": self.guard.status(),
             "remote_model": self.remote.status(),
             "model_key_set": self.model_key.is_set(),
+            "other_computer": self.folders.other.status(),
             "prefsync": self.prefsync.status(),
             "app": APP_NAME,
             "version": __version__,
@@ -1019,6 +1023,7 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
         if saved.get("remote_model_url"):
             services.remote.start()
         services.remote.recheck()
+        services.folders.other.recheck()
         return saved
 
     @route("GET", "/api/selfcheck")
@@ -1059,6 +1064,17 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
         services.audit.record("model_key_set", on=services.model_key.is_set())
         services.remote.recheck()
         return {"model_key_set": services.model_key.is_set()}
+
+    @route("POST", "/api/pairing-code")
+    def post_pairing_code(body: dict, query: dict) -> Any:
+        """Set (or, when empty, forget) the code the helper on the other computer showed. Never sent back or logged."""
+        try:
+            services.pairing_code.set(str(body.get("code") or ""))
+        except ValueError as error:
+            raise ApiError(400, str(error)) from error
+        services.audit.record("pairing_code_set", on=services.pairing_code.is_set())
+        services.folders.other.recheck()
+        return {"code_set": services.pairing_code.is_set()}
 
     @route("GET", "/api/claude-line")
     def claude_line_status(body: dict, query: dict) -> Any:

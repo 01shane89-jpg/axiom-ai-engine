@@ -276,6 +276,17 @@
       <p class="hint">Reading, and changing notes and documents, goes ahead, with an Undo for every change. Commands, programs, scripts and replacing a whole file ask you first. Always off limits: places for passwords, keys and sign-ins, Windows' own files and this app itself.</p>
       <label>Also keep out of (parts of folder or file names)<textarea id="computer_keep_out" rows="3" placeholder="For example: Taxes, Medical"></textarea></label>
     </section>
+    <section class="card" id="other-card">
+      <h3>Another computer</h3>
+      <label class="check"><input id="other_computer" type="checkbox"> Let the assistant use another computer of yours while it is connected</label>
+      <p class="hint">Its files, commands and terminal, under the same rules as here: risky steps and every command ask you first, on this screen. The helper has to run on that computer. Close the helper's window there, or untick this, and it is off. Never used while Sam is locked, or in a chat that stays on this computer.</p>
+      <label>Its address and port on your home network or cable<input id="other_computer_address" type="text" autocomplete="off" placeholder="192.168.50.2:8095"></label>
+      <label>What to call it<input id="other_computer_name" type="text" autocomplete="off" maxlength="40" placeholder="For example: Second laptop"></label>
+      <label>Pairing code (the helper shows it once)
+        <span class="row"><input id="pairing-code" type="password" autocomplete="off" placeholder="Not set"><button id="pairing-save" type="button" class="ghost">Save and connect</button><button id="pairing-clear" type="button" class="ghost">Forget code</button></span>
+      </label>
+      <p id="other-status" class="hint" role="status"></p>
+    </section>
     <section class="card" id="training-card">
       <h3>Rules and tests</h3>
       <p class="hint">The rules note is a note in your memory vault with how you want work done. It goes into every answer. Tests check the answers against ideal ones, so you can see whether a change helped.</p>
