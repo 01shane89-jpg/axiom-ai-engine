@@ -10,6 +10,8 @@ not by their name.
 from __future__ import annotations
 
 import base64
+import json
+import math
 from pathlib import Path
 
 MAX_PICTURE_BYTES = 8 * 1024 * 1024
@@ -22,6 +24,7 @@ SLOTS = ("picture", "fullbody")
 # short gesture per kind of sentence (see face_live.GESTURES).
 CLIPS = ("idle", "shift", "work", "sit", "sit-shift", "talk", "explain", "emphasis", "question", "concern", "warm", "count")
 MAX_CLIP_BYTES = 64 * 1024 * 1024
+MAX_MOUTHS_BYTES = 4 * 1024 * 1024
 
 
 class AvatarError(Exception):
@@ -122,3 +125,48 @@ class AvatarStore:
 
     def remove_clip(self, name: str) -> None:
         self._clip_path(name).unlink(missing_ok=True)
+
+    # ---- where her mouth is, so her live lips can be shown in full body ------------
+    # mouths.json, made once on this computer when the clips are made:
+    #   {"head": [cx, cy, w],                 her mouth on the live face's still picture
+    #    "fullbody": [cx, cy, w, angle],      her mouth on the full-body picture
+    #    "clips": {"idle": {"fps": 25, "frames": [[cx, cy, w, angle], ...]}, ...}}
+    # Pixels of that picture or clip; angle in degrees (head roll). Checked strictly:
+    # it is only numbers, and anything else makes it unused.
+    def mouths(self) -> dict | None:
+        path = self.folder / "mouths.json"
+        if not path.is_file() or path.stat().st_size > MAX_MOUTHS_BYTES:
+            return None
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            return _checked_mouths(data)
+        except (ValueError, TypeError, KeyError):
+            return None
+
+
+def _numbers(value: object, count: int) -> list[float]:
+    if not isinstance(value, list) or len(value) != count:
+        raise ValueError("bad mouth entry")
+    numbers = [float(item) for item in value]
+    if any(not math.isfinite(item) or abs(item) > 100000 for item in numbers):
+        raise ValueError("bad mouth number")
+    return numbers
+
+
+def _checked_mouths(data: object) -> dict:
+    if not isinstance(data, dict):
+        raise ValueError("not an object")
+    result: dict = {"head": _numbers(data["head"], 3), "clips": {}}
+    if data.get("fullbody") is not None:
+        result["fullbody"] = _numbers(data["fullbody"], 4)
+    for name, track in (data.get("clips") or {}).items():
+        if name not in CLIPS or not isinstance(track, dict):
+            continue
+        frames = track.get("frames")
+        if not isinstance(frames, list) or not 0 < len(frames) <= 3000:
+            continue
+        fps = float(track.get("fps") or 25)
+        if not 1 <= fps <= 120:
+            continue
+        result["clips"][name] = {"fps": fps, "frames": [_numbers(frame, 4) for frame in frames]}
+    return result

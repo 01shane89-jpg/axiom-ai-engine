@@ -140,3 +140,28 @@ def test_gesture_and_posture_clips_are_accepted(app, tmp_path):  # noqa: F811
     script = request(server, "GET", "/sam.js", token=False)[1].decode()
     # A gesture plays once (no loop) and returns to rest; working ends when she speaks.
     assert "show(clip, false)" in script and 'classList.contains("sam-speaking")) return "work"' in script
+
+
+def test_mouth_tracks_are_checked_strictly(app):  # noqa: F811
+    server, services, *_ = app
+    folder = services.avatar.folder
+    folder.mkdir(parents=True, exist_ok=True)
+    assert call(server, "GET", "/api/avatar/mouths")[1]["mouths"] is None
+    (folder / "mouths.json").write_text(json.dumps({
+        "head": [290, 370, 60], "fullbody": [512, 300, 40, 0],
+        "clips": {"idle": {"fps": 25, "frames": [[360, 250, 30, 2.5]] * 3}, "evil": {"fps": 25, "frames": [[1, 2, 3, 4]]},
+                  "talk": {"fps": 25, "frames": [["<script>", 0, 0, 0]]}}}))
+    mouths = call(server, "GET", "/api/avatar/mouths")[1]["mouths"]
+    # A bad entry anywhere makes the whole file unused; unknown clip names are dropped.
+    assert mouths is None
+    (folder / "mouths.json").write_text(json.dumps({
+        "head": [290, 370, 60], "fullbody": [512, 300, 40, 0],
+        "clips": {"idle": {"fps": 25, "frames": [[360, 250, 30, 2.5]] * 3}, "evil": {"fps": 25, "frames": [[1, 2, 3, 4]]}}}))
+    mouths = call(server, "GET", "/api/avatar/mouths")[1]["mouths"]
+    assert mouths["head"] == [290, 370, 60] and list(mouths["clips"]) == ["idle"]
+    (folder / "mouths.json").write_text("not json")
+    assert call(server, "GET", "/api/avatar/mouths")[1]["mouths"] is None
+    assert request(server, "GET", "/api/avatar/mouths", token=False)[0] in (401, 403)
+    script = request(server, "GET", "/sam.js", token=False)[1].decode()
+    # In full body with her lips shown, her voice waits for her face again.
+    assert "view.mouthOn ||" in script
