@@ -34,7 +34,7 @@ from .desktop import open_desktop
 from .engine import EngineError, EngineManager, list_external_models
 from .folders import FileTools, FolderError, FolderRegistry
 from .avatar import AvatarError, AvatarStore
-from .face_live import FaceError, LiveFace, mood_for
+from .face_live import FaceError, LiveFace, gesture_for, mood_for
 from .claude_line import ClaudeLine
 from .guard import Guard, GuardError, safe_reply
 from .remote import FallbackClient, ModelKey, RemoteModel
@@ -127,7 +127,7 @@ LOCKED_ROUTES: list[tuple[str, re.Pattern[str], str]] = [
         ("POST", "/api/guard/lock", ""),
         ("GET", "/api/avatar", ""),
         ("GET", "/api/avatar/fullbody", ""),
-        ("GET", "/api/avatar/clips(/(idle|talk|sit))?", ""),
+        ("GET", "/api/avatar/clips(/(idle|shift|work|sit|sit-shift|talk|explain|emphasis|question|concern|warm|count))?", ""),
         ("GET", "/api/face/(status|still|idle|frames)", ""),
         ("POST", "/api/face/(start|begin|end|cancel|clock)", ""),
         ("POST", "/api/engine/start", ""),
@@ -814,14 +814,14 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
     def list_avatar_clips(body: dict, query: dict) -> Any:
         return {"clips": services.avatar.clips()}
 
-    @route("GET", "/api/avatar/clips/(?P<name>idle|talk|sit)")
+    @route("GET", "/api/avatar/clips/(?P<name>idle|shift|work|sit|sit-shift|talk|explain|emphasis|question|concern|warm|count)")
     def get_avatar_clip(body: dict, query: dict, name: str) -> Any:
         data = services.avatar.clip(name)
         if data is None:
             raise ApiError(404, "No such clip.")
         return RawResponse(data, "video/mp4")
 
-    @route("POST", "/api/avatar/clips/(?P<name>idle|talk|sit)")
+    @route("POST", "/api/avatar/clips/(?P<name>idle|shift|work|sit|sit-shift|talk|explain|emphasis|question|concern|warm|count)")
     def set_avatar_clip(body: dict, query: dict, name: str) -> Any:
         try:
             services.avatar.set_clip(name, str(body.get("path") or ""))
@@ -830,7 +830,7 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
         services.audit.record("avatar_clip_set", clip=name)
         return {"clips": services.avatar.clips()}
 
-    @route("DELETE", "/api/avatar/clips/(?P<name>idle|talk|sit)")
+    @route("DELETE", "/api/avatar/clips/(?P<name>idle|shift|work|sit|sit-shift|talk|explain|emphasis|question|concern|warm|count)")
     def remove_avatar_clip(body: dict, query: dict, name: str) -> Any:
         services.avatar.remove_clip(name)
         services.audit.record("avatar_clip_removed", clip=name)
@@ -1403,8 +1403,9 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
             if face:
                 services.face.skip(face["session"], face["seq"])
             raise ApiError(400, str(error)) from error
+        gesture = {"X-Sam-Gesture": gesture_for(str(body.get("text") or ""))}
         if not face:
-            return RawResponse(audio, "audio/wav")
+            return RawResponse(audio, "audio/wav", gesture)
         # Sam's face: pad the sound to whole video frames and hand it to her, in order.
         # If her face can't take it, the voice still plays.
         try:
@@ -1413,8 +1414,8 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
             padded, start, frames = services.face.feed(face["session"], face["seq"], audio, mood=mood_for(text) if strength > 0 else "", strength=strength)
         except FaceError:
             services.face.skip(face["session"], face["seq"])
-            return RawResponse(audio, "audio/wav")
-        return RawResponse(padded, "audio/wav", {"X-Face-Start": str(start), "X-Face-Frames": str(frames)})
+            return RawResponse(audio, "audio/wav", gesture)
+        return RawResponse(padded, "audio/wav", {"X-Face-Start": str(start), "X-Face-Frames": str(frames), **gesture})
 
     @route("GET", "/api/jobs")
     def list_jobs(body: dict, query: dict) -> Any:

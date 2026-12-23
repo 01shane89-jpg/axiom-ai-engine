@@ -1425,7 +1425,7 @@ async function apiSpeechFace(text, face) {
     throw new Error(payload.error || `Request failed (${response.status})`);
   }
   const start = response.headers.get("X-Face-Start");
-  return { blob: await response.blob(), faceStart: start === null ? null : Number(start) };
+  return { blob: await response.blob(), faceStart: start === null ? null : Number(start), gesture: response.headers.get("X-Sam-Gesture") || "" };
 }
 
 function hint(text) { $("composer-hint").textContent = text || ""; }
@@ -1901,7 +1901,7 @@ async function runSpeech(token) {
       ahead = null;
       if (chunks.length) { ahead = { text: chunks[0], audio: say(chunks[0]) }; ahead.audio.catch(() => {}); }
       if (face && allAsked()) AxiomSam.endReply(face);
-      const { blob, faceStart } = await audio;
+      const { blob, faceStart, gesture } = await audio;
       if (!live()) return;
       AxiomSam.caption(chunk, chunks[0] || "");
       // Ask for the next piece now, while her face is still getting ready for this one, not
@@ -1915,6 +1915,7 @@ async function runSpeech(token) {
         await AxiomSam.ready(faceStart);
         if (!live()) return;
         played = playBlob(blob, faceStart);
+        AxiomSam.gesture(gesture);
         await played;
       } finally {
         playbackOver();
@@ -2063,7 +2064,7 @@ async function loadBodyPicture() {
   try { const result = await api("GET", "/api/avatar/fullbody"); AxiomSam.setFigure(result.picture); } catch (error) { /* shoulders up only */ }
   await loadBodyClips();
 }
-const CLIP_NAMES = { idle: "standing", talk: "talking", sit: "sitting" };
+const CLIP_NAMES = { idle: "standing", shift: "standing shift", work: "working", sit: "sitting", "sit-shift": "sitting shift", talk: "talking", explain: "explaining", emphasis: "stressing", question: "asking", concern: "worried", warm: "greeting", count: "listing" };
 async function loadBodyClips(names) {
   try {
     const clips = names || (await api("GET", "/api/avatar/clips")).clips;
@@ -2136,6 +2137,7 @@ $("face-save").addEventListener("click", async () => {
 });
 $("open-settings").addEventListener("click", fillFaceSettings);
 AxiomSam.mount();
+AxiomSam.workingWhen(() => avatarMode() === "thinking");
 loadBodyPicture();
 // ---- kids' safe mode (see guard.py) -------------------------------------------------
 // Locked: only safe chats show, and the owner's tools are hidden. The server enforces

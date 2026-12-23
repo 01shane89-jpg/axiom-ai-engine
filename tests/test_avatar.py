@@ -125,3 +125,18 @@ def test_body_pose_setting_is_checked(app):  # noqa: F811
     server, *_ = app
     assert call(server, "POST", "/api/settings", {"avatar_body_pose": "sit"})[0] == 200
     assert call(server, "POST", "/api/settings", {"avatar_body_pose": "dance"})[0] == 400
+
+
+def test_gesture_and_posture_clips_are_accepted(app, tmp_path):  # noqa: F811
+    server, *_ = app
+    video = tmp_path / "clip.mp4"
+    video.write_bytes(b"\0\0\0\x18ftypisom" + b"\4" * 64)
+    for name in ("shift", "work", "sit-shift", "question", "count"):
+        assert call(server, "POST", f"/api/avatar/clips/{name}", {"path": str(video)})[0] == 200
+    assert set(call(server, "GET", "/api/avatar/clips")[1]["clips"]) == {"shift", "work", "sit-shift", "question", "count"}
+    assert request(server, "POST", "/api/avatar/clips/dance", {"path": str(video)})[0] == 404
+    page = request(server, "GET", "/", token=False)[1]
+    assert b"data-sam-work" in page
+    script = request(server, "GET", "/sam.js", token=False)[1].decode()
+    # A gesture plays once (no loop) and returns to rest; working ends when she speaks.
+    assert "show(clip, false)" in script and 'classList.contains("sam-speaking")) return "work"' in script
