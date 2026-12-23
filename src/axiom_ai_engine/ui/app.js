@@ -2194,7 +2194,8 @@ $("face-save").addEventListener("click", async () => {
 });
 $("open-settings").addEventListener("click", fillFaceSettings);
 AxiomSam.mount();
-AxiomSam.workingWhen(() => avatarMode() === "thinking");
+// She keeps working until her voice actually starts, not just until the answer is written.
+AxiomSam.workingWhen(() => avatarMode() === "thinking" || (voice.speaking && !voice.playingSince));
 loadBodyPicture();
 // ---- kids' safe mode (see guard.py) -------------------------------------------------
 // Locked: only safe chats show, and the owner's tools are hidden. The server enforces

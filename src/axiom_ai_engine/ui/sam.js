@@ -638,7 +638,9 @@ const AxiomSam = (() => {
     if (view.body && view.clip === "work") pickClip();  // the answer has started: stop working
     if (!view.body || view.pose !== "stand" || view.once || !name) return;
     if (performance.now() - (view.gestureEnded || 0) < GESTURE_GAP) return;
-    const clip = view.clips[name] ? name : (name === "explain" && view.clips.talk ? "talk" : "");
+    // Without its own clip, a list is explained with the hands; explaining falls back to talking.
+    const wanted = name === "count" && !view.clips.count ? "explain" : name;
+    const clip = view.clips[wanted] ? wanted : (wanted === "explain" && view.clips.talk ? "talk" : "");
     if (clip && show(clip, false)) view.once = clip;
   }
   // While she works: a cluster of ones and zeros turning around her upper body, with a
@@ -652,6 +654,14 @@ const AxiomSam = (() => {
   });
   let clusterAt = 0, clusterAlpha = 0, ripples = [], nextRipple = 0;
   const tapState = { video: null, file: "", frame: -1 };
+  // Her chin on the cluster canvas in the clip on show: a little below her mouth.
+  function clipChin(box, ratio) {
+    const video = clipShown(), track = video ? mouths?.clips?.[view.file] : null;
+    if (!track) return null;
+    const [, my, mw] = track.frames[Math.min(track.frames.length - 1, Math.max(0, Math.floor(video.currentTime * track.fps)))];
+    const shown = video.getBoundingClientRect(), fit = Math.min(shown.width / video.videoWidth, shown.height / video.videoHeight);
+    return { y: (shown.top - box.top + (my + mw * 0.7) * fit) * ratio, fade: mw * fit * ratio };
+  }
   // The working clip on show and its tap points, placed on the cluster canvas (object-fit
   // contain, top aligned, as the clips are drawn).
   function clipTaps(box, ratio) {
@@ -690,6 +700,8 @@ const AxiomSam = (() => {
       cy = spots.reduce((sum, spot) => sum + spot.y, 0) / spots.length;
     }
     const rx = w * 0.42, ry = h * 0.14, size = Math.max(8, Math.round(w / 34));
+    // Keep the digits off her face: they fade out above her chin (from the clip's mouth track).
+    const chin = clipChin(box, ratio);
     ctx.font = `${size}px ui-monospace, Consolas, monospace`;
     ctx.textAlign = "center"; ctx.textBaseline = "middle";
     const turn = t * 0.5, tilt = 0.35, ct = Math.cos(turn), st = Math.sin(turn), cl = Math.cos(tilt), sl = Math.sin(tilt);
@@ -716,7 +728,9 @@ const AxiomSam = (() => {
         glow = Math.max(glow, ring); px += (dx / dist) * ring * size; py += (dy / dist) * ring * size;
       }
       const depth = (z + 1) / 2;  // 0 behind her, 1 in front
-      ctx.globalAlpha = clusterAlpha * (0.18 + 0.6 * depth + 0.4 * glow);
+      const clear = chin ? Math.max(0, Math.min(1, (py - chin.y) / chin.fade)) : 1;
+      if (clear === 0) continue;
+      ctx.globalAlpha = clusterAlpha * clear * (0.18 + 0.6 * depth + 0.4 * glow);
       ctx.fillStyle = glow > 0.3 ? "#E6F7FF" : "#7CC3EE";
       ctx.fillText(Math.floor(t * 3 + p.flip) % 7 === 0 ? (p.d === "1" ? "0" : "1") : p.d, px, py);
     }
@@ -728,7 +742,7 @@ const AxiomSam = (() => {
   setInterval(() => {
     if (view.body && !view.once && view.clip && view.clip !== restName()) { pickClip(); return; }  // started or stopped working
     if (!view.body || view.once || document.hidden || document.body.classList.contains("sam-speaking")) return;
-    if (view.clip !== restName() || performance.now() < (view.shiftAt || Infinity)) return;
+    if (view.clip !== restName() || restName() === "work" || performance.now() < (view.shiftAt || Infinity)) return;  // no shift mid-move
     const shift = view.pose === "sit" ? "sit-shift" : "shift";
     if (view.clips[shift] && show(shift, false)) view.once = shift; else scheduleShift();
   }, 250);
