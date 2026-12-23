@@ -117,6 +117,7 @@ details.steps > summary { cursor: pointer; padding: 8px 12px; color: var(--muted
 .helper-report { margin: 2px 0 6px 0; padding: 6px 10px; border-left: 2px solid var(--line); color: var(--muted); white-space: pre-wrap; }
 .output-preview { max-height: 220px; overflow: auto; margin: 2px 0 6px; }
 .approval { border: 1px solid var(--warn); border-radius: 10px; padding: 12px 14px; background: var(--warn-soft); }
+.approval pre { max-height: 45vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .approval h3 { margin: 0 0 6px; font-size: var(--fs-3); }
 .approval .actions { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
 .approval.answered { opacity: .7; border-color: var(--line); background: var(--panel); }
