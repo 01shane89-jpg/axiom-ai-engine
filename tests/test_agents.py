@@ -416,3 +416,18 @@ def test_no_second_model_means_helpers_use_the_lead_model(parts, workspace):
     team.second_client = lambda: None
     _finish(team, Run("c000000000000"))
     assert len(lead.calls) == 3
+
+
+def test_fact_check_lists_a_figure_that_is_in_nothing_she_read_and_keeps_the_answer(parts, workspace):
+    client = ScriptedClient([answer("Hello world: 87% of notes say so.")])
+    run = Run("c000000000000")
+    history = _finish(make_team(parts, client, fact_check=True), run, "what does notes.txt say?")
+    assert history[-1]["content"].startswith("Hello world: 87% of notes say so.")
+    assert "Not found in the notes I used for this answer: 87%" in history[-1]["content"]
+    assert any(event.get("tool") == "check_facts" for event in run.events)
+
+
+def test_fact_check_is_off_by_default(parts, workspace):
+    client = ScriptedClient([answer("Hello world: 87% of notes say so.")])
+    history = _finish(make_team(parts, client), Run("c000000000000"))
+    assert "Not found" not in history[-1]["content"]

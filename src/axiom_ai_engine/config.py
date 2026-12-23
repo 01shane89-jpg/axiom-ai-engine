@@ -38,6 +38,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # THIS computer's own model instead, so the lead's model keeps its place and two jobs
     # don't queue on one. Only while her face is off; off by default.
     "helpers_on_this_computer": False,
+    # After each answer, list any figure (percentage, count, page number...) that appears nowhere in
+    # what Sam read for it. The answer itself is not changed.
+    "fact_check": False,
     # Keep personal choices (voice, names, how she answers) the same on every computer that
     # runs Sam, through a small file in the memory vault. Never keys, addresses or paths.
     "share_preferences": True,
@@ -253,7 +256,7 @@ def validate_settings(value: dict[str, Any]) -> dict[str, Any]:
         raise SettingsError("auto_context must be true or false.")
     if not isinstance(result["engine_autostart"], bool):
         raise SettingsError("engine_autostart must be true or false.")
-    for key in ("self_check", "self_improve", "remote_frees_gpu", "helpers_on_this_computer", "share_preferences"):
+    for key in ("self_check", "self_improve", "remote_frees_gpu", "helpers_on_this_computer", "fact_check", "share_preferences"):
         if not isinstance(result[key], bool):
             raise SettingsError(f"{key} must be true or false.")
     if not isinstance(result["avatar_face"], bool):
