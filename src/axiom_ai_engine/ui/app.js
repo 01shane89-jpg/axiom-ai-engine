@@ -1909,13 +1909,26 @@ async function runSpeech(token) {
   const settings = state.data?.settings || {};
   const live = () => token === voice.speakToken;
   const chunks = [];
-  let ahead = null;
+  // Pieces asked for ahead of the one playing (their texts are chunks[0], chunks[1], ...).
+  // Two ahead: her face holds back the last ~3 s of a piece until the next one's sound
+  // comes, so with only one ahead she fell silent after short pieces (~4 s).
+  const AHEAD = 2;
+  const ahead = [];
   let face = null;  // Sam's face session for this answer, made with the first sound
   let first = true;
   const say = (text) => (face ? apiSpeechFace(text, AxiomSam.nextPiece(face)) : apiSpeech(text).then((blob) => ({ blob, faceStart: null })));
   // Once the answer is complete and every piece has been asked for, tell her face at once.
   // (the next piece, made ahead, is still in chunks until it plays)
-  const allAsked = () => speechQueue.closed && !speechQueue.pending.length && (!chunks.length || (chunks.length === 1 && ahead?.text === chunks[0]));
+  const allAsked = () => speechQueue.closed && !speechQueue.pending.length && chunks.length <= ahead.length;
+  // Without her face, one ahead is enough (nothing waits for the next piece's sound).
+  const topUp = () => {
+    const most = face ? AHEAD : 1;
+    while (live() && ahead.length < most && chunks.length > ahead.length) {
+      const piece = { text: chunks[ahead.length], audio: say(chunks[ahead.length]) };
+      piece.audio.catch(() => {});
+      ahead.push(piece);
+    }
+  };
   speechQueue.onClose = () => { if (face && allAsked()) AxiomSam.endReply(face); };
   // In conversation the next sentence often arrives while this one plays. Ask for its sound
   // then, not after this one ends: her face holds back the last ~3 s of a piece until it
@@ -1923,15 +1936,18 @@ async function runSpeech(token) {
   const makeNextWhilePlaying = async (played) => {
     let over = false;
     played.finally(() => { over = true; speechQueue.wake?.(); }).catch(() => {});
-    while (live() && !over && !ahead && !chunks.length) {
-      if (speechQueue.pending.length) { chunks.push(...await speechQueue.pending.shift()); break; }
+    while (live() && !over && chunks.length < AHEAD) {
+      if (speechQueue.pending.length) {
+        chunks.push(...await speechQueue.pending.shift());
+        if (face) topUp();  // ask for each piece as soon as it is there
+        continue;
+      }
       if (speechQueue.closed) break;
       await new Promise((resolve) => { speechQueue.wake = resolve; });
       speechQueue.wake = null;
     }
-    if (live() && !ahead && chunks.length && face && settings.voice_tts !== "system" && settings.voice_tts !== "off") {
-      ahead = { text: chunks[0], audio: say(chunks[0]) };
-      ahead.audio.catch(() => {});
+    if (live() && face) {
+      topUp();
       if (allAsked()) AxiomSam.endReply(face);
     }
   };
@@ -1966,9 +1982,8 @@ async function runSpeech(token) {
       if (face === null && AxiomSam.live()) face = (await AxiomSam.beginReply()) || false;
       if (!live()) return;
       // Make the next piece while this one plays, so there are no long gaps.
-      const audio = ahead && ahead.text === chunk ? ahead.audio : say(chunk);
-      ahead = null;
-      if (chunks.length) { ahead = { text: chunks[0], audio: say(chunks[0]) }; ahead.audio.catch(() => {}); }
+      const audio = ahead.length && ahead[0].text === chunk ? ahead.shift().audio : say(chunk);
+      topUp();
       if (face && allAsked()) AxiomSam.endReply(face);
       const { blob, faceStart, gesture } = await audio;
       if (!live()) return;
