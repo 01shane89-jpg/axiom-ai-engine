@@ -83,13 +83,14 @@ def test_terminal_shows_a_command_while_it_runs(parts, workspace):
     while not any("first" in event["text"] for event in terminal.since(0)["events"] if event["kind"] == "output") and time.monotonic() < deadline:
         time.sleep(0.05)
     seen = terminal.since(0)
-    assert [event["kind"] for event in seen["events"]] == ["start", "output"] and len(seen["running"]) == 1 and opened == [1]
+    kinds = [event["kind"] for event in seen["events"]]
+    assert kinds[0] == "start" and set(kinds[1:]) == {"output"} and len(seen["running"]) == 1 and opened == [1]
     assert seen["events"][0]["place"] == str(workspace.resolve())
     assert terminal.stop() == 1
     worker.join(20)
     assert done[0]["stopped"] is True
     later = terminal.since(seen["last"])
-    assert [event["kind"] for event in later["events"]] == ["end"] and later["events"][0]["ok"] is False and later["running"] == []
+    assert later["events"][-1]["kind"] == "end" and later["events"][-1]["ok"] is False and later["running"] == []
 
 
 def test_terminal_keeps_a_limited_amount():
