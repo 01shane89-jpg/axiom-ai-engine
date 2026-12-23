@@ -40,3 +40,32 @@ def test_verify_keeps_every_flag_when_the_reply_makes_no_sense():
 def test_a_page_number_needs_a_page_word_in_the_notes():
     assert factcheck.unsupported("See page 61.", "SP 800-61r3 covers it") == [{"figure": "page 61", "sentence": "See page 61."}]
     assert factcheck.unsupported("See page 61.", "(p. 61) covers it") == []
+
+
+class _Claims:
+    def __init__(self, reply):
+        self.reply = reply
+
+    def chat(self, messages, tools):
+        assert messages[-1]["content"].startswith("NOTES:")
+        return {"content": self.reply, "tool_calls": []}
+
+
+def test_check_claims_flags_a_detail_with_no_real_line_behind_it():
+    notes = "NTV reported the strike. The province is Maguindanao. Menu: Reports > Trail."
+    answer = "Russian NTV reported the strike in Moro province. Open Reports > Trail."
+    reply = ('[{"detail": "Russian NTV", "quote": null},'
+             ' {"detail": "Moro province", "quote": "The province is Moro."},'
+             ' {"detail": "Reports > Trail", "quote": "Menu: Reports > Trail."}]')
+    flags = factcheck.check_claims(_Claims(reply), answer, notes)
+    assert [flag["figure"] for flag in flags] == ["Russian NTV", "Moro province"]  # invented quote doesn't pass
+
+
+def test_check_claims_never_flags_a_detail_the_notes_spell_out_or_one_the_answer_does_not_say():
+    notes = "Kelsea runs the reels page."
+    reply = '[{"detail": "Kelsea", "quote": null}, {"detail": "Mars base", "quote": null}]'
+    assert factcheck.check_claims(_Claims(reply), "Kelsea runs it.", notes) == []
+
+
+def test_check_claims_gives_nothing_for_a_reply_that_is_not_json():
+    assert factcheck.check_claims(_Claims("no idea"), "Kelsea runs it.", "") == []

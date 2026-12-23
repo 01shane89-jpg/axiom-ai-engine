@@ -724,11 +724,16 @@ class AgentTeam:
         evidence = factcheck.evidence_text(messages, final)
         flags = factcheck.unsupported(final, evidence)
         checked_by = "rules"
-        if flags and not run.private and self.second_client is not None:
+        if not run.private and self.second_client is not None:
             second = self.second_client()
             if second is not None:
+                # The bench's real inventions were mostly words (a nationality, a province, a
+                # menu path), which the figure rules can't see, so the other model lists the
+                # answer's details and the note line behind each; only what's in the notes passes.
                 try:
-                    flags, checked_by = factcheck.verify(second, flags, evidence), "second_model"
+                    seen = {flag["figure"] for flag in flags}
+                    flags += [flag for flag in factcheck.check_claims(second, final, evidence) if flag["figure"] not in seen]
+                    flags, checked_by = flags[:factcheck.MAX_FLAGS], "second_model"
                 except LLMError:
                     pass
         self.audit.record("fact_check", run_id=run.id, flags=len(flags), checked_by=checked_by)
