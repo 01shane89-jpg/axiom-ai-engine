@@ -1877,10 +1877,30 @@ function joinShort(pieces) {
   return out;
 }
 
+// Pieces longer than this are split at a sentence end, else a comma: a long piece takes
+// longer to make than the short one before it lasts, so she fell silent just before most
+// long pieces (5 of the last 6 pauses in the 23 Dec overnight run, pieces of 138-216 chars).
+const MAX_PIECE = 130;
+function splitLong(pieces) {
+  const out = [];
+  for (const piece of pieces) {
+    if (piece.length <= MAX_PIECE) { out.push(piece); continue; }
+    const parts = piece.split(/(?<=[.!?;:])\s+/).flatMap((part) => (part.length > MAX_PIECE ? part.split(/(?<=,)\s+/) : [part]));
+    // Put the parts back together into pieces of up to MAX_PIECE, none shorter than MIN_PIECE.
+    let current = "";
+    for (const part of parts) {
+      if (current && current.length >= MIN_PIECE && current.length + 1 + part.length > MAX_PIECE) { out.push(current); current = part; }
+      else current = current ? `${current} ${part}` : part;
+    }
+    if (current) out.push(current);
+  }
+  return out;
+}
+
 function addSpeech(text) {
   if (speechQueue.closed || !String(text || "").trim()) return;
   // The server cleans the text for speaking (no markdown, links or code) and splits it.
-  speechQueue.pending.push(api("POST", "/api/voice/script", { text }).then((result) => joinShort(result.chunks || [])).catch(() => []));
+  speechQueue.pending.push(api("POST", "/api/voice/script", { text }).then((result) => joinShort(splitLong(result.chunks || []))).catch(() => []));
   speechQueue.wake?.();
 }
 
