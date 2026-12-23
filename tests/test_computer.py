@@ -28,7 +28,7 @@ def pc(tmp_path):
     root = (tmp_path / "drive").resolve()
     for name in SHUT + OPEN:
         (root / name).parent.mkdir(parents=True, exist_ok=True)
-        (root / name).write_text("find me\n", encoding="utf-8")
+        (root / name).write_text("find me\n", encoding="utf-8", newline="\n")
     settings = {**DEFAULT_SETTINGS, "whole_computer": True, "computer_keep_out": "taxes"}
     home = tmp_path / "data"
     home.mkdir()
