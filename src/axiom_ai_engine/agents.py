@@ -36,8 +36,8 @@ from uuid import uuid4
 from .audit import AuditLog
 from .brain import FileIndex
 from .commands import CommandRequest, CommandRunner
-from .desktop import ASSIST_RULES, DESKTOP_SPECS, DESKTOP_TOOLS, Desktop, DesktopError
-from .folders import VAULT_ID, FileTools, FolderError, FolderGrant, FolderRegistry
+from .desktop import ASSIST_INTRO, ASSIST_RULES, DESKTOP_SPECS, DESKTOP_TOOLS, USE_COMPUTER_SPEC, Desktop, DesktopError, computer_note
+from .folders import COMPUTER_ID, VAULT_ID, FileTools, FolderError, FolderGrant, FolderRegistry
 from .llm import ChatClient, LLMError
 from .claude_line import NOT_SENT_NOTE, ClaudeLine, ClaudeLineError, ClaudeRequest, UnsureSend, asks_for_claude, claims_sent, clean_message, claims_remembered, NOT_REMEMBERED_NOTE
 from .plugins import TOOL_PREFIX, PluginBroker, PluginError
@@ -64,9 +64,10 @@ WRITE_TOOLS = CODE_TOOLS | {"write_draft"}
 FOLDER_TOOLS = set(READ_TOOLS) | {"write_draft"} | CODE_TOOLS
 # What still works in a chat that holds something from her own website (desktop.own_site).
 # Everything else could carry it off this computer or into another chat.
-PRIVATE_TOOLS = set(READ_TOOLS) | DESKTOP_TOOLS | {"update_tasks", "delegate", "use_skill", "system_status"}
+PRIVATE_TOOLS = set(READ_TOOLS) | DESKTOP_TOOLS | {"use_computer", "update_tasks", "delegate", "use_skill", "system_status"}
 PRIVATE_REFUSAL = "This chat holds things from your own website, which stay on this computer, so {} is off in this chat. Give the answer here instead; for anything else the person can start a new chat."
 MAX_JOBS_PER_DELEGATION = 4
+SCREEN_STEPS = 30  # working an app takes a look and a check around every click
 MAX_HELPER_REPORT_CHARS = 6000
 APPROVAL_WAIT_SECONDS = 600
 
@@ -235,7 +236,11 @@ SHARED_RULES = (
 HELPER_REPORTING = "You cannot talk to the person. When your job is done, reply with your report to the lead, without calling a tool. Keep it under 300 words."
 
 
-def folder_lines(grants: list[FolderGrant]) -> str:
+def folder_lines(grants: list[FolderGrant], home: str = "") -> str:
+    computer = next((grant for grant in grants if grant.id == COMPUTER_ID), None)
+    if computer:
+        rest = [grant for grant in grants if grant.id != COMPUTER_ID]
+        return (folder_lines(rest) + "\n" if rest else "") + COMPUTER_NOTE_FOR_AI.format(home=home, root=computer.path)
     if not grants:
         return "Approved folders: none yet. If the person wants you to work on files, ask them to add a folder in the sidebar. You have no memory vault set (Settings > Memory)."
     folders = [grant for grant in grants if grant.id != VAULT_ID]
@@ -247,6 +252,20 @@ def folder_lines(grants: list[FolderGrant]) -> str:
     if vault:
         lines.append(VAULT_NOTE_FOR_AI)
     return "\n".join(lines)
+
+
+COMPUTER_NOTE_FOR_AI = (
+    "The whole computer (folder id: computer) is yours to use as well, like a code folder. Paths in it start at {root}; the person's own files are under {home} "
+    "(Documents, Downloads, Desktop, often inside OneDrive). When you don't know where something is, use search_files there with part of its name; the file brain does not cover it. "
+    "Edit a file rather than replacing it. To move, delete, install or start something, use run_command: the person sees it and decides. "
+    "Places that hold passwords, keys and sign-ins are off limits, and so are Windows' own files; if a tool refuses one, say so and leave it."
+)
+
+
+COMPUTER_OFF_NOTE = (
+    "\n\nFiles outside your folders: the person can let you use every file on this computer in Settings > This computer. "
+    "If they ask for a file you can't reach, say that in one sentence, or that they can add its folder on the left."
+)
 
 
 NETWORK_OFF_NOTE = (
@@ -295,8 +314,8 @@ def skill_lines(skills: list[Any]) -> str:
     return "\n".join(lines)
 
 
-def system_prompt(role: str, grants: list[FolderGrant], *, files_on: bool = True, skills: list[Any] | None = None, plugin_names: list[str] | None = None) -> str:
-    parts = [ROLE_BRIEFS[role], SHARED_RULES, folder_lines(grants) if files_on else "File tools are switched off by the person (Files plugin)."]
+def system_prompt(role: str, grants: list[FolderGrant], *, files_on: bool = True, skills: list[Any] | None = None, plugin_names: list[str] | None = None, home: str = "") -> str:
+    parts = [ROLE_BRIEFS[role], SHARED_RULES, folder_lines(grants, home) if files_on else "File tools are switched off by the person (Files plugin)."]
     if role == "lead" and skills:
         parts.append(skill_lines(skills))
     if plugin_names:
@@ -467,11 +486,15 @@ class AgentTeam:
         claude: ClaudeLine | None = None,
         system: Callable[[str, str], dict[str, Any]] | None = None,
         private_client: Callable[[], Any] | None = None,
+        computer: Desktop | None = None,
     ) -> None:
         # private_client: this computer's own model, the only one that sees a private chat.
         self.private_client = private_client
-        # desktop: only for messages sent from the assist window; only the lead gets it.
+        # desktop: the screen, for the lead only. Messages from the assist window have it from the
+        # start; in any other chat it is computer until the lead calls use_computer, so ordinary
+        # questions don't carry its tools and rules, and nothing is looked at for them.
         self.desktop = desktop
+        self.computer = computer
         # read_only: no tool that changes anything (used for test runs).
         self.read_only = read_only
         self.remember = remember
@@ -568,6 +591,8 @@ class AgentTeam:
             tools = [tool for tool in tools if tool["function"]["name"] not in WRITE_TOOLS]
         if role == "lead" and self.desktop is not None and not self.read_only:
             tools = tools + DESKTOP_SPECS
+        elif role == "lead" and self.computer is not None and self.computer.available and not self.read_only:
+            tools = tools + [USE_COMPUTER_SPEC]
         if self.brain is None or not self.brain.available:
             tools = [tool for tool in tools if tool["function"]["name"] != "find_passages"]
         # Network scanning: only the lead, only when the person switched it on, never in a
@@ -586,9 +611,12 @@ class AgentTeam:
         intro = ""
         if role == "lead" and name:
             intro = f"Your name is {name}" + (f", short for {full}" if full else "") + f". When the person says {name}, they mean you.\n"
-        base = intro + system_prompt(role, self.folders.for_agents(), files_on=extra["files_on"], skills=extra["skills"], plugin_names=extra["plugin_names"])
+        base = intro + system_prompt(role, self.folders.for_agents(), files_on=extra["files_on"], skills=extra["skills"], plugin_names=extra["plugin_names"],
+                                     home=self.folders.computer.home if self.folders.computer else "")
         if role == "lead" and not self.settings.get("network_scan") and not self.read_only:
             base += NETWORK_OFF_NOTE
+        if role == "lead" and extra["files_on"] and self.folders.computer and self.folders.computer.grant() is None:
+            base += COMPUTER_OFF_NOTE
         return base
 
     # ---- messages to Claude --------------------------------------------------------
@@ -642,7 +670,8 @@ class AgentTeam:
         limit = self.settings["max_steps_per_turn"]
         if role == "lead" and asks_for_claude(run.asked) and any(tool["function"]["name"] == "message_claude" for tool in tools):
             self._write_to_claude(messages, run)
-        for _step in range(limit):
+        _step = -1
+        while (_step := _step + 1) < limit:
             if run.stop.is_set():
                 return "Stopped by the person."
             if self._trim(messages) and agent == "lead" and not run.__dict__.get("history_note"):
@@ -714,8 +743,11 @@ class AgentTeam:
                 if run.stop.is_set():
                     messages.append({"role": "tool", "tool_call_id": call["id"], "content": "Not run: the person pressed Stop."})
                     continue
+                had_screen = self.desktop is not None
                 content = self.dispatch(role, call, run, agent)
                 messages.append({"role": "tool", "tool_call_id": call["id"], "content": content})
+                if role == "lead" and self.desktop is not None and not had_screen:
+                    tools, limit = self.tools(role, private=run.private), max(limit, SCREEN_STEPS)
         run.emit("note", agent=agent, text=f"Reached the limit of {limit} steps.")
         return f"I reached my limit of {limit} steps before finishing. Here is where things stand; ask me to continue."
 
@@ -735,6 +767,8 @@ class AgentTeam:
                                             "Make it smaller: change only the lines you need with edit_file, or write a long file in parts."})
             return json.dumps({"error": "Your tool arguments were not valid JSON. Nothing was done. Try again."})
         allowed = {spec["function"]["name"] for spec in self.tools(role)}
+        if "use_computer" in allowed:
+            allowed |= DESKTOP_TOOLS  # it knows them from earlier in the chat and goes straight to one
         if name not in allowed:
             run.emit("step", agent=agent, tool=name, ok=False, summary=f"{name}: not available to the {role}")
             return json.dumps({"error": f"The tool '{name}' is not available to you."})
@@ -847,11 +881,11 @@ class AgentTeam:
             result = self.files.write_draft(folder, str(args.get("name") or ""), str(args.get("content") or ""))
             return json.dumps(result, ensure_ascii=False), f"Saved draft {result['path']} ({_kb(result['bytes_written'])})", {"path": result["path"]}
         if name == "write_file":
-            result = self.files.write_file(folder, path, str(args.get("content") or ""), run_id=run.id)
+            result = self.files.write_file(folder, path, str(args.get("content") or ""), run_id=run.id, approver=lambda request: run.request_approval(request, agent))
             verb = "Created" if result["created"] else "Rewrote"
             return json.dumps(result, ensure_ascii=False), f"{verb} {result['path']} ({_kb(result['bytes_written'])})", {"path": result["path"], "change_id": result["change_id"]}
         if name == "edit_file":
-            result = self.files.edit_file(folder, path, str(args.get("old_text") or ""), str(args.get("new_text") or ""), bool(args.get("replace_all")), run_id=run.id)
+            result = self.files.edit_file(folder, path, str(args.get("old_text") or ""), str(args.get("new_text") or ""), bool(args.get("replace_all")), run_id=run.id, approver=lambda request: run.request_approval(request, agent))
             return json.dumps(result, ensure_ascii=False), f"Edited {result['path']} ({result['replacements']} change{'s' if result['replacements'] != 1 else ''})", {"path": result["path"], "change_id": result["change_id"]}
         if name == "run_command":
             result = self.commands.run(
@@ -919,7 +953,12 @@ class AgentTeam:
             text = self.skills.load(skill)
             loaded.add((agent, skill))
             return json.dumps({"skill": args.get("name"), "instructions": text}, ensure_ascii=False), f"Loaded the {_short(args.get('name'), 40)} skill", {"skill": args.get("name")}
-        if name in DESKTOP_TOOLS and self.desktop is not None:
+        if name == "use_computer" and (self.computer or self.desktop):
+            rules, front, looked = self._use_computer(run)
+            return json.dumps({"ok": True, "how": rules}, ensure_ascii=False) + front, looked or "Turned to your screen", {}
+        if name in DESKTOP_TOOLS and (self.computer or self.desktop):
+            if self.desktop is None:
+                self._use_computer(run)
             try:
                 result, summary = self.desktop.call(name, args, lambda request: run.request_approval(request, agent), run.stop)
             finally:
@@ -948,6 +987,18 @@ class AgentTeam:
             label = f"{plugin.name}: {tool}{' ' + _short(target, 60) if target else ''}{' (failed)' if is_error else ''}"
             return json.dumps({"ok": not is_error, "result": wrapped}, ensure_ascii=False), label, extra
         raise FolderError(f"Unknown tool '{name}'.")
+
+    def _use_computer(self, run: Run) -> tuple[str, str, str]:
+        """The screen for the rest of this turn, under the same rules as in the assist window.
+        Returns (the rules, the window in front, what was looked at)."""
+        front, looked = "", ""
+        if self.desktop is None:
+            self.computer.begin(run.conversation_id, run.asked, run.private)
+            self.desktop = self.computer
+            window, looked = self.desktop.front(run.asked, run.stop)
+            run.private = run.private or self.desktop.private()
+            front = front_note(window)
+        return (ASSIST_RULES.replace(ASSIST_INTRO, "") + self.desktop.own_rule()).strip(), front, looked
 
     # ---- network scanning ----------------------------------------------------------
     def _scans_dir(self):
@@ -1199,7 +1250,7 @@ def lead_system(team: AgentTeam, memory: str = "", voice: bool = False) -> str:
     """The lead's instructions for a turn. Kept identical from turn to turn (it changes
     only when folders, skills, plugins or memory change), so the model's prompt cache
     can reuse it instead of reading it again."""
-    return team.prompt("lead") + memory + (ASSIST_RULES + team.desktop.own_rule() if team.desktop is not None else "") + (VOICE_RULES if voice else "")
+    return team.prompt("lead") + memory + (ASSIST_RULES + team.desktop.own_rule() if team.desktop is not None else computer_note(team.computer.available, team.computer.problem, team.computer.own_site) if team.computer is not None else "") + (VOICE_RULES if voice else "")
 
 
 def skill_note(skills: list[tuple[str, str]]) -> str:
@@ -1226,7 +1277,17 @@ def run_turn(team: AgentTeam, run: Run, history: list[dict[str, Any]], text: str
     quote_check: from SkillLibrary.exact_check; the answer's quotes are checked against the
     person's own messages in this chat before it is shown (quotecheck.py), so it is not streamed."""
 
-    system = lead_system(team, memory, voice)
+    if team.desktop is not None:
+        try:
+            team.desktop.begin(run.conversation_id, text, run.private)
+        except DesktopError:  # another chat has the screen: answer without it; use_computer says why
+            team.computer, team.desktop = team.desktop, None
+    try:
+        system = lead_system(team, memory, voice)
+    except BaseException:
+        if team.desktop is not None:
+            team.desktop.finish(run.conversation_id)
+        raise
     # Models follow a reminder next to the question far better than one in the system
     # prompt, so a spoken turn also carries a short note. It is taken off again before
     # the conversation is saved.
@@ -1242,21 +1303,20 @@ def run_turn(team: AgentTeam, run: Run, history: list[dict[str, Any]], text: str
     messages = [{"role": "system", "content": system}, *history, user_message]
     run.asked = text
     run.emit("started")
-    if team.desktop is not None:
-        team.desktop.begin(run.conversation_id, text, run.private)
-        front, looked = team.desktop.front(text, run.stop)
-        run.private = run.private or team.desktop.private()
-        user_message["content"] += front_note(front)
-        if looked:
-            run.emit("step", agent="lead", tool="read_window", ok=True, summary=looked)
-    for name, _text in skills or []:
-        run.emit("step", agent="lead", tool="use_skill", ok=True, summary=f"Matched the {_short(name, 40)} skill")
-    if passages:
-        where = ", ".join(f"{hit['folder']}/{hit['path']}:{hit['lines']}" for hit in passages)
-        run.emit("step", agent="lead", tool="find_passages", ok=True, summary=f"Looked in the file brain: {where}")
-    for problem in team.extras()["problems"]:
-        run.emit("note", agent="lead", text=f"A plugin could not start: {problem}")
     try:
+        if team.desktop is not None:
+            front, looked = team.desktop.front(text, run.stop)
+            run.private = run.private or team.desktop.private()
+            user_message["content"] += front_note(front)
+            if looked:
+                run.emit("step", agent="lead", tool="read_window", ok=True, summary=looked)
+        for name, _text in skills or []:
+            run.emit("step", agent="lead", tool="use_skill", ok=True, summary=f"Matched the {_short(name, 40)} skill")
+        if passages:
+            where = ", ".join(f"{hit['folder']}/{hit['path']}:{hit['lines']}" for hit in passages)
+            run.emit("step", agent="lead", tool="find_passages", ok=True, summary=f"Looked in the file brain: {where}")
+        for problem in team.extras()["problems"]:
+            run.emit("note", agent="lead", text=f"A plugin could not start: {problem}")
         final = team.run_loop("lead", messages, run, "lead", stream=quote_check is None)
         if quote_check is not None:
             said = [str(item.get("content") or "") for item in history if item.get("role") == "user"]

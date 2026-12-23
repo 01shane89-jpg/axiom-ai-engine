@@ -725,13 +725,14 @@ class TurnView {
     const risky = warnings.some((text) => /CAN KNOCK|password|lock accounts|probe for weaknesses|internet/i.test(text));
     const primaryText = claude ? "Send to Claude" : scan ? "Allow this scan" : "Allow once";
     const buttons = [el("button", { class: "primary", type: "button", text: primaryText, onclick: () => decide("allow") })];
-    if (!claude && !(scan && risky)) buttons.push(el("button", { type: "button", text: "Allow for this chat", onclick: () => decide("allow_session") }));
+    if (!claude && !(scan && risky) && !["desktop", "file"].includes(event.request_kind)) buttons.push(el("button", { type: "button", text: "Allow for this chat", onclick: () => decide("allow_session") }));
     buttons.push(el("button", { class: "danger", type: "button", text: claude ? "Don't send" : "Deny", onclick: () => decide("deny") }));
     const actions = replay ? el("div", { class: "actions" }, el("span", { text: "Expired" })) : el("div", { class: "actions" }, ...buttons);
     const name = `${event.agent.charAt(0).toUpperCase()}${event.agent.slice(1)}`;
     let heading;
     if (claude) heading = `${assistantName() || "The assistant"} wants to send this to Claude, exactly as written`;
     else if (event.request_kind === "desktop") heading = `OK to do this in ${event.folder}?`;
+    else if (event.request_kind === "file") heading = "OK to make this change?";
     else if (event.request_kind === "plugin") heading = `${name} wants to use the ${event.folder} plugin`;
     else if (event.request_kind === "safety_check") heading = `${name} wants to check ${event.folder}`;
     else if (event.request_kind === "scan") heading = `${name} wants to run a network scan${event.cwd && event.cwd !== "." ? " on " + event.cwd : ""}`;
@@ -968,6 +969,8 @@ function fillSettings() {
   $("assistant_name").value = settings.assistant_name || "";
   $("assistant_full_name").value = settings.assistant_full_name || "";
   $("app_icon").value = settings.app_icon || "";
+  $("whole_computer").checked = settings.whole_computer === true;
+  $("computer_keep_out").value = settings.computer_keep_out || "";
   $("rules_note").value = settings.rules_note || "";
   $("tests_folder").value = settings.tests_folder || "";
   renderTests();
@@ -1105,6 +1108,8 @@ async function saveSettings() {
   body.assistant_name = $("assistant_name").value;
   body.assistant_full_name = $("assistant_full_name").value;
   body.app_icon = $("app_icon").value;
+  body.whole_computer = $("whole_computer").checked;
+  body.computer_keep_out = $("computer_keep_out").value;
   body.rules_note = $("rules_note").value;
   body.tests_folder = $("tests_folder").value;
   Object.assign(body, voiceSettingsBody());
@@ -2250,6 +2255,12 @@ for (const id of ["open-settings", "open-memory", "open-extensions", "open-voice
     askUnlock();
   }, { capture: true });
 }
+
+// ---- her terminal: a window with the commands you allowed, live (terminal.html) -------
+$("open-terminal").addEventListener("click", () => {
+  if (window.pywebview?.api?.open_terminal) window.pywebview.api.open_terminal();
+  else window.open("/terminal.html", "axiom-terminal", "width=820,height=460");
+});
 
 // ---- assist mode: a small window beside your work (assist.html) ----------------------
 $("open-assist").addEventListener("click", async () => {

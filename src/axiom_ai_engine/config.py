@@ -147,6 +147,10 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "assist_need_name": True,
     # A glow around the screen and a pointer of her own while she works other apps.
     "assist_show": True,
+    # The whole computer as one more folder, under the rules in computer.py. Folder and file names
+    # to keep out of there, separated by commas or new lines.
+    "whole_computer": False,
+    "computer_keep_out": "",
 }
 
 VOICE_PATH_KEYS = ("voice_stt_path", "voice_stt_model", "voice_piper_path", "voice_piper_model", "voice_indonesian_model", "voice_kokoro_model", "voice_kokoro_voices", "voice_voicea_python", "voice_voicea_folder", "voice_turn_model", "voice_talkover_model")
@@ -302,12 +306,15 @@ def validate_settings(value: dict[str, Any]) -> dict[str, Any]:
         raise SettingsError("The assist window goes on the left or the right.")
     if result["assist_autonomy"] not in ("risky", "every"):
         raise SettingsError("Assist mode asks before risky steps or before every step.")
-    for key in ("assist_need_name", "assist_show"):
+    for key in ("assist_need_name", "assist_show", "whole_computer"):
         if not isinstance(result[key], bool):
             raise SettingsError(f"{key} must be true or false.")
     result["assist_blocked"] = str(result["assist_blocked"] or "").strip()
     if len(result["assist_blocked"]) > 4000:
         raise SettingsError("The keep-out list is too long.")
+    result["computer_keep_out"] = str(result["computer_keep_out"] or "").strip()
+    if len(result["computer_keep_out"]) > 4000:
+        raise SettingsError("The list of folders to keep out of is too long.")
     result["assist_risky_sites"] = str(result["assist_risky_sites"] or "").strip()
     if len(result["assist_risky_sites"]) > 4000:
         raise SettingsError("The high-risk website list is too long.")

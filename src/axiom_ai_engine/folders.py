@@ -63,10 +63,20 @@ class FolderGrant:
 
 
 VAULT_ID = "vault"
+COMPUTER_ID = "computer"  # the whole computer, when the person switched that on (computer.py)
+NAME_SEARCH_SECONDS = 8.0
+# Windows marks files that are only in the cloud (OneDrive): offline, recall on open, recall on data access.
+ONLINE_ONLY = 0x1000 | 0x40000 | 0x400000
+NO_TEXT_INSIDE = {
+    ".jpg", ".jpeg", ".png", ".gif", ".webp", ".heic", ".ico", ".mp3", ".wav", ".m4a", ".flac", ".mp4", ".mov", ".avi", ".mkv", ".webm", ".zip", ".7z", ".rar",
+    ".gz", ".exe", ".msi", ".dll", ".iso", ".vdi", ".gguf", ".onnx", ".bin", ".safetensors", ".pdf", ".docx", ".xlsx", ".pptx", ".psd", ".ttf", ".woff2",
+}
+SEARCH_FIRST = ("documents", "desktop", "onedrive", "downloads", "pictures", "videos")
 
 
 class FolderRegistry:
-    def __init__(self, home: Path, vault: Callable[[], str] | None = None) -> None:
+    def __init__(self, home: Path, vault: Callable[[], str] | None = None, computer: Any = None) -> None:
+        self.computer = computer
         self.path = home / "folders.json"
         self._lock = threading.Lock()
         # The memory vault (an Obsidian vault, Settings > Memory). The AI may read it
@@ -85,10 +95,11 @@ class FolderRegistry:
         return FolderGrant(id=VAULT_ID, path=str(root), mode="read", label="Memory vault", created_at="")
 
     def for_agents(self) -> list[FolderGrant]:
-        """The folders the AI may use: the approved folders plus the memory vault."""
+        """The folders the AI may use: the approved folders, the memory vault and, when the
+        person switched it on, the whole computer."""
         grants = self.list()
-        vault = self.vault_grant(grants)
-        return grants + ([vault] if vault else [])
+        more = (self.vault_grant(grants), self.computer.grant() if self.computer else None)
+        return grants + [grant for grant in more if grant]
 
     def _load(self) -> list[FolderGrant]:
         if not self.path.exists():
@@ -179,6 +190,12 @@ def resolve_inside(root: Path, relative: str) -> Path:
     return resolved
 
 
+def _search_order(name: str) -> tuple[int, str]:
+    """The person's own places first, so a search that runs out of time has seen those."""
+    low = name.lower()
+    return next((at for at, first in enumerate(SEARCH_FIRST) if low.startswith(first)), len(SEARCH_FIRST)), low
+
+
 def _display(root: Path, path: Path) -> str:
     relative = path.relative_to(root).as_posix()
     return relative or "."
@@ -207,10 +224,34 @@ class FileTools:
             raise FolderError(f"'{grant.label}' does not have code access. The person must switch it to code mode first.")
         return grant, root.resolve()
 
+    def _open(self, grant: FolderGrant, root: Path, path: str) -> Path:
+        """The real path for a relative one, refused when it is off limits on the whole computer."""
+        target = resolve_inside(root, path)
+        if grant.id == COMPUTER_ID and (reason := self.registry.computer.secret(target)):
+            raise FolderError(reason)
+        return target
+
+    def _hidden(self, grant: FolderGrant, path: Path) -> bool:
+        return grant.id == COMPUTER_ID and bool(self.registry.computer.secret(path))
+
+    def _may_change(self, grant: FolderGrant, target: Path, approver: Callable[[Any], str] | None, what: str, text: str, *, replaces: bool = False) -> None:
+        """On the whole computer: some places never change, and some changes wait for a yes."""
+        if grant.id != COMPUTER_ID:
+            return
+        computer = self.registry.computer
+        if reason := computer.secret(target) or computer.fixed(target):
+            raise FolderError(reason)
+        if reason := computer.asks(target, replaces):
+            from .computer import FileRequest
+
+            shown = text if len(text) <= 3000 else f"{text[:3000]}\n… and {len(text) - 3000} more characters"
+            if approver is None or approver(FileRequest(command=f"{what} {target}\n({reason})\n\n{shown}", folder_label=grant.label)) == "deny":
+                raise FolderError("The person did not allow this change. Don't retry it or look for another way.")
+
     # ---- read tools ----------------------------------------------------------------
     def list_folder(self, folder_id: str, path: str = ".") -> dict[str, Any]:
         grant, root = self._grant(folder_id)
-        target = resolve_inside(root, path)
+        target = self._open(grant, root, path)
         if not target.is_dir():
             raise FolderError("That is not a folder.")
         entries = []
@@ -219,6 +260,8 @@ class FileTools:
             if len(entries) >= MAX_LIST_ENTRIES:
                 truncated = True
                 break
+            if self._hidden(grant, child):
+                continue
             link = is_link_or_junction(child)
             kind = "link" if link else ("folder" if child.is_dir() else "file")
             entry: dict[str, Any] = {"name": child.name, "type": kind}
@@ -235,7 +278,7 @@ class FileTools:
         """Read part of a text file: from a byte offset, or from a line number (1 = first line).
         PDF and Word files are read as their extracted text (with [page N] lines in PDFs); page jumps to a PDF page."""
         grant, root = self._grant(folder_id)
-        target = resolve_inside(root, path)
+        target = self._open(grant, root, path)
         if not target.is_file():
             raise FolderError("That file does not exist.")
         document = target.suffix.lower() in doctext.DOC_EXTENSIONS
@@ -312,7 +355,11 @@ class FileTools:
 
     def search_files(self, folder_id: str, query: str, path: str = ".", glob: str = "*", regex: bool = False) -> dict[str, Any]:
         grant, root = self._grant(folder_id)
-        base = resolve_inside(root, path)
+        whole = grant.id == COMPUTER_ID
+        if whole and not _relative_parts(path):
+            path = self.registry.computer.home  # the person's own files, not Windows itself
+        base = self._open(grant, root, path)
+        give_up = time.monotonic() + NAME_SEARCH_SECONDS
         if not query:
             raise FolderError("Give text to search for.")
         if regex:
@@ -324,44 +371,82 @@ class FileTools:
             pattern = re.compile(re.escape(query), re.I)
         results: list[dict[str, Any]] = []
         scanned = 0
+        online_only = 0
+        out_of_time = False
         name_matches: list[str] = []
+        waiting: list[tuple[float, Path]] = []  # the whole computer: all names first, then what is inside
+
+        def look_inside(file_path: Path) -> None:
+            nonlocal online_only
+            try:
+                info = file_path.stat()
+                if info.st_size > MAX_SEARCH_FILE_BYTES:
+                    return
+                if getattr(info, "st_file_attributes", 0) & ONLINE_ONLY:
+                    online_only += 1  # reading it would download it
+                    return
+                data = file_path.read_bytes()
+            except OSError:
+                return
+            if _looks_binary(data):
+                return
+            for number, line in enumerate(data.decode("utf-8", errors="replace").splitlines(), start=1):
+                if pattern.search(line):
+                    results.append({"path": _display(root, file_path), "line": number, "text": line.strip()[:240]})
+                    if len(results) >= MAX_SEARCH_RESULTS:
+                        return
+
         for directory, folders, files in os.walk(base, followlinks=False):
-            folders[:] = [name for name in folders if name not in SKIP_DIRS and not is_link_or_junction(Path(directory) / name)]
+            folders[:] = [name for name in folders if name not in SKIP_DIRS and not is_link_or_junction(Path(directory) / name) and not self._hidden(grant, Path(directory) / name)]
+            if whole:
+                folders.sort(key=_search_order)
+                if time.monotonic() > give_up:
+                    out_of_time = True
+                    break
             for name in sorted(files):
                 file_path = Path(directory) / name
-                if not fnmatch.fnmatch(name.lower(), glob.lower()) or is_link_or_junction(file_path):
+                if not fnmatch.fnmatch(name.lower(), glob.lower()) or is_link_or_junction(file_path) or self._hidden(grant, file_path):
                     continue
                 if pattern.search(name) and len(name_matches) < MAX_SEARCH_RESULTS:
                     name_matches.append(_display(root, file_path))
+                if whole:
+                    if file_path.suffix.lower() not in NO_TEXT_INSIDE:
+                        try:
+                            waiting.append((file_path.stat().st_mtime, file_path))
+                        except OSError:
+                            pass
+                    continue
                 scanned += 1
                 if scanned > MAX_SEARCH_FILES or len(results) >= MAX_SEARCH_RESULTS:
                     break
-                try:
-                    if file_path.stat().st_size > MAX_SEARCH_FILE_BYTES:
-                        continue
-                    data = file_path.read_bytes()
-                except OSError:
-                    continue
-                if _looks_binary(data):
-                    continue
-                for number, line in enumerate(data.decode("utf-8", errors="replace").splitlines(), start=1):
-                    if pattern.search(line):
-                        results.append({"path": _display(root, file_path), "line": number, "text": line.strip()[:240]})
-                        if len(results) >= MAX_SEARCH_RESULTS:
-                            break
+                look_inside(file_path)
             if scanned > MAX_SEARCH_FILES or len(results) >= MAX_SEARCH_RESULTS:
                 break
-        return {
+        waiting.sort(key=lambda item: item[0], reverse=True)  # the newest are the likeliest
+        give_up = time.monotonic() + NAME_SEARCH_SECONDS
+        for _, file_path in waiting:
+            if scanned >= MAX_SEARCH_FILES or len(results) >= MAX_SEARCH_RESULTS or time.monotonic() > give_up:
+                out_of_time = True
+                break
+            scanned += 1
+            look_inside(file_path)
+        cut = out_of_time or scanned > MAX_SEARCH_FILES or len(results) >= MAX_SEARCH_RESULTS
+        found = {
             "folder": grant.label,
             "matches": results,
             "file_name_matches": name_matches,
             "files_scanned": min(scanned, MAX_SEARCH_FILES),
-            "truncated": scanned > MAX_SEARCH_FILES or len(results) >= MAX_SEARCH_RESULTS,
+            "truncated": cut,
         }
+        if online_only:
+            found["online_only_not_read"] = online_only
+        if whole and cut:
+            found["note"] = "Not every file was looked at (names first, then the newest files). To be sure, search again with the path of one folder."
+        return found
 
     def file_info(self, folder_id: str, path: str) -> dict[str, Any]:
         grant, root = self._grant(folder_id)
-        target = resolve_inside(root, path)
+        target = self._open(grant, root, path)
         if not target.exists():
             raise FolderError("Nothing exists at that path.")
         info = target.stat()
@@ -376,6 +461,8 @@ class FileTools:
     # ---- draft tool ----------------------------------------------------------------
     def write_draft(self, folder_id: str, name: str, content: str) -> dict[str, Any]:
         grant, root = self._grant(folder_id, need="draft")
+        if grant.id == COMPUTER_ID:
+            raise FolderError("Drafts go in one of the person's own folders. Here, use write_file with a path, like Documents.")
         clean = str(name or "").strip()
         if not clean or re.search(r"[\\/:*?\"<>|\x00]", clean) or clean.startswith("."):
             raise FolderError("Give a plain file name, like 'summary.md' (no folders or special characters).")
@@ -432,7 +519,7 @@ class FileTools:
         atomic_write_json(store / "change.json", record)
         return record
 
-    def write_file(self, folder_id: str, path: str, content: str, *, run_id: str = "") -> dict[str, Any]:
+    def write_file(self, folder_id: str, path: str, content: str, *, run_id: str = "", approver: Callable[[Any], str] | None = None) -> dict[str, Any]:
         grant, root = self._grant(folder_id, need="code")
         target = self._check_code_target(root, path)
         data = str(content).encode("utf-8")
@@ -445,6 +532,7 @@ class FileTools:
             existing = target.read_bytes()
             before = "" if _looks_binary(existing) else existing.decode("utf-8", errors="replace")
         self._refuse_envelope(str(content), before)
+        self._may_change(grant, target, approver, "Replace the file" if target.exists() else "Make the file", str(content), replaces=target.exists())
         target.parent.mkdir(parents=True, exist_ok=True)
         # Re-check after creating parents, in case a link appeared.
         target = self._check_code_target(root, path)
@@ -452,9 +540,11 @@ class FileTools:
         atomic_write_bytes(target, data)
         return {"folder": grant.label, "path": record["path"], "created": not record["existed"], "bytes_written": len(data), "change_id": record["change_id"]}
 
-    def edit_file(self, folder_id: str, path: str, old_text: str, new_text: str, replace_all: bool = False, *, run_id: str = "") -> dict[str, Any]:
+    def edit_file(self, folder_id: str, path: str, old_text: str, new_text: str, replace_all: bool = False, *, run_id: str = "", approver: Callable[[Any], str] | None = None) -> dict[str, Any]:
         grant, root = self._grant(folder_id, need="code")
         target = self._check_code_target(root, path)
+        if self._hidden(grant, target):
+            raise FolderError(self.registry.computer.secret(target))
         if not target.is_file():
             raise FolderError("That file does not exist. Use write_file to create it.")
         raw = target.read_bytes()
@@ -479,6 +569,7 @@ class FileTools:
             raise FolderError(f"old_text appears {count} times. Include more surrounding text so it is unique, or set replace_all.")
         updated = text.replace(old_text, new_text) if replace_all else text.replace(old_text, new_text, 1)
         self._refuse_envelope(updated, text)
+        self._may_change(grant, target, approver, "Change the file", f"Old:\n{old_text}\n\nNew:\n{new_text}")
         record = self._backup(run_id, grant, root, target)
         atomic_write_bytes(target, updated.encode("utf-8"))
         result = {"folder": grant.label, "path": record["path"], "replacements": count if replace_all else 1, "change_id": record["change_id"]}
@@ -512,7 +603,11 @@ class FileTools:
         record = json.loads(record_path.read_text(encoding="utf-8"))
         if record.get("undone"):
             raise FolderError("That change was already undone.")
-        grant, root = self._grant(record["folder_id"])
+        if record["folder_id"] == COMPUTER_ID and self.registry.computer:
+            grant = self.registry.computer.anyway()
+            root = Path(grant.path).resolve()
+        else:
+            grant, root = self._grant(record["folder_id"])
         target = resolve_inside(root, record["path"])
         if record.get("existed"):
             atomic_write_bytes(target, (store / "before.bin").read_bytes())

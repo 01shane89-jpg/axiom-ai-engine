@@ -34,6 +34,9 @@ web page, or a message to Claude (see below).
   that looks like an attempt to instruct the AI is flagged on the step.
 - Commands run only after you press Allow once / Allow for this chat. Environment variables
   that look like keys or passwords are removed before a command runs.
+- The assistant has a terminal window of its own: it opens with the first command you allow
+  and shows each command and its output live. It is only for watching and stopping. Close it
+  and it stays closed until you press Terminal in the left bar.
 - The model server and the app listen only on 127.0.0.1. The app's page needs a random
   session token, so other web pages can't drive it.
 - Each turn has a step limit and a read limit, so it always ends.
@@ -109,6 +112,18 @@ Set it up once in **Settings > Voice**:
   answer stops it" must be on as well. It runs on the processor and needs `onnxruntime`. It does
   nothing for the Windows voices, and goes back to loudness whenever anything goes wrong.
 
+## Your whole computer (off by default)
+
+Instead of adding folders one by one you can switch on **Settings > This computer**. She can then
+find and read files anywhere on the main drive, and change notes and documents, with an Undo for
+every change. She asks first before she runs a command, replaces a whole file, or touches anything
+that can run or change how a program works.
+
+Off limits even with a yes: places that hold passwords, keys and sign-ins (AppData, `.ssh`, `.env`,
+key files, files named like a password list), Windows' own files, this app itself, and whatever you
+list there. A command you allow is not held back by this list, so read it before you allow it. With
+the chat model on another computer, what she reads goes to that computer.
+
 ## Assist mode: a small window beside your work
 
 Press the side-window button in the tool rail. The full app is put away and a small window
@@ -125,6 +140,8 @@ apps and websites, read the window you are in, click, type and scroll in your ow
 - She asks first before steps that send, post, delete, buy, install, sign in or confirm
   something. You can make her ask before every click. Allowing is always a click, never a spoken
   word. Say "stop", press Stop or Esc to stop her.
+- In the full app you can ask for the same things in any chat. She turns to the screen only when a
+  question needs it, under the same rules, and in one chat at a time.
 - She looks only into the window you were in when you asked, ones you name, and ones she opened.
   For any other window she asks first.
 - Never touched: this app's own window, password boxes, password managers, terminals and system

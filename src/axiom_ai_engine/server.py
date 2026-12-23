@@ -25,11 +25,12 @@ from typing import Any, Callable
 from urllib.parse import parse_qs, urlsplit
 
 from . import APP_NAME, __version__
-from .agents import AgentTeam, Run, lead_system, memory_block, rules_block, run_turn
+from .agents import SCREEN_STEPS, AgentTeam, Run, lead_system, memory_block, rules_block, run_turn
 from .brain import FileIndex
 from .audit import AuditLog
 from .commands import CommandRunner
 from .config import SettingsError, SettingsStore
+from .computer import Computer
 from .desktop import open_desktop
 from .engine import EngineError, EngineManager, list_external_models
 from .folders import FileTools, FolderError, FolderRegistry
@@ -64,6 +65,9 @@ STATIC_FILES = {
     "/assist.html": ("assist.html", "text/html; charset=utf-8"),
     "/assist.js": ("assist.js", "text/javascript; charset=utf-8"),
     "/assist_core.js": ("assist_core.js", "text/javascript; charset=utf-8"),
+    "/terminal.html": ("terminal.html", "text/html; charset=utf-8"),
+    "/terminal.js": ("terminal.js", "text/javascript; charset=utf-8"),
+    "/terminal.css": ("terminal.css", "text/css; charset=utf-8"),
     "/assist.css": ("assist.css", "text/css; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
     "/logo.png": ("logo.png", "image/png"),
@@ -150,7 +154,7 @@ class Services:
         self.home = home
         self.settings = SettingsStore(home)
         vault = lambda: self.settings.load().get("memory_vault") or ""  # noqa: E731
-        self.folders = FolderRegistry(home, vault)
+        self.folders = FolderRegistry(home, vault, Computer(self.settings.load, [Path(__file__).resolve().parents[2], home]))
         self.files = FileTools(self.folders, home / "backups")
         self.commands = CommandRunner(self.files)
         self.audit = AuditLog(home)
@@ -206,6 +210,16 @@ class Services:
         self.selfcheck.start_schedule()
         self.prefsync = PrefSync(home, self.settings, self.audit.record)
         self.system_info = SystemInfo()
+
+    def stop_work(self, wait: float = 5.0) -> None:
+        """The app is closing: end every answer and what it started, so no command or scan
+        carries on with no window and no Stop button."""
+        for run in list(self.runs.values()):
+            run.stop.set()
+        self.commands.terminal.close()
+        until = time.monotonic() + wait
+        while time.monotonic() < until and (self.commands.terminal.since(0)["running"] or any(not run.done for run in list(self.runs.values()))):
+            time.sleep(0.05)
 
     def model_client(self, settings: dict[str, Any]) -> Any:
         """The model to chat with: the other computer's when it is up (falling back to this
@@ -286,8 +300,9 @@ class Services:
         chat = self.conversations.memory(conversation_id) if conversation_id else ""
         return rules_block(self.rules()) + memory_block(self.memory.load(), chat)
 
-    def make_team(self, client: ChatClient, settings: dict[str, Any], remember: Callable[[str, str], str] | None, *, read_only: bool = False, skills: Any = None, assist: bool = False) -> AgentTeam:
-        return AgentTeam(client=client, folders=self.folders, files=self.files, commands=self.commands, audit=self.audit, settings=settings, skills=skills or self.skills, plugins=self.plugins, remember=remember, brain=self.brain, read_only=read_only, claude=self.claude, desktop=self.desktop if assist else None, private_client=lambda: self.private_client(settings))
+    def make_team(self, client: ChatClient, settings: dict[str, Any], remember: Callable[[str, str], str] | None, *, read_only: bool = False, skills: Any = None, assist: bool = False, screen: bool = True) -> AgentTeam:
+        return AgentTeam(client=client, folders=self.folders, files=self.files, commands=self.commands, audit=self.audit, settings=settings, skills=skills or self.skills, plugins=self.plugins, remember=remember, brain=self.brain, read_only=read_only, claude=self.claude, desktop=self.desktop if assist else None, private_client=lambda: self.private_client(settings),
+                         computer=self.desktop if screen and not read_only else None)
 
     # ---- self-check (see selfcheck.py) ----------------------------------------------------
     def _own_skills(self) -> dict[str, Path]:
@@ -621,7 +636,7 @@ class Services:
 
         if assist:
             # Working an app takes a look and a check around every click.
-            settings = {**settings, "max_steps_per_turn": max(30, settings["max_steps_per_turn"])}
+            settings = {**settings, "max_steps_per_turn": max(SCREEN_STEPS, settings["max_steps_per_turn"])}
         team = self.make_team(client, settings, remember, assist=assist and self.desktop.available)
         memory = self.instructions(conversation_id)
         passages = self.context_for(team, settings, text)
@@ -1253,6 +1268,21 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
         run = services.start_chat(conversation_id, str(body.get("text") or ""), voice=body.get("voice") is True, assist=body.get("assist") is True)
         return {"run_id": run.id}
 
+    # The terminal window: only to watch and to stop. Commands start from a chat, after Allow.
+    @route("GET", "/api/terminal")
+    def terminal(_body, query):
+        after = (query.get("after") or ["0"])[0]
+        return services.commands.terminal.since(int(after) if after.isdigit() else 0)
+
+    @route("POST", "/api/terminal/stop")
+    def terminal_stop(_body, _query):
+        return {"stopped": services.commands.terminal.stop()}
+
+    @route("POST", "/api/terminal/clear")
+    def terminal_clear(_body, _query):
+        services.commands.terminal.clear()
+        return {"ok": True}
+
     @route("GET", "/api/runs/(?P<run_id>r[0-9a-f]{12})/events")
     def run_events(body: dict, query: dict, run_id: str) -> Any:
         run = services.run(run_id)
@@ -1515,7 +1545,7 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
             if method == "GET" and parts.path in STATIC_FILES:
                 name, kind = STATIC_FILES[parts.path]
                 data = resources.files("axiom_ai_engine").joinpath("ui", name).read_bytes()
-                if name in ("index.html", "assist.html"):
+                if name in ("index.html", "assist.html", "terminal.html"):
                     data = data.replace(b"__AXIOM_TOKEN__", token.encode("ascii"))
                     theme = services.settings.load().get("theme", "light")
                     data = data.replace(b'data-theme="light"', f'data-theme="{theme}"'.encode("ascii"), 1)

@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="axiom-token" content="__AXIOM_TOKEN__">
+<title>Axiom AI Engine terminal</title>
+<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/terminal.css">
+<link rel="icon" href="data:,">
+</head>
+<body class="terminal">
+<header class="t-head">
+  <h1 id="t-title">Terminal</h1>
+  <p id="t-status" role="status">Nothing running</p>
+  <button id="t-stop" type="button" hidden>Stop</button>
+  <button id="t-clear" type="button">Clear</button>
+</header>
+<main id="t-log" tabindex="0" aria-label="Commands and their output">
+  <p id="t-empty">Commands show up here as they run, after you press Allow in the chat. This window is only for watching: nothing can be typed here.</p>
+</main>
+<script src="/terminal.js"></script>
+</body>
+</html>
