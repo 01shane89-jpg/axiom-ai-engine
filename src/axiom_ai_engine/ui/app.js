@@ -1948,7 +1948,15 @@ async function runSpeech(token) {
       if (settings.voice_tts === "off") { chunks.length = 0; continue; }
       if (!voice.speaking) { voice.speaking = true; $("stop-speaking").hidden = false; }
       // Start with one short sentence, so the first sound comes quickly.
-      if (first) { first = false; chunks.splice(0, 1, ...firstSentence(chunks[0])); }
+      if (first) {
+        first = false;
+        const [opening, rest] = firstSentence(chunks[0]);
+        // A short leftover spoken on its own brings back the pause (her face holds back its
+        // last ~3 s): join it to the next piece, or don't cut when there is none yet.
+        if (rest && rest.length < MIN_PIECE) {
+          if (chunks.length > 1) chunks.splice(0, 2, opening, `${rest} ${chunks[1]}`);
+        } else if (rest) chunks.splice(0, 1, opening, rest);
+      }
       const chunk = chunks.shift();
       if (settings.voice_tts === "system") {
         if (!localSystemVoices().length) throw new Error("No Windows voices are installed on this computer.");
