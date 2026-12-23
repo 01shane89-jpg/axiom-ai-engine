@@ -803,8 +803,40 @@ class AgentTeam:
                 messages.append({"role": "tool", "tool_call_id": call["id"], "content": content})
                 if role == "lead" and self.desktop is not None and not had_screen:
                     tools, limit = self.tools(role, private=run.private, packets=run.packets), max(limit, SCREEN_STEPS)
+                if role == "lead" and call["name"] in READ_TOOLS:
+                    looked = run.__dict__.setdefault("lead_reads", [])
+                    looked.append(_looked_at(call))
+            if role == "lead" and self._should_auto_explore(run, tools):
+                self._auto_explore(messages, run, agent)
         run.emit("note", agent=agent, text=f"Reached the limit of {limit} steps.")
         return f"I reached my limit of {limit} steps before finishing. Here is where things stand; ask me to continue."
+
+    def _should_auto_explore(self, run: Run, tools: list[dict[str, Any]]) -> bool:
+        """The 9B almost never delegates by itself (0 of ~600 measured turns), so after the lead has
+        searched and read on its own for a while (setting auto_explore_after, 0 = off), the engine
+        hands the rest of the finding to an explorer once per turn."""
+        after = int(self.settings.get("auto_explore_after", 0) or 0)
+        if after <= 0 or run.__dict__.get("auto_explored") or run.stop.is_set():
+            return False
+        if len(run.__dict__.get("lead_reads", [])) < after:
+            return False
+        return any(tool["function"]["name"] == "delegate" for tool in tools)
+
+    def _auto_explore(self, messages: list[dict[str, Any]], run: Run, agent: str) -> None:
+        run.__dict__["auto_explored"] = True
+        looked = [item for item in dict.fromkeys(run.__dict__.get("lead_reads", [])) if item][:12]
+        task = (
+            f"The person asked: {run.asked[:1500]}\n\nFind everything still needed to answer or do this: the exact facts, files "
+            "and line numbers. Report them with paths and line numbers; say plainly what you could not find."
+        )
+        if looked:
+            task += " Already looked at: " + "; ".join(looked) + ". Look further than these."
+        call = {"id": f"auto-explore-{run.id[-6:]}", "name": "delegate", "arguments": json.dumps({"jobs": [{"role": "explorer", "task": task}]})}
+        run.emit("note", agent=agent, text="Handing the rest of the search to a helper.")
+        self.audit.record("auto_explore", run_id=run.id, reads=len(run.__dict__.get("lead_reads", [])))
+        messages.append({"role": "assistant", "content": "", "tool_calls": [
+            {"id": call["id"], "type": "function", "function": {"name": "delegate", "arguments": call["arguments"]}}]})
+        messages.append({"role": "tool", "tool_call_id": call["id"], "content": self.dispatch("lead", call, run, agent)})
 
     # ---- tools ---------------------------------------------------------------------
     def dispatch(self, role: str, call: dict[str, Any], run: Run, agent: str) -> str:
@@ -1330,6 +1362,16 @@ def rules_block(rules: str) -> str:
         "\n\nThe person's standing rules for how to work. They wrote these themselves; follow them "
         "in every answer, and load the skill a rule names when the task matches it:\n" + rules
     )
+
+
+def _looked_at(call: dict[str, Any]) -> str:
+    """What a read-only call looked at, in a few words, for the explorer's task."""
+    try:
+        args = json.loads(call["arguments"]) if isinstance(call["arguments"], str) else dict(call["arguments"] or {})
+    except (ValueError, TypeError):
+        return ""
+    what = args.get("path") or args.get("query") or args.get("pattern") or ""
+    return f"{call['name']} {str(what)[:80]}".strip()
 
 
 def memory_block(always: str, chat: str) -> str:

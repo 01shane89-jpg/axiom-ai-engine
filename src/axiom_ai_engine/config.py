@@ -93,6 +93,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # How many helper agents may think at the same time. 1 = take turns (best on one
     # laptop graphics card). More needs more graphics memory.
     "parallel_agents": 1,
+    # After this many searches and reads of its own in one turn, the lead hands the rest of the
+    # finding to an explorer helper (once per turn). 0 = off.
+    "auto_explore_after": 0,
     "max_bytes_read_per_turn": 4 * 1024 * 1024,
     # ---- voice (all local; see voice.py) ----
     # Speech in: whisper.cpp's whisper-server.exe and a ggml model file (ggml-*.bin).
@@ -171,6 +174,7 @@ SETTING_LIMITS: dict[str, tuple[int, int]] = {
     "max_output_tokens": (64, 32768),
     "max_steps_per_turn": (1, 60),
     "parallel_agents": (1, 4),
+    "auto_explore_after": (0, 40),
     "max_bytes_read_per_turn": (64 * 1024, 64 * 1024 * 1024),
     "self_check_hour": (0, 23),
 }

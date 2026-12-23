@@ -360,3 +360,36 @@ def test_a_tool_call_written_as_text_on_the_last_step_is_not_the_answer(parts, w
     run = Run("c000000000001")
     _finish(make_team(parts, kept, max_steps_per_turn=3), run)
     assert run.final == "Two fixes are left." and len(kept.calls) == 4
+
+
+def test_after_enough_reads_the_lead_hands_the_search_to_an_explorer_once(parts, workspace):
+    registry, *_ = parts
+    grant = registry.add(str(workspace), "read")
+    read = lambda n: tool_call("read_file", call_id=f"r{n}", folder_id=grant.id, path="notes.txt")  # noqa: E731
+    client = ScriptedClient([
+        read(1), read(2),
+        # the engine starts an explorer here; its two steps:
+        tool_call("read_file", call_id="h1", folder_id=grant.id, path="src/app.py"),
+        answer("src/app.py line 2 subtracts."),
+        # the lead again, with the report:
+        read(3), read(4),
+        answer("add() subtracts; see src/app.py line 2."),
+    ])
+    team = make_team(parts, client, auto_explore_after=2)
+    run = Run("c000000000000")
+    history = _finish(team, run, "why is add wrong?")
+    assert client.calls[2]["messages"][0]["content"].startswith("You are an explorer helper")
+    assert "why is add wrong?" in client.calls[2]["messages"][-1]["content"]
+    assert "read_file notes.txt" in client.calls[2]["messages"][-1]["content"]
+    reports = [item for item in history if item["role"] == "tool" and "reports" in item["content"]]
+    assert len(reports) == 1  # once per turn, though the lead read twice more
+    assert sum(1 for event in run.events if event["type"] == "helper_started") == 1
+
+
+def test_auto_explore_is_off_by_default(parts, workspace):
+    registry, *_ = parts
+    grant = registry.add(str(workspace), "read")
+    client = ScriptedClient([tool_call("read_file", call_id=f"r{n}", folder_id=grant.id, path="notes.txt") for n in range(5)] + [answer("hello world")])
+    run = Run("c000000000000")
+    _finish(make_team(parts, client), run)
+    assert not any(event["type"] == "helper_started" for event in run.events)
