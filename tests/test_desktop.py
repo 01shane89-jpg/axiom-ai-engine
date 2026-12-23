@@ -800,6 +800,7 @@ def test_real_windows_form(tmp_path):
         with pytest.raises(DesktopError, match="was no"):
             do("press", control=ids["Send"])
         ask.decision = "allow"
+        desktop.begin(desktop._chat, "all right, send it")  # asked again only when the person asks again
         do("press", control=ids["Send"])
         assert "SENT" in do("read_window", window=where)["from_window"]["text"]
         backend.bring_to_front(target)
