@@ -282,6 +282,7 @@ class Desktop:
         # Which windows she may look into without asking (see _look_into).
         self._chat = ""
         self._request = ""
+        self._refused: set[str] = set()  # what the person said no to in this request
         self._welcome: set[int] = set()
         self._own_profile = own_profile  # where her own browser window keeps its sign-in
         self._private: set[str] = set()  # chats in which she has used her own website
@@ -509,8 +510,11 @@ class Desktop:
         every = step and self.settings().get("assist_autonomy") == "every"
         if not reason and not every:
             return
+        if what in self._refused:
+            raise DesktopError(f"The person already said no to this: {what[:200]}. It was not done, and I'm not asking them twice. Stop here. Tell them you left it alone because they said no, not that it doesn't work.", shown="You already said no to this, so she left it alone")
         if approve(DesktopRequest(command=what + (f"\n({reason})" if reason else ""), folder_label=app)) == "deny":
-            raise DesktopError("The answer to this step was no. Don't retry it or look for another way to do it. Ask: what would you like me to do instead?", shown="You said no, so she left it alone")
+            self._refused.add(what)
+            raise DesktopError("The answer to this step was no: the person pressed Deny, so it was not done. Nothing is broken. Don't retry it or look for another way to do it. Stop here, say that you left it alone because they said no, and ask: what would you like me to do instead?", shown="You said no, so she left it alone")
 
     def begin(self, chat: str, text: str, private: bool = False) -> None:
         """A new request. Windows she was let into stay open to her for the rest of the chat.
@@ -527,6 +531,7 @@ class Desktop:
                 self._chat, self._current = chat, ""
                 self._sealed_page, self._sealed_controls = {}, {}
             self._request = text.lower()
+            self._refused.clear()  # a new request may ask for it again
             self._front = 0
 
     def _look_into(self, window: Window, approve: Callable[[DesktopRequest], str], stop: threading.Event | None) -> None:

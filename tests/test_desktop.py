@@ -129,9 +129,9 @@ def test_a_window_nobody_mentioned_waits_for_a_yes(monkeypatch):
     for args in ({}, {"window": "w2"}):
         with pytest.raises(DesktopError, match="was no"):
             do("read_window", **args)
-    with pytest.raises(DesktopError, match="was no"):
+    with pytest.raises(DesktopError, match="already said no"):  # nobody is asked the same thing twice
         do("press_keys", keys="tab", window="w1")
-    assert len(ask.asked) == 3 and "Notes" in ask.asked[0] and "didn't mention" in ask.asked[0]
+    assert len(ask.asked) == 2 and "Notes" in ask.asked[0] and "didn't mention" in ask.asked[0]
     assert [step[0] for step in backend.done] == ["launch"]
     # Something unrelated that opens at the same moment isn't taken for the app.
     backend.launch = lambda app_id: backend.wins.insert(0, Window("", "Chat with Anna", "chat.exe", 30, 300))

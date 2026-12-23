@@ -221,7 +221,7 @@ def test_assist_opens_listed_sites_only_in_there(sealed):
     sealed.test[1][0] = ""
     sealed.close()
     with pytest.raises(DesktopError, match="VPN.*anywhere else"):
-        do("open_website", url="https://b.test")
+        do("open_website", url="https://c.test")
     assert len(FakeLink.last.said) == said and len(backend.done) == 1
 
 

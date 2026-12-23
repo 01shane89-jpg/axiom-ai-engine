@@ -78,7 +78,13 @@ def test_reads_and_clicks_freely_but_risky_steps_and_all_typing_ask():
     ask.decision = "deny"
     with pytest.raises(DesktopError, match="was no"):
         do("press", control=ids["Buy now"])
-    assert len(browser.jobs) == done
+    ask.decision, asked = "allow", len(ask.asked)
+    with pytest.raises(DesktopError, match="already said no"):  # the same thing is not asked twice
+        do("press", control=ids["Buy now"])
+    assert len(browser.jobs) == done and len(ask.asked) == asked
+    desktop.begin("c1", "all right, press Buy now in the sealed browser")
+    do("press", control=numbers(do("read_window", window="sealed")[0])["Buy now"])
+    assert len(ask.asked) == asked + 1
 
 
 def test_after_reading_in_there_other_websites_ask():
