@@ -212,6 +212,7 @@ def test_voice_flag_reaches_the_turn_through_the_api(app):  # noqa: F811
     for _ in range(50):
         if json.loads(request(server, "GET", f"/api/runs/{run_id}/events?after=0&wait=1")[1])["done"]:
             break
+        time.sleep(0.05)
     assert holder["client"].calls[0]["messages"][0]["content"].endswith(VOICE_RULES)
     # Only the true boolean turns it on.
     holder["client"] = ScriptedClient([answer("Hi.")])
@@ -317,3 +318,69 @@ def test_chat_is_saved_before_the_turn_says_done(parts):
         run_turn(make_team(parts, client), run, [], "hi", save)
     assert seen and seen[0][0] is False and "done" not in seen[0][1]
     assert run.done and run.events[-1]["type"] == "done"
+
+
+TURN_CHECK = r"""
+const assert = require("assert");
+const { SpeechDetector, TurnWatch, soundsUnfinished } = require(process.argv[2]);
+const rate = 16000, n = 640;  // 40 ms frames
+const frame = (amp) => { const f = new Float32Array(n); for (let i = 0; i < n; i++) f[i] = amp * Math.sin(i / 3); return f; };
+const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
+
+for (const text of ["The total is 4,512.", "It is forty five.", "38 Sierra Mike Bravo", "Totalnya dua ratus.", "Nomornya nol delapan satu", "Sam.", "I want to go and", "Saya mau pergi karena", "First,", "So...", ""]) assert(soundsUnfinished(text), text);
+for (const text of ["What's the weather in Tokyo?", "Open the report please.", "Selamat pagi, apa kabar?", "There were 12 people in the room"]) assert(!soundsUnfinished(text), text);
+
+// Talks, pauses, and lets the test say what the model and the speech engine answer.
+async function scene({ done = true, text = "Open the report please.", pauses, live = () => true, judge, slow }) {
+  const detector = new SpeechDetector({ pauseMs: 800, checkMs: 300 });
+  const log = { early: [], ends: 0, reused: 0, judged: 0, heard: 0 };
+  let release; const gate = slow ? new Promise((resolve) => { release = resolve; }) : null;
+  const watch = new TurnWatch({ detector, live,
+    judge: judge || (async () => { log.judged++; return { done }; }),
+    hear: async () => { log.heard++; if (gate) await gate; return text; },
+    finished: (words) => log.early.push(words) });
+  const feed = async (amp, count) => {
+    for (let i = 0; i < count; i++) {
+      const r = detector.push(frame(amp), rate);
+      if (r && r.event === "pause") { watch.paused(r); await settle(); }
+      if (r && r.event === "end") { log.ends++; if (watch.words(r.pauseId)) log.reused++; }
+    }
+  };
+  await feed(0.003, 25);
+  for (const quiet of pauses) { await feed(0.2, 30); await feed(0.003, quiet); }
+  if (release) { release(); await settle(); }
+  return log;
+}
+(async () => {
+  let log = await scene({ pauses: [10] });  // 0.4 s of quiet is enough when it is clearly the end
+  assert.deepEqual([log.early.length, log.ends], [1, 0]);
+  log = await scene({ pauses: [25] });      // sent once, not again by the ordinary pause
+  assert.deepEqual([log.early.length, log.ends], [1, 0]);
+  log = await scene({ done: false, pauses: [10, 25] });  // a pause for thought, then the real end
+  assert.deepEqual([log.early.length, log.ends, log.judged, log.heard], [0, 1, 2, 0]);
+  log = await scene({ text: "The number is four five two", pauses: [10] });  // a figure is never cut off early
+  assert.deepEqual([log.early.length, log.ends], [0, 0]);
+  log = await scene({ text: "The number is four five two", pauses: [25] });  // and is worked out only once
+  assert.deepEqual([log.early.length, log.ends, log.reused, log.heard], [0, 1, 1, 1]);
+  log = await scene({ slow: true, pauses: [10, 0] });    // talking again before the words are in cancels it
+  assert.deepEqual([log.early.length, log.ends], [0, 0]);
+  log = await scene({ judge: async () => { throw new Error("no model"); }, pauses: [25] });
+  assert.deepEqual([log.early.length, log.ends, log.reused], [0, 1, 0]);
+  log = await scene({ live: () => false, pauses: [10] });  // conversation ended or muted
+  assert.equal(log.early.length, 0);
+  const plain = new SpeechDetector({ pauseMs: 800 });      // off: no short pauses are reported
+  const seen = [];
+  for (const [amp, count] of [[0.003, 25], [0.2, 30], [0.003, 12], [0.2, 10], [0.003, 25]]) for (let i = 0; i < count; i++) { const r = plain.push(frame(amp), rate); if (r) seen.push(r.event); }
+  assert.deepEqual(seen, ["start", "end"]);
+})().catch((error) => { console.error(error); process.exit(1); });
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node is not installed")
+def test_smart_turn_ends_early_only_when_it_is_safe(tmp_path):
+    script = tmp_path / "check.js"
+    script.write_text(TURN_CHECK, encoding="utf-8")
+    vad = tmp_path / "vad.js"
+    vad.write_bytes(resources.files("axiom_ai_engine").joinpath("ui", "vad.js").read_bytes())
+    result = subprocess.run(["node", str(script), str(vad)], capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stderr

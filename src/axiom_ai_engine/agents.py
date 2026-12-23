@@ -39,7 +39,7 @@ from .commands import CommandRequest, CommandRunner
 from .desktop import ASSIST_RULES, DESKTOP_SPECS, DESKTOP_TOOLS, Desktop, DesktopError
 from .folders import VAULT_ID, FileTools, FolderError, FolderGrant, FolderRegistry
 from .llm import ChatClient, LLMError
-from .claude_line import NOT_SENT_NOTE, ClaudeLine, ClaudeLineError, ClaudeRequest, UnsureSend, asks_for_claude, claims_sent, clean_message
+from .claude_line import NOT_SENT_NOTE, ClaudeLine, ClaudeLineError, ClaudeRequest, UnsureSend, asks_for_claude, claims_sent, clean_message, claims_remembered, NOT_REMEMBERED_NOTE
 from .plugins import TOOL_PREFIX, PluginBroker, PluginError
 from .mcp import McpError
 from .safety import wrap_untrusted
@@ -498,7 +498,7 @@ class AgentTeam:
             self._extras = {"files_on": files_on, "skills": skills, "specs": specs, "plugin_names": names, "problems": problems}
         return self._extras
 
-    def tools(self, role: str) -> list[dict[str, Any]]:
+    def tools(self, role: str, *, private: bool = False) -> list[dict[str, Any]]:
         extra = self.extras()
         tools = tools_for(role, self.folders.for_agents(), files_on=extra["files_on"], skills_on=bool(extra["skills"]), extra=extra["specs"])
         if self.remember is None or self.read_only:
@@ -513,6 +513,8 @@ class AgentTeam:
             tools = tools + DESKTOP_SPECS
         if self.brain is None or not self.brain.available:
             tools = [tool for tool in tools if tool["function"]["name"] != "find_passages"]
+        if private:
+            tools = [tool for tool in tools if tool["function"]["name"] in PRIVATE_TOOLS]
         return tools
 
     def prompt(self, role: str) -> str:
@@ -550,7 +552,11 @@ class AgentTeam:
         messages.append({"role": "tool", "tool_call_id": call["id"], "content": self.dispatch("lead", call, run, "lead")})
 
     def _checked(self, text: str, run: Run) -> str:
-        """Correct an answer that says a message went to Claude when none did."""
+        """Correct an answer that says a message went to Claude when none did, or that something
+        was remembered in a chat where nothing can be."""
+        if run.private and claims_remembered(text):
+            self.audit.record("memory_claim_corrected", run_id=run.id, conversation_id=run.conversation_id)
+            text = f"{text}\n\n{NOT_REMEMBERED_NOTE}"
         if self.claude is None or self.read_only or run.claude_used or not claims_sent(text):
             return text
         self.audit.record("claude_claim_corrected", run_id=run.id, conversation_id=run.conversation_id)
@@ -567,7 +573,7 @@ class AgentTeam:
 
     # ---- the loop ------------------------------------------------------------------
     def run_loop(self, role: str, messages: list[dict[str, Any]], run: Run, agent: str, *, stream: bool = False) -> str:
-        tools = [tool for tool in self.tools(role) if not run.private or tool["function"]["name"] in PRIVATE_TOOLS]
+        tools = self.tools(role, private=run.private)
         limit = self.settings["max_steps_per_turn"]
         if role == "lead" and asks_for_claude(run.asked) and any(tool["function"]["name"] == "message_claude" for tool in tools):
             self._write_to_claude(messages, run)
