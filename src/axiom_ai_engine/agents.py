@@ -317,6 +317,9 @@ OTHER_AWAY_NOTE = "\n\n{name}, another computer you may use, is not connected ri
 OTHER_REFUSAL = "This chat holds things that stay on this computer, so the other computer is off in this chat. For anything on it the person can start a new chat."
 
 
+OTHER_AWAY_REFUSAL = "The person is not at their computer, so the other computer is off for now. They can ask again when they are back at it."
+
+
 COMPUTER_OFF_NOTE = (
     "\n\nFiles outside your folders: the person can let you use every file on this computer in Settings > This computer. "
     "If they ask for a file you can't reach, say that in one sentence, or that they can add its folder on the left."
@@ -433,6 +436,7 @@ class Run:
         self.final = ""
         self.asked = ""  # the person's own words this turn, without added notes
         self.private = False  # holds something from her own website: see PRIVATE_TOOLS
+        self.away = False  # the person is not at this computer (a phone): the other computer stays out of reach
         self.packets = False  # this chat has read recorded network traffic: see PACKETS_REFUSAL
         self.claude_used: set[str] = set()  # which Claude tools really worked this turn
         self._lock = threading.Lock()
@@ -857,9 +861,9 @@ class AgentTeam:
         if run.packets and _leaves_home(name):
             run.emit("step", agent=agent, tool=name, ok=False, summary=f"{name}: off in this chat, which holds recorded network traffic")
             return json.dumps({"error": PACKETS_REFUSAL.format(name)})
-        if (run.private or run.packets) and (str(args.get("folder_id")) == OTHER_ID or args.get("computer") == "other"):
+        if (run.private or run.packets or run.away) and (str(args.get("folder_id")) == OTHER_ID or args.get("computer") == "other"):
             run.emit("step", agent=agent, tool=name, ok=False, summary=f"{name}: the other computer is off in this chat")
-            return json.dumps({"error": OTHER_REFUSAL})
+            return json.dumps({"error": OTHER_AWAY_REFUSAL if run.away else OTHER_REFUSAL})
         started = time.monotonic()
         try:
             content, summary, extra = self._call(name, args, run, agent)

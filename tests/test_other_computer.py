@@ -38,7 +38,7 @@ class Pair:
         self.person = self.root / "Users/me"
         for name in ("Users/me/Documents/plan.md", "Users/me/.ssh/id_rsa", "Users/me/Documents/my passwords.txt", "Users/me/Documents/Taxes/a.md", "Users/me/run.py", "Model/server/key.txt", "Windows/a.txt"):
             (self.root / name).parent.mkdir(parents=True, exist_ok=True)
-            (self.root / name).write_text("find me\n", encoding="utf-8")
+            (self.root / name).write_text("find me\n", encoding="utf-8", newline="\n")
         self.said: list[str] = []
         self.helper = Helper(self.root / "HelperData", "127.0.0.1", "127.0.0.1", 0, off_limits=[self.root / "Model"], root=self.root, person=self.person, say=self.said.append, system=FakeSystem())
         code = new_code()
@@ -276,8 +276,8 @@ def test_a_turn_uses_it_with_a_click_and_everything_is_in_the_log(pair):
     assert PRINT.split()[-1][:8] in there and "the person said yes" in there and pair.code.get() not in there
 
 
-@pytest.mark.parametrize("flag", ["private", "packets"])
-def test_a_chat_that_stays_here_stays_off_it(pair, flag):
+@pytest.mark.parametrize("flag", ["private", "packets", "away"])
+def test_a_chat_that_stays_here_or_comes_from_a_phone_stays_off_it(pair, flag):
     _, run = pair.turn(tool_call("read_file", folder_id=OTHER, path="Users/me/run.py"), tool_call("system_status", view="overview", computer="other"), **{flag: True})
     steps = [event for event in run.events if event["type"] == "step"]
     assert len(steps) == 2 and not any(step["ok"] for step in steps)
