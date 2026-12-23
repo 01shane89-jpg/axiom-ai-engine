@@ -1,6 +1,6 @@
 """The local web server behind the app window.
 
-It listens only on 127.0.0.1. Every API call must carry the random session token that
+It listens only on 127.0.0.1 (phones use the separate door.py). Every API call must carry the random session token that
 is written into the page when it loads, and the Host header must be this server, so
 other web pages open in a browser can't drive the app.
 """
@@ -33,11 +33,13 @@ from .config import SettingsError, SettingsStore
 from .computer import Computer
 from .desktop import DesktopError, clean_url, open_desktop
 from .engine import EngineError, EngineManager, list_external_models
+from .door import Door
 from .folders import FileTools, FolderError, FolderRegistry
 from .avatar import AvatarError, AvatarStore
 from .face_live import FaceError, LiveFace, gesture_for, mood_for
 from .claude_line import ClaudeLine
 from .guard import Guard, GuardError, safe_reply
+from .people import People
 from .remote import FallbackClient, ModelKey, RemoteModel
 from .prefsync import PrefSync
 from .sealed_net import NetError
@@ -64,6 +66,7 @@ STATIC_FILES = {
     "/avatar.js": ("avatar.js", "text/javascript; charset=utf-8"),
     "/claude.js": ("claude.js", "text/javascript; charset=utf-8"),
     "/sealed.js": ("sealed.js", "text/javascript; charset=utf-8"),
+    "/people.js": ("people.js", "text/javascript; charset=utf-8"),
     "/sam.js": ("sam.js", "text/javascript; charset=utf-8"),
     "/assist.html": ("assist.html", "text/html; charset=utf-8"),
     "/assist.js": ("assist.js", "text/javascript; charset=utf-8"),
@@ -214,12 +217,15 @@ class Services:
         self.selfcheck.start_schedule()
         self.prefsync = PrefSync(home, self.settings, self.audit.record)
         self.system_info = SystemInfo()
+        self.people = People(home)
+        self.door = Door(self)  # shut until app.py opens it, and then only if it is switched on
 
     def stop_work(self, wait: float = 5.0) -> None:
         """The app is closing: end every answer and what it started, so no command or scan
         carries on with no window and no Stop button."""
         for run in list(self.runs.values()):
             run.stop.set()
+        self.door.close()
         self.commands.terminal.close()
         until = time.monotonic() + wait
         while time.monotonic() < until and (self.commands.terminal.since(0)["running"] or any(not run.done for run in list(self.runs.values()))):
@@ -257,7 +263,7 @@ class Services:
         this computer's model again when that one is away."""
         settings = self.settings.load()
         if state == "up":
-            busy = any(not run.done for run in list(self.runs.values())) or self.evals.busy()
+            busy = self.answering() or self.evals.busy()
             if (settings.get("remote_frees_gpu") and self.engine.mode == "managed" and not busy and time.monotonic() > self.private_until
                     and self.engine.status()["state"] in ("starting", "ready")):
                 self.engine.stop()
@@ -284,6 +290,23 @@ class Services:
                 return state == "ready"
             time.sleep(0.25)
         return False
+
+    def answering(self) -> bool:
+        return any(not run.done for run in list(self.runs.values())) or self.door.answering()
+
+    def member_model(self) -> tuple[Any, dict[str, Any]]:
+        """The model for someone the owner added (door.py): the client and the settings it needs."""
+        self.check_ready()
+        self.last_activity = time.monotonic()
+        self.selfcheck.give_way()
+        settings = self.settings.load()
+        return self.model_client(settings), settings
+
+    def check_ready(self) -> None:
+        if self.engine.status()["state"] == "paused" and not self.remote.up():
+            raise ApiError(409, "The graphics card is busy with a job (see Jobs). Chat comes back when it finishes.")
+        if not self.chat_ready():
+            raise ApiError(409, "Start the engine first (top right).")
 
     def chat_ready(self) -> bool:
         return self.remote.up() or self.engine.status()["state"] == "ready"
@@ -333,7 +356,7 @@ class Services:
             return "a job is using the graphics card"
         if self.face.status().get("state") in ("loading", "ready"):
             return "her face is on (it uses the graphics card)"
-        if any(not run.done for run in list(self.runs.values())):
+        if self.answering():
             return "a chat is answering"
         if self.last_activity and time.monotonic() - self.last_activity < 20 * 60:
             return "used in the last 20 minutes"
@@ -604,22 +627,22 @@ class Services:
         except (ModelError, SettingsError, OSError) as error:
             self.switching = {"state": "failed", "name": self.switching.get("name", ""), "stage": "", "error": str(error)}
 
-    def start_chat(self, conversation_id: str, text: str, *, voice: bool = False, assist: bool = False) -> Run:
+    def start_chat(self, conversation_id: str, text: str, *, voice: bool = False, assist: bool = False, away: bool = False) -> Run:
+        """away: the owner, signed in on another device (door.py). Kids' safe mode locks this
+        computer's window, not the owner's phone. The screen, network scans and recordings
+        are left out: those need the person at the computer."""
         text = str(text or "").strip()
         if not text:
             raise ApiError(400, "Type a message first.")
         if len(text) > 100_000:
             raise ApiError(400, "That message is too long.")
         conversation = self.conversations.get(conversation_id)
-        if self.engine.status()["state"] == "paused" and not self.remote.up():
-            raise ApiError(409, "The graphics card is busy with a job (see Jobs). Chat comes back when it finishes.")
-        if not self.chat_ready():
-            raise ApiError(409, "Start the engine first (top right).")
+        self.check_ready()
         settings = self.settings.load()
         safe = bool(conversation.get("safe"))
         self.last_activity = time.monotonic()
         self.selfcheck.give_way()
-        if self.guard.locked() and not safe:
+        if self.guard.locked() and not safe and not away:
             raise ApiError(423, "Ask a grown-up to unlock Sam for this chat.")
         with self._lock:
             active = self.active_by_conversation.get(conversation_id)
@@ -628,6 +651,7 @@ class Services:
             run = Run(conversation_id)
             run.private = bool(conversation.get("private"))
             run.packets = bool(conversation.get("packets"))
+            run.away = away
             self.runs[run.id] = run
             self.active_by_conversation[conversation_id] = run.id
         client = self.model_client(settings)
@@ -642,10 +666,12 @@ class Services:
         if assist:
             # Working an app takes a look and a check around every click.
             settings = {**settings, "max_steps_per_turn": max(SCREEN_STEPS, settings["max_steps_per_turn"])}
-        team = self.make_team(client, settings, remember, assist=assist and self.desktop.available)
+        if away:
+            settings = {**settings, "network_scan": False, "wireshark": False}
+        team = self.make_team(client, settings, remember, assist=assist and not away and self.desktop.available, screen=not away)
         memory = self.instructions(conversation_id)
         passages = self.context_for(team, settings, text)
-        self.audit.record("turn_started", run_id=run.id, conversation_id=conversation_id, chars=len(text), voice=voice, assist=assist)
+        self.audit.record("turn_started", run_id=run.id, conversation_id=conversation_id, chars=len(text), voice=voice, assist=assist, away=away)
 
         def on_done(finished: Run, history: list[dict[str, Any]]) -> None:
             steps = [event for event in finished.events if event["type"] in ("step", "note", "tasks", "helper_started", "helper_finished", "approval_needed", "approval_answered", "error")]
@@ -1096,6 +1122,38 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
     @route("GET", "/api/claude-line/messages")
     def claude_line_messages(body: dict, query: dict) -> Any:
         return {"ready": services.claude.ready(), "messages": services.claude.messages()}
+
+    # Phones and other people (door.py). Not in LOCKED_ROUTES, and the door has no such routes:
+    # the list changes only here, in the owner's own window, while it is unlocked.
+    @route("GET", "/api/door")
+    def door_status(body: dict, query: dict) -> Any:
+        return services.door.status()
+
+    @route("POST", "/api/door")
+    def door_set_up(body: dict, query: dict) -> Any:
+        services.people.set_up(on=body.get("on") is True, address=str(body.get("address") or ""))
+        services.door.apply()
+        services.audit.record("door_switched", on=body.get("on") is True)
+        return services.door.status()
+
+    @route("POST", "/api/door/people")
+    def door_add(body: dict, query: dict) -> Any:
+        person, code = services.people.add(body.get("name"), body.get("login"), str(body.get("role") or "member"))
+        services.audit.record("door_person_added", person=person["id"], role=person["role"])
+        return {"code": code, **services.door.status()}
+
+    @route("POST", "/api/door/people/(?P<person_id>u[0-9a-f]{10})/code")
+    def door_new_code(body: dict, query: dict, person_id: str) -> Any:
+        code = services.people.reset(person_id)
+        services.audit.record("door_person_reset", person=person_id)
+        return {"code": code, **services.door.status()}
+
+    @route("DELETE", "/api/door/people/(?P<person_id>u[0-9a-f]{10})")
+    def door_remove(body: dict, query: dict, person_id: str) -> Any:
+        services.people.remove(person_id)
+        services.door.forget(person_id)
+        services.audit.record("door_person_removed", person=person_id)
+        return services.door.status()
 
     @route("POST", "/api/engine/start")
     def engine_start(body: dict, query: dict) -> Any:

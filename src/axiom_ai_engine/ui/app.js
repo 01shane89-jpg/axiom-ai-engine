@@ -1133,6 +1133,7 @@ $("settings-form").addEventListener("keydown", async (event) => {
   if (!(field instanceof HTMLInputElement) || ["checkbox", "radio", "button", "submit"].includes(field.type)) return;
   event.preventDefault();
   if (field.id.startsWith("guard")) return;  // PIN boxes: their own buttons, never a Settings save
+  if (field.id.startsWith("door-")) { if (field.id === "door-address") return; $("door-add").click(); return; }
   if (field.id === "model-path") { $("model-add").click(); return; }
   if (field.id === "model-key" || field.id === "remote_model_url" || field.id === "remote_model_name") { $("model-key-save").click(); return; }
   if (await saveSettings()) flashSaved();

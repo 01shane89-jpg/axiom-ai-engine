@@ -1,0 +1,403 @@
+"""The door: who gets in from another device, and what each person can reach."""
+
+from __future__ import annotations
+
+import http.client
+import json
+import re
+import threading
+import time
+
+import pytest
+
+from axiom_ai_engine.door import EVENT_KEYS, ROUTES, MemberDesk
+from axiom_ai_engine.people import People, PeopleError
+from axiom_ai_engine.server import LOCKED_ROUTES
+from conftest import ScriptedClient, answer, tool_call
+from test_server import app, request  # noqa: F401  (fixture)
+
+ADDRESS = "sam.example-net.ts.net"
+OWNER, MEMBER = "owner@example.com", "member@example.com"
+PASSWORD = "a long password"
+
+
+@pytest.fixture(autouse=True)
+def quick_hash(monkeypatch):
+    monkeypatch.setattr("axiom_ai_engine.people.PBKDF2_ROUNDS", 1000)  # the real count is slow on purpose
+
+
+class Phone:
+    """Another device, as `tailscale serve` passes it on."""
+
+    def __init__(self, services, login: str) -> None:
+        self.services, self.login, self.cookie = services, login, ""
+
+    def call(self, method, path, body=None, **changes):
+        headers = {"Host": ADDRESS, "Tailscale-User-Login": self.login, "Cookie": self.cookie}
+        if method != "GET":
+            headers.update({"Origin": f"https://{ADDRESS}", "Content-Type": "application/json"})
+        headers.update(changes)
+        headers = {key: value for key, value in headers.items() if value}
+        connection = http.client.HTTPConnection("127.0.0.1", self.services.door.port, timeout=30)
+        connection.request(method, path, body=json.dumps(body or {}) if method != "GET" else None, headers=headers)
+        response = connection.getresponse()
+        data, self.last = response.read(), dict(response.getheaders())
+        connection.close()
+        return response.status, json.loads(data) if "json" in self.last["Content-Type"] else data
+
+    def join(self, code):
+        status, _ = self.call("POST", "/api/join", {"code": code, "password": PASSWORD})
+        if status == 200:
+            self.cookie = self.last["Set-Cookie"].split(";")[0]
+        return status
+
+    def say(self, chat, text):
+        status, body = self.call("POST", f"/api/chats/{chat}/messages", {"text": text})
+        assert status == 200, body
+        return body["run_id"]
+
+    def follow(self, run_id, until="done"):
+        events, after, deadline = [], 0, time.monotonic() + 30
+        while time.monotonic() < deadline:
+            status, batch = self.call("GET", f"/api/runs/{run_id}/events?after={after}")
+            assert status == 200, batch
+            events, after = events + batch["events"], batch["after"]
+            if batch["done"] or any(event["type"] == until for event in events):
+                return events
+        raise AssertionError("the answer did not finish")
+
+
+@pytest.fixture
+def house(app):  # noqa: F811
+    """The app with its model running, the door open, the owner and one member signed in."""
+    server, services, holder = app
+    services.engine.state, services.engine.mode, services.engine.external_url = "ready", "external", "http://127.0.0.1:9"
+    services.door.port = 0
+    codes = {login: json.loads(request(server, "POST", "/api/door/people", {"name": name, "login": login, "role": role})[1])["code"]
+             for name, login, role in (("Olive", OWNER, "owner"), ("Max", MEMBER, "member"))}
+    assert request(server, "POST", "/api/door", {"on": True, "address": ADDRESS})[0] == 200
+    owner, member = Phone(services, OWNER), Phone(services, MEMBER)
+    assert owner.join(codes[OWNER]) == 200 and member.join(codes[MEMBER]) == 200
+    yield server, services, holder, owner, member
+    services.door.close()
+
+
+# ---- who gets in -------------------------------------------------------------------------
+def test_shut_until_the_owner_opens_it(app):  # noqa: F811
+    server, services, _ = app
+    services.door.port = 0
+    services.door.apply()
+    assert services.door.httpd is None and not services.door.status()["on"]
+    assert request(server, "POST", "/api/door", {"on": True, "address": "example.com"})[0] == 400
+    assert request(server, "POST", "/api/door", {"on": True, "address": ""})[0] == 400
+    request(server, "POST", "/api/door", {"on": True, "address": f"https://{ADDRESS}/"})
+    assert services.door.httpd.server_address[0] == "127.0.0.1"  # never on the network itself
+    request(server, "POST", "/api/door", {"on": False, "address": ADDRESS})
+    assert services.door.httpd is None
+
+
+def test_only_listed_people_through_tailscale(house):
+    _, services, _, owner, _ = house
+    assert owner.call("GET", "/")[0] == 200
+    for changes in ({"Tailscale-User-Login": ""}, {"Tailscale-User-Login": "stranger@example.com"}, {"Host": "evil.example"},
+                    {"Host": f"127.0.0.1:{services.door.port}"}, {"Host": "other.example-net.ts.net"}, {"Tailscale-Funnel-Request": "?1"}):
+        for path in ("/", "/api/me", "/api/chats"):
+            assert owner.call("GET", path, **changes)[0] == 403, (changes, path)
+
+
+def test_one_persons_cookie_is_no_use_to_another(house):
+    _, _, _, owner, member = house
+    member.cookie = owner.cookie
+    assert member.call("GET", "/api/chats")[0] == 401
+    assert owner.call("GET", "/api/chats", Cookie="")[0] == 401
+    assert owner.call("GET", "/api/chats", Cookie="__Host-sam=guess")[0] == 401
+
+
+def test_other_pages_cannot_drive_it(house):
+    *_, owner, _ = house
+    assert owner.call("POST", "/api/chats", {}, Origin="https://evil.example")[0] == 403
+    assert owner.call("POST", "/api/chats", {}, Origin="")[0] == 403
+    assert owner.call("POST", "/api/chats", {}, **{"Content-Type": "text/plain"})[0] == 403
+
+
+def test_cookie_and_page_headers(house):
+    *_, owner, _ = house
+    assert owner.call("POST", "/api/sign-in", {"password": PASSWORD})[0] == 200
+    cookie = owner.last["Set-Cookie"]
+    assert cookie.startswith("__Host-sam=") and all(part in cookie for part in ("Secure", "HttpOnly", "SameSite=Strict", "Path=/"))
+    assert "frame-ancestors 'none'" in owner.last["Content-Security-Policy"]
+
+
+def test_code_works_once_and_expires(home):
+    clock = [1000.0]
+    people = People(home, clock=lambda: clock[0])
+    person, code = people.add("Max", MEMBER.upper(), "member")
+    with pytest.raises(PeopleError, match="at least"):
+        people.join(person["id"], code, "short")
+    token = people.join(person["id"], code.lower().replace("-", " "), PASSWORD)
+    assert people.signed_in(people.by_login(MEMBER), token)
+    with pytest.raises(PeopleError):
+        people.join(person["id"], code, PASSWORD)
+    clock[0] += 31 * 86400
+    assert not people.signed_in(people.by_login(MEMBER), token)
+    fresh = people.reset(person["id"])
+    clock[0] += 73 * 3600
+    with pytest.raises(PeopleError, match="expired"):
+        people.join(person["id"], fresh, PASSWORD)
+    stored = people.path.read_text(encoding="utf-8")
+    assert not any(secret in stored for secret in (code, code.replace("-", ""), PASSWORD, token))
+
+
+def test_wrong_passwords_have_to_wait(home):
+    clock = [1000.0]
+    people = People(home, clock=lambda: clock[0])
+    person, code = people.add("Max", MEMBER, "member")
+    people.join(person["id"], code, PASSWORD)
+    for _ in range(5):
+        with pytest.raises(PeopleError, match="Wrong"):
+            people.sign_in(person["id"], "not the password")
+    with pytest.raises(PeopleError, match="Too many"):
+        people.sign_in(person["id"], PASSWORD)
+    clock[0] += 61
+    assert people.sign_in(person["id"], PASSWORD)
+
+
+def test_list_rules(home):
+    people = People(home)
+    people.add("Olive", OWNER, "owner")
+    for name, login, role in (("Two", "two@example.com", "owner"), ("Same", OWNER, "member"), ("", MEMBER, "member"), ("Max", "no-email", "member"), ("Max", MEMBER, "admin")):
+        with pytest.raises(PeopleError):
+            people.add(name, login, role)
+    people.path.write_text("{broken", encoding="utf-8")
+    assert not people.on() and people.by_login(OWNER) is None  # damaged means shut
+
+
+def test_removing_and_resetting_signs_out_at_once(house):
+    server, services, _, owner, member = house
+    ids = {person["login"]: person["id"] for person in services.people.list()}
+    assert request(server, "DELETE", f"/api/door/people/{ids[MEMBER]}")[0] == 200
+    assert member.call("GET", "/api/chats")[0] == 403
+    assert request(server, "POST", f"/api/door/people/{ids[OWNER]}/code", {})[0] == 200
+    assert owner.call("GET", "/api/chats")[0] == 401
+    assert owner.call("POST", "/api/sign-in", {"password": PASSWORD})[0] == 403
+
+
+def test_sign_out(house):
+    *_, member = house
+    assert member.call("POST", "/api/sign-out")[0] == 200
+    assert member.call("GET", "/api/chats")[0] == 401
+
+
+# ---- what a member can reach ----------------------------------------------------------------
+def test_member_talks_with_no_tools_and_nothing_of_the_owners(house, workspace, tmp_path):
+    server, services, holder, owner, member = house
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    (vault / "Sam Rules.md").write_text("RULES-SECRET", encoding="utf-8")
+    request(server, "POST", "/api/settings", {"memory_vault": str(vault), "network_scan": True, "wireshark": True})
+    request(server, "POST", "/api/memory", {"text": "- MEMORY-SECRET"})
+    request(server, "POST", "/api/folders", {"path": str(workspace), "mode": "code"})
+    # Even a model that tries to use a tool gets nowhere: nothing here runs one.
+    reply = tool_call("read_file", folder_id="vault", path="Sam Rules.md")
+    holder["client"] = ScriptedClient([{**reply, "content": "Hello Max."}, answer("Again.")])
+    chat = member.call("POST", "/api/chats")[1]["id"]
+    events = member.follow(member.say(chat, "read the notes in app.py hello world"))
+    assert events[-1] == {"type": "final", "text": "Hello Max."}
+    member.follow(member.say(chat, "and again"))
+    for call in holder["client"].calls:
+        assert call["tools"] == []
+        assert not any(secret in json.dumps(call["messages"]) for secret in ("SECRET", "hello world\\nsecond", str(workspace), OWNER, "Olive"))
+    assert [item["content"] for item in holder["client"].calls[1]["messages"][1:]] == ["read the notes in app.py hello world", "Hello Max.", "and again"]
+
+
+def test_people_never_see_each_others_chats(house):
+    server, services, holder, owner, member = house
+    holder["client"] = ScriptedClient([answer("one"), answer("two")])
+    mine, theirs = owner.call("POST", "/api/chats")[1]["id"], member.call("POST", "/api/chats")[1]["id"]
+    owner_run, member_run = owner.say(mine, "owner words"), None
+    owner.follow(owner_run)
+    member_run = member.say(theirs, "member words")
+    member.follow(member_run)
+    for phone, chat, run in ((member, mine, owner_run), (owner, theirs, member_run)):
+        assert [item["id"] for item in phone.call("GET", "/api/chats")[1]["chats"]] != [] and chat not in json.dumps(phone.call("GET", "/api/chats")[1])
+        assert phone.call("GET", f"/api/chats/{chat}")[0] == 404
+        assert phone.call("DELETE", f"/api/chats/{chat}")[0] == 404
+        assert phone.call("POST", f"/api/chats/{chat}/messages", {"text": "hi"})[0] == 404
+        assert phone.call("GET", f"/api/runs/{run}/events")[0] == 404
+        assert phone.call("POST", f"/api/runs/{run}/stop")[0] == 404
+    # Nor in the owner's window or the owner's memory of it.
+    assert theirs not in request(server, "GET", "/api/state")[1].decode()
+    assert "member words" not in (services.home / "audit.jsonl").read_text(encoding="utf-8")
+
+
+def test_nothing_from_the_app_window_is_reachable(house):
+    server, services, _, owner, member = house
+    from axiom_ai_engine import server as server_module
+    import inspect
+
+    paths = set(re.findall(r'@route\("(GET|POST|DELETE)", "([^"]+)"\)', inspect.getsource(server_module)))
+    assert len(paths) > 80  # the check is really looking at them
+    for phone in (owner, member):
+        for method, path in sorted(paths):
+            path = re.sub(r"\(\?P<\w+>([a-z])?[^)]*\)", lambda match: f"{match[1] or 'x'}000000000000", path).replace("\\\\", "")
+            status, _ = phone.call(method, path, {}, **{"X-Axiom-Token": server.token})
+            assert status == 404, (method, path)
+    assert len(ROUTES) == 8  # a new route here is a new thing people can reach: think, then change this
+
+
+def test_member_cannot_answer_an_approval(house, workspace):
+    server, services, holder, owner, member = house
+    folder = json.loads(request(server, "POST", "/api/folders", {"path": str(workspace), "mode": "code"})[1])
+    holder["client"] = ScriptedClient([tool_call("run_command", folder_id=folder["id"], command="echo hi"), answer("Done.")])
+    run_id = owner.say(owner.call("POST", "/api/chats")[1]["id"], "run it")
+    asked = [event for event in owner.follow(run_id, until="approval_needed") if event["type"] == "approval_needed"][0]
+    path = f"/api/runs/{run_id}/approvals/{asked['approval_id']}"
+    assert member.call("POST", path, {"decision": "allow"})[0] == 403
+    assert owner.call("POST", path, {"decision": "allow_session"})[0] == 400  # one step at a time from away
+    assert not services.runs[run_id].approvals[asked["approval_id"]].answered.is_set()
+    assert owner.call("POST", path, {"decision": "deny"})[0] == 200
+    owner.follow(run_id)
+
+
+def test_member_desk_holds_no_way_to_the_owners_things(house):
+    _, services, _, _, member = house
+    desk = services.door.desk(services.people.by_login(MEMBER))
+    assert isinstance(desk, MemberDesk)
+    assert set(vars(desk)) == {"person", "store", "runs", "latest", "_ask", "_record", "_lock"}
+    assert desk.store.root.is_relative_to(services.home / "people")
+
+
+# ---- what the owner can reach ------------------------------------------------------------------
+def test_owner_away_uses_tools_but_not_the_screen_or_network_tools(house, workspace):
+    server, services, holder, owner, _ = house
+    folder = json.loads(request(server, "POST", "/api/folders", {"path": str(workspace), "mode": "read"})[1])
+    request(server, "POST", "/api/settings", {"network_scan": True, "wireshark": True})
+
+    class Desktop:
+        available, problem, own_site = True, "", ""
+        def __getattr__(self, name):
+            raise AssertionError(f"touched the screen: {name}")
+
+    services.desktop = Desktop()
+    holder["client"] = ScriptedClient([tool_call("read_file", folder_id=folder["id"], path="notes.txt"), answer("It says hello.")])
+    run_id = owner.say(owner.call("POST", "/api/chats")[1]["id"], "what is in notes.txt")
+    events = owner.follow(run_id)
+    assert events[-1]["text"] == "It says hello." and any(event["type"] == "step" for event in events)
+    tools = set(holder["client"].calls[0]["tools"])
+    assert "read_file" in tools and not tools & {"use_computer", "nmap_scan", "network_safety_check", "wireshark_capture", "wireshark_read"}
+
+
+def test_owner_does_not_get_chats_that_stay_on_the_computer(house):
+    _, services, _, owner, _ = house
+    for flag in ("private", "packets", "safe"):
+        chat = services.conversations.create("SECRET", safe=flag == "safe")
+        if flag != "safe":
+            services.conversations.save_turn(chat["id"], {"user": "x", "final": "y"}, [], **{flag: True})
+        assert "SECRET" not in json.dumps(owner.call("GET", "/api/chats")[1])
+        assert owner.call("GET", f"/api/chats/{chat['id']}")[0] == 404
+        assert owner.call("POST", f"/api/chats/{chat['id']}/messages", {"text": "hi"})[0] == 404
+
+
+def test_what_was_asked_at_the_computer_is_answered_there(house):
+    from axiom_ai_engine.agents import Run
+
+    _, services, _, owner, _ = house
+    chat = services.conversations.create()
+    run = Run(chat["id"])
+    services.runs[run.id] = run
+    assert owner.call("POST", f"/api/runs/{run.id}/approvals/a0123456789", {"decision": "allow"})[0] == 409
+    run.private = True  # it opened the assistant's own signed-in website
+    assert owner.call("GET", f"/api/runs/{run.id}/events")[0] == 404
+
+
+def test_events_carry_only_what_the_page_shows(house, workspace):
+    server, services, holder, owner, _ = house
+    folder = json.loads(request(server, "POST", "/api/folders", {"path": str(workspace), "mode": "read"})[1])
+    holder["client"] = ScriptedClient([tool_call("read_file", folder_id=folder["id"], path="notes.txt"), answer("ok")])
+    events = owner.follow(owner.say(owner.call("POST", "/api/chats")[1]["id"], "look"))
+    assert all(set(event) == {"type", *EVENT_KEYS[event["type"]]} for event in events)
+
+
+# ---- kids' safe mode -----------------------------------------------------------------------------
+def test_safe_mode_stays_locked_on_the_computer(house):
+    server, services, holder, owner, member = house
+    request(server, "POST", "/api/guard/on", {"pin": "4821"})
+    request(server, "POST", "/api/guard/lock", {})
+    holder["client"] = ScriptedClient([answer("From the phone."), answer("For Max.")])
+    chat = owner.call("POST", "/api/chats")[1]["id"]
+    assert owner.follow(owner.say(chat, "hi"))[-1]["text"] == "From the phone."
+    other = member.call("POST", "/api/chats")[1]["id"]
+    assert member.follow(member.say(other, "hi"))[-1]["text"] == "For Max."
+    assert services.guard.locked()  # using the phone doesn't unlock the window
+    assert request(server, "GET", f"/api/conversations/{chat}")[0] == 423
+    for method, path in (("GET", "/api/door"), ("POST", "/api/door"), ("POST", "/api/door/people"), ("DELETE", "/api/door/people/u0123456789")):
+        assert request(server, method, path, {} if method != "GET" else None)[0] == 423
+    assert not any("door" in pattern.pattern for _, pattern, _ in LOCKED_ROUTES)
+
+
+def test_phone_use_does_not_keep_the_window_unlocked(house):
+    server, services, _, owner, _ = house
+    request(server, "POST", "/api/guard/on", {"pin": "4821"})
+    before = services.guard._last_seen
+    owner.call("GET", "/api/chats")
+    assert services.guard._last_seen == before
+
+
+# ---- a member's answers ----------------------------------------------------------------------------
+def test_member_can_stop_and_only_one_answer_at_a_time(house):
+    _, services, holder, _, member = house
+    started, go = threading.Event(), threading.Event()
+
+    class Slow:
+        def chat(self, messages, on_text=None, **_):
+            on_text("First part")
+            started.set()
+            go.wait(20)
+            on_text(" second part")
+            return {"content": "First part second part"}
+
+    holder["client"] = Slow()
+    chat = member.call("POST", "/api/chats")[1]["id"]
+    run_id = member.say(chat, "long story")
+    assert started.wait(10) and services.answering() and services.idle_for_self_check() == "a chat is answering"
+    assert member.call("GET", f"/api/chats/{chat}")[1]["asking"] == "long story"
+    assert member.call("POST", f"/api/chats/{chat}/messages", {"text": "more"})[0] == 409
+    assert member.call("DELETE", f"/api/chats/{chat}")[0] == 409
+    assert member.call("POST", f"/api/runs/{run_id}/stop")[0] == 200
+    go.set()
+    assert member.follow(run_id)[-1]["text"] == "First part\n\n(Stopped.)"
+    assert not services.answering()
+
+
+def test_member_turn_ends_cleanly_when_the_model_breaks(house):
+    _, _, holder, _, member = house
+
+    class Broken:
+        def chat(self, *args, **_):
+            raise RuntimeError("C:\\private\\path")
+
+    holder["client"] = Broken()
+    chat = member.call("POST", "/api/chats")[1]["id"]
+    last = member.follow(member.say(chat, "hi"))[-1]
+    assert last["type"] == "error" and "private" not in last["text"]
+    holder["client"] = ScriptedClient([answer("Back.")])
+    member.follow(member.say(chat, "hi again"))
+    assert len(holder["client"].calls[0]["messages"]) == 2  # the failed turn isn't told to the model
+
+
+def test_long_member_chats_are_trimmed_to_fit(tmp_path):
+    desk = MemberDesk(tmp_path, {"id": "u1", "name": "Max"}, ask=lambda: None, record=lambda *a, **k: None)
+    history = [{"role": role, "content": f"{index} " + "x" * 3000} for index in range(20) for role in ("user", "assistant")]
+    messages = desk._messages({"assistant_name": "Sam", "context_size": 16384, "max_output_tokens": 2048}, history, "now")
+    assert messages[0]["role"] == "system" and messages[1]["role"] == "user" and messages[-1]["content"] == "now"
+    assert sum(len(item["content"]) for item in messages) < (16384 - 2048) * 3
+    assert messages[-2]["content"].startswith("19 ")
+
+
+def test_says_so_when_the_model_is_off(house):
+    _, services, _, owner, member = house
+    services.engine.state = "stopped"
+    for phone in (owner, member):
+        assert phone.call("GET", "/api/me")[1]["ready"] is False
+        chat = phone.call("POST", "/api/chats")[1]["id"]
+        assert phone.call("POST", f"/api/chats/{chat}/messages", {"text": "hi"})[0] == 409
