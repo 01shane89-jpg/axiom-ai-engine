@@ -41,6 +41,7 @@ GUEST_HOST_NUMBER = 5  # x.x.x.5: below the addresses VirtualBox and other tools
 FREE_GB = 20
 UPDATE_DAYS = 7
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0
+SEED_NAMES = ("user-data", "meta-data", "network-config")  # the first-start disc
 SETUP = Path(__file__).with_name("sealed_setup.sh")
 
 
@@ -54,15 +55,17 @@ def _now() -> str:
 
 def run(args: list[str], *, text: str | None = None, timeout: float = 60) -> str:
     try:
-        done = subprocess.run(args, input=text, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, creationflags=NO_WINDOW)
+        # Bytes, not text: Windows' text mode would end every line sent with \r\n, which bash inside the machine can't read.
+        done = subprocess.run(args, input=None if text is None else text.encode(), capture_output=True, timeout=timeout, creationflags=NO_WINDOW)
     except subprocess.TimeoutExpired:
         raise SealedError(f"{Path(args[0]).stem} took too long.") from None
     except OSError as error:
         raise SealedError(f"{Path(args[0]).stem} could not start ({error.__class__.__name__}).") from None
+    out, err = (part.decode("utf-8", "replace").replace("\r\n", "\n") for part in (done.stdout, done.stderr))
     if done.returncode:
-        lines = [line for line in (done.stderr or done.stdout).splitlines() if line.strip()]
+        lines = [line for line in (err or out).splitlines() if line.strip()]
         raise SealedError((lines[0] if lines else f"{Path(args[0]).stem} failed.")[:300])
-    return done.stdout
+    return out
 
 
 def find_virtualbox() -> str | None:
@@ -401,6 +404,12 @@ class SealedBrowser:
         self.vpn()  # needed for the packages; better said now than after the download
         adapter, host = machine.host_only()
         address = str(ipaddress.ip_network(f"{host}/24", strict=False)[GUEST_HOST_NUMBER])
+        if self._half_made(machine, address):
+            # Debian is already in place: only the part inside is left, so nothing is downloaded
+            # twice. One try; if that fails too, the next set-up starts from nothing.
+            self._save(resumed=True)
+            self._finish_set_up(machine, str(self._state()["vm_id"]), self._link_maker(self.folder, address))
+            return
         self._clear_leftovers(machine)
         self.folder.mkdir(parents=True, exist_ok=True)
         if shutil.disk_usage(self.folder).free < FREE_GB * 2**30:
@@ -422,10 +431,19 @@ class SealedBrowser:
         vm_id = machine.create(self.folder, raw, seed, adapter)
         self._save(vm_id=vm_id, address=address, ready=False)
         raw.unlink()
+        self._finish_set_up(machine, vm_id, link)
+
+    def _half_made(self, machine: Any, address: str) -> bool:
+        """Did an earlier set-up get as far as our own machine and stop inside it?"""
+        state = self._state()
+        return (not state.get("resumed") and state.get("address") == address and machine.names().get(str(state.get("vm_id") or "")) == NAME
+                and all((self.folder / name).is_file() for name in ("key", "known_hosts", *SEED_NAMES, "seed.viso")))
+
+    def _finish_set_up(self, machine: Any, vm_id: str, link: Any) -> None:
         self._inside(machine, vm_id, link, SETUP.read_text(encoding="utf-8").replace("\r\n", "\n"), first=True)
         machine.detach_seed(vm_id)
-        for path in (*files.values(), seed, self.folder / "machine"):
-            path.unlink(missing_ok=True)
+        for name in (*SEED_NAMES, "seed.viso", "machine", "setup.log"):
+            (self.folder / name).unlink(missing_ok=True)
         machine.snapshot(vm_id)
         self._save(ready=True, updated_at=_now())
 

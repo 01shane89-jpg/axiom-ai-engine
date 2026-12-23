@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 import time
 
 import pytest
@@ -50,7 +51,7 @@ class FakeLink:
         FakeLink.last = self
 
     def make_keys(self):
-        for name in ("key", "key.pub", "machine", "machine.pub"):
+        for name in ("key", "key.pub", "known_hosts", "machine", "machine.pub"):
             (self.folder / name).write_text(name)
 
     def wait(self, seconds, stopped): pass
@@ -103,7 +104,7 @@ def test_set_up_open_close_and_remove(sealed):
         sealed.open("https://a.test")
     assert finish(sealed, "setup") == "" and sealed.ready()
     assert ("start", OURS, False) in machine.done and ("snapshot", OURS) in machine.done and ("detach_seed", OURS) in machine.done
-    assert sorted(path.name for path in sealed.folder.iterdir()) == ["key", "key.pub", "machine.pub", "state.json"]  # nothing left lying around
+    assert sorted(path.name for path in sealed.folder.iterdir()) == ["key", "key.pub", "known_hosts", "machine.pub", "state.json"]  # nothing left lying around
     assert sealed.proxy.only is None and sealed.proxy.port == 0
 
     machine.done.clear()
@@ -144,18 +145,33 @@ def test_no_vpn_no_browsing_and_locked_means_off(sealed):
         sealed.begin("update")
 
 
-def test_a_failed_set_up_is_said_and_can_start_over(sealed):
+def test_a_failed_set_up_is_said_and_can_go_on_or_start_over(sealed, monkeypatch):
     machine, _, _ = sealed.test
     FakeLink.broken = True
     assert "Installing" in finish(sealed, "setup") and not sealed.ready() and machine.on == set()
+    # The second try goes on with the same machine and downloads nothing; the third starts over.
+    monkeypatch.setattr(sealed_vm, "download_image", lambda *args: pytest.fail("downloaded again"))
+    assert "Installing" in finish(sealed, "setup") and ("delete", OURS) not in machine.done
+    monkeypatch.setattr(sealed_vm, "download_image", lambda folder, say, stopped: _write(folder / "image"))
+    assert "Installing" in finish(sealed, "setup") and ("delete", OURS) in machine.done
+    machine.done.clear()
     FakeLink.broken = False
-    assert finish(sealed, "setup") == "" and ("delete", OURS) in machine.done and sealed.ready()
+    assert finish(sealed, "setup") == "" and ("delete", OURS) not in machine.done and sealed.ready()
+    assert sorted(path.name for path in sealed.folder.iterdir()) == ["key", "key.pub", "known_hosts", "machine.pub", "state.json"]
     # The id alone isn't enough: a machine with another name is not ours.
     machine.vms[OURS] = "Work"
     with pytest.raises(SealedError):
         sealed.open("https://a.test")
     finish(sealed, "remove")
     assert OURS in machine.vms
+
+
+def test_what_is_sent_arrives_byte_for_byte():
+    """Windows' text mode turned every line ending into two characters, which bash can't read."""
+    told = sealed_vm.run([sys.executable, "-c", "import sys; print(sys.stdin.buffer.read().hex()); print('é')"], text="set -e\nécho\n")
+    assert told.split("\n")[0] == "set -e\nécho\n".encode().hex() and "\r" not in told
+    with pytest.raises(SealedError, match="^first$"):
+        sealed_vm.run([sys.executable, "-c", "import sys; print('first\\nsecond', file=sys.stderr); sys.exit(1)"])
 
 
 def test_virtualbox_answers(monkeypatch):
