@@ -360,3 +360,14 @@ def test_a_tool_call_written_as_text_on_the_last_step_is_not_the_answer(parts, w
     run = Run("c000000000001")
     _finish(make_team(parts, kept, max_steps_per_turn=3), run)
     assert run.final == "Two fixes are left." and len(kept.calls) == 4
+
+
+def test_remembered_facts_are_used_only_when_they_bear_on_the_question():
+    # Found overnight: "My dog died this morning" was kept for every chat, then came back in an unrelated
+    # answer about backups. Passing events stay in the chat, and kept facts are used only when relevant.
+    from axiom_ai_engine.agents import TOOL_SPECS, memory_block
+
+    block = memory_block("- The person's colleague Kelsea: spelled K-E-L-S-E-A.", "")
+    assert "only when it bears on what the person is asking now" in block
+    assert "never bring one up otherwise" in block
+    assert "passing feeling" in TOOL_SPECS["remember"]["description"]
