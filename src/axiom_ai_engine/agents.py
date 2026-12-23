@@ -1250,7 +1250,7 @@ def lead_system(team: AgentTeam, memory: str = "", voice: bool = False) -> str:
     """The lead's instructions for a turn. Kept identical from turn to turn (it changes
     only when folders, skills, plugins or memory change), so the model's prompt cache
     can reuse it instead of reading it again."""
-    return team.prompt("lead") + memory + (ASSIST_RULES + team.desktop.own_rule() if team.desktop is not None else computer_note(team.computer.available, team.computer.problem) if team.computer is not None else "") + (VOICE_RULES if voice else "")
+    return team.prompt("lead") + memory + (ASSIST_RULES + team.desktop.own_rule() if team.desktop is not None else computer_note(team.computer.available, team.computer.problem, team.computer.own_site) if team.computer is not None else "") + (VOICE_RULES if voice else "")
 
 
 def skill_note(skills: list[tuple[str, str]]) -> str:

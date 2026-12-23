@@ -817,14 +817,16 @@ DESKTOP_SPECS = [
 ]
 DESKTOP_TOOLS = {spec["function"]["name"] for spec in DESKTOP_SPECS}
 
-def computer_note(available: bool, problem: str = "") -> str:
+def computer_note(available: bool, problem: str = "", own_site: str = "") -> str:
     """For ordinary chat, where the steps below load on demand. Without it the model takes the
     missing tools to mean it can't see or work the screen, and says so."""
     if not available:
         return f"\n\nWorking the person's apps and screen is something you can do, but it isn't working right now: {problem or 'this computer does not support it.'} If they ask for it, say that in one sentence."
+    own = f" {own_site} is the website you use with your own sign-in: you work there in a window of your own (open_website), and leave the person's own window on it alone. Say so when they ask you to use it, watch them there or help with it." if own_site else ""
     return (
         "\n\nYou CAN see and work the windows, apps, settings and websites on this computer. When the person wants something looked at, opened or done there, "
-        "call use_computer first, then do it. Never say that you can't see or control their screen, or that you have no tools for it."
+        "call use_computer first, then do it. Never say that you can't see or control their screen, or that you have no tools for it. "
+        "Asked whether you can watch or help them on screen: yes. You look each time they ask, not all the time in between; for hands-on help while they work there is assist mode, the button in the left bar." + own
     )
 
 

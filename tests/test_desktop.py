@@ -874,3 +874,9 @@ def test_who_gets_the_screen(app):  # noqa: F811
     services.desktop = Desktop(None, "Assist mode can only work apps on Windows.")
     assert "This computer" in lead_system(services.make_team(None, settings, None))  # where to switch on all files
     assert "use_computer" not in names() and "only work apps on Windows" in lead_system(services.make_team(None, settings, None))
+
+
+def test_asked_to_watch_she_says_what_she_can_do(parts):
+    prompt = lambda desktop: lead_system(ordinary(parts, ScriptedClient([]), desktop))  # noqa: E731
+    assert "each time they ask" in prompt(make()[2]) and "own sign-in" not in prompt(make()[2])
+    assert "app.example.com is the website you use with your own sign-in" in prompt(make_own()[2])
