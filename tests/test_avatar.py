@@ -167,3 +167,27 @@ def test_mouth_tracks_are_checked_strictly(app):  # noqa: F811
     script = request(server, "GET", "/sam.js", token=False)[1].decode()
     # In full body with her lips shown, her voice waits for her face again.
     assert "view.mouthOn ||" in script
+
+
+def test_working_moves_and_tap_points(app, tmp_path):  # noqa: F811
+    server, services, *_ = app
+    video = tmp_path / "clip.mp4"
+    video.write_bytes(b"\0\0\0\x18ftypisom" + b"\4" * 64)
+    for name in ("work", "work2", "work3", "work4"):
+        assert call(server, "POST", f"/api/avatar/clips/{name}", {"path": str(video)})[0] == 200
+        assert request(server, "GET", f"/api/avatar/clips/{name}")[0] == 200
+    assert request(server, "POST", "/api/avatar/clips/work5", {"path": str(video)})[0] == 404
+    folder = services.avatar.folder
+    track = {"fps": 16, "frames": [[360, 250, 40, 0]] * 4}
+    (folder / "mouths.json").write_text(json.dumps({"head": [661, 615, 134], "clips": {
+        "work2": {**track, "taps": [{"frame": 3, "x": 300, "y": 520}, {"frame": 1, "x": 420.5, "y": 510}]},
+        "idle": {**track, "taps": [{"frame": 1, "x": 1, "y": 1}]}}}))
+    clips = call(server, "GET", "/api/avatar/mouths")[1]["mouths"]["clips"]
+    # Taps are kept in frame order, and only on working clips.
+    assert [tap["frame"] for tap in clips["work2"]["taps"]] == [1, 3] and "taps" not in clips["idle"]
+    # A tap past the clip's end, or that isn't numbers, makes the whole file unused.
+    for bad in ({"frame": 4, "x": 1, "y": 1}, {"frame": 0, "x": "<b>", "y": 1}, {"frame": 0, "x": 1}):
+        (folder / "mouths.json").write_text(json.dumps({"head": [661, 615, 134], "clips": {"work": {**track, "taps": [bad]}}}))
+        assert call(server, "GET", "/api/avatar/mouths")[1]["mouths"] is None
+    script = request(server, "GET", "/sam.js", token=False)[1].decode()
+    assert "pickWork()" in script and "clipTaps(box, ratio)" in script
