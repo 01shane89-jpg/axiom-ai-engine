@@ -18,9 +18,9 @@ SHUT = [
     "Users/me/AppData/Local/Google/Login Data", "Users/me/.ssh/config", "Users/me/Documents/my passwords.txt", "Users/me/Documents/Recovery codes.docx",
     "Users/me/project/.env", "Users/me/project/.env.local", "Users/me/project/server.pem", "Users/me/project/app-store-keys/readme.txt",
     "Users/me/Documents/vault.kdbx", "ProgramData/x/y.txt", "Users/me/NTUSER.DAT", "Users/me/Documents/Taxes 2026/sum.txt",
-    "Users/me/SamData/settings.json", "Users/me/Documents/github token.txt", "Users/me/AppData./x.txt",
+    "Users/me/SamData/settings.json", "Users/me/.codex/auth.json", "Users/me/.claude.json", "Users/me/.config/gh/hosts.yml", "Users/me/.bash_history", "Users/other/.android/adbkey", "Users/me/project/.git/config", "Users/me/Documents/github token.txt", "Users/me/AppData./x.txt",
 ]
-OPEN = ["Users/me/Documents/plan.md", "Users/me/project/tokens.py", "Windows/notes.txt", "Users/me/Documents/monkey.txt", "Users/me/Documents/tokenized funds.md", "Sam/app.py"]
+OPEN = ["Users/me/project/.github/notes.md", "Users/me/Documents/plan.md", "Users/me/project/tokens.py", "Windows/notes.txt", "Users/me/Documents/monkey.txt", "Users/me/Documents/tokenized funds.md", "Sam/app.py"]
 
 
 @pytest.fixture
@@ -54,7 +54,7 @@ def test_places_for_secrets_stay_shut(pc):
     for name in SHUT:
         for attempt in (lambda: files.read_file("computer", name), lambda: files.file_info("computer", name),
                         lambda: files.write_file("computer", name, "x", approver=yes), lambda: files.edit_file("computer", name, "find", "x", approver=yes)):
-            with pytest.raises(FolderError, match="off limits|keep-out|more than one way"):
+            with pytest.raises(FolderError, match="off limits|keep-out|more than one way|inside .git"):
                 attempt()
         assert (root / name).read_text() == "find me\n"
     for name in OPEN:
@@ -92,7 +92,7 @@ def test_notes_go_ahead_and_the_rest_asks(pc):
     files.write_file("computer", "Users/me/Documents/new.md", "hi", approver=no)
     assert asked == [] and (root / note).read_text() == "found me\n"
     for attempt in (lambda: files.write_file("computer", note, "gone", approver=no), lambda: files.write_file("computer", "Users/me/Desktop/run.cmd", "del *", approver=no),
-                    lambda: files.edit_file("computer", "Users/me/project/tokens.py", "find", "x", approver=no), lambda: files.write_file("computer", "Users/me/.config/notes.txt", "x", approver=no),
+                    lambda: files.edit_file("computer", "Users/me/project/tokens.py", "find", "x", approver=no), lambda: files.write_file("computer", "Users/me/project/.config/notes.txt", "x", approver=no),
                     lambda: files.write_file("computer", "Users/me/Desktop/other.bat", "x")):  # nobody to ask
         with pytest.raises(FolderError, match="did not allow"):
             attempt()
@@ -118,3 +118,23 @@ def test_a_turn_uses_it_with_a_click(pc):
     assert [event["request_kind"] for event in asked] == ["file"] and "echo hi" in asked[0]["command"] and (root / "Users/me/Desktop/run.cmd").read_text() == "echo hi"
     assert "are under Users/me" in client.calls[0]["messages"][0]["content"] and "run_command" in client.calls[0]["tools"]
     assert "echo hi" not in json.dumps([line for line in audit.path.read_text().splitlines()])
+
+
+def test_search_starts_with_the_persons_own_places(pc, monkeypatch):
+    root, _, _, files, _ = pc
+    for name in ("Users/me/aaa/found.txt", "Users/me/OneDrive - Home/found.txt", "Users/me/Desktop/found.txt"):
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text("needle\n", encoding="utf-8")
+    result = files.search_files("computer", "needle")
+    assert [hit["path"].split("/")[2] for hit in result["matches"]] == ["Desktop", "OneDrive - Home", "aaa"] and "note" not in result
+    monkeypatch.setattr("axiom_ai_engine.folders.NAME_SEARCH_SECONDS", -1)
+    result = files.search_files("computer", "needle")
+    assert result["truncated"] and "one folder" in result["note"]
+
+
+def test_search_does_not_download_files_that_are_only_online(pc, monkeypatch):
+    root, _, _, files, _ = pc
+    monkeypatch.setattr("axiom_ai_engine.folders.ONLINE_ONLY", 1)
+    monkeypatch.setattr("axiom_ai_engine.folders.getattr", lambda info, name, default=None: 1 if name == "st_file_attributes" else getattr(info, name, default), raising=False)
+    result = files.search_files("computer", "find me")
+    assert result["matches"] == [] and result["online_only_not_read"] > 0

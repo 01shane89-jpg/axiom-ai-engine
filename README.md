@@ -34,6 +34,9 @@ web page, or a message to Claude (see below).
   that looks like an attempt to instruct the AI is flagged on the step.
 - Commands run only after you press Allow once / Allow for this chat. Environment variables
   that look like keys or passwords are removed before a command runs.
+- The assistant has a terminal window of its own: it opens with the first command you allow
+  and shows each command and its output live. It is only for watching and stopping. Close it
+  and it stays closed until you press Terminal in the left bar.
 - The model server and the app listen only on 127.0.0.1. The app's page needs a random
   session token, so other web pages can't drive it.
 - Each turn has a step limit and a read limit, so it always ends.

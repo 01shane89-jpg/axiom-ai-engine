@@ -65,6 +65,9 @@ class FolderGrant:
 VAULT_ID = "vault"
 COMPUTER_ID = "computer"  # the whole computer, when the person switched that on (computer.py)
 NAME_SEARCH_SECONDS = 8.0
+# Windows marks files that are only in the cloud (OneDrive): offline, recall on open, recall on data access.
+ONLINE_ONLY = 0x1000 | 0x40000 | 0x400000
+SEARCH_FIRST = ("documents", "desktop", "onedrive", "downloads", "pictures", "videos")
 
 
 class FolderRegistry:
@@ -181,6 +184,12 @@ def resolve_inside(root: Path, relative: str) -> Path:
     except ValueError as error:
         raise FolderError("That path leads outside the approved folder.") from error
     return resolved
+
+
+def _search_order(name: str) -> tuple[int, str]:
+    """The person's own places first, so a search that runs out of time has seen those."""
+    low = name.lower()
+    return next((at for at, first in enumerate(SEARCH_FIRST) if low.startswith(first)), len(SEARCH_FIRST)), low
 
 
 def _display(root: Path, path: Path) -> str:
@@ -358,14 +367,19 @@ class FileTools:
             pattern = re.compile(re.escape(query), re.I)
         results: list[dict[str, Any]] = []
         scanned = 0
+        online_only = 0
         name_matches: list[str] = []
         for directory, folders, files in os.walk(base, followlinks=False):
             folders[:] = [name for name in folders if name not in SKIP_DIRS and not is_link_or_junction(Path(directory) / name) and not self._hidden(grant, Path(directory) / name)]
+            if whole:
+                folders.sort(key=_search_order)
             if whole and time.monotonic() > give_up:
                 scanned = MAX_SEARCH_FILES + 1
                 break
             for name in sorted(files):
                 file_path = Path(directory) / name
+                if whole and scanned > MAX_SEARCH_FILES and not pattern.search(name):
+                    continue
                 if not fnmatch.fnmatch(name.lower(), glob.lower()) or is_link_or_junction(file_path) or self._hidden(grant, file_path):
                     continue
                 if pattern.search(name) and len(name_matches) < MAX_SEARCH_RESULTS:
@@ -376,7 +390,11 @@ class FileTools:
                 if scanned > MAX_SEARCH_FILES or len(results) >= MAX_SEARCH_RESULTS:
                     break
                 try:
-                    if file_path.stat().st_size > MAX_SEARCH_FILE_BYTES:
+                    info = file_path.stat()
+                    if info.st_size > MAX_SEARCH_FILE_BYTES:
+                        continue
+                    if getattr(info, "st_file_attributes", 0) & ONLINE_ONLY:
+                        online_only += 1  # reading it would download it
                         continue
                     data = file_path.read_bytes()
                 except OSError:
@@ -390,13 +408,19 @@ class FileTools:
                             break
             if (scanned > MAX_SEARCH_FILES and not whole) or len(results) >= MAX_SEARCH_RESULTS:
                 break
-        return {
+        cut = scanned > MAX_SEARCH_FILES or len(results) >= MAX_SEARCH_RESULTS
+        found = {
             "folder": grant.label,
             "matches": results,
             "file_name_matches": name_matches,
             "files_scanned": min(scanned, MAX_SEARCH_FILES),
-            "truncated": scanned > MAX_SEARCH_FILES or len(results) >= MAX_SEARCH_RESULTS,
+            "truncated": cut,
         }
+        if online_only:
+            found["online_only_not_read"] = online_only
+        if whole and cut:
+            found["note"] = "Not every file was looked at. To be sure, search again with the path of one folder."
+        return found
 
     def file_info(self, folder_id: str, path: str) -> dict[str, Any]:
         grant, root = self._grant(folder_id)

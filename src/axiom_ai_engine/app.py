@@ -188,6 +188,36 @@ class WindowApi:
         self._title = ""
         self._windows: list = []
         self._assist = None
+        self._terminal = None
+        self._terminal_closed = False  # the person closed it: it doesn't come back by itself
+
+    def open_terminal(self) -> bool:
+        """The assistant's terminal: her commands and their output, live. Only to watch."""
+        import webview
+
+        if not self._url:
+            return False
+        self._terminal_closed = False
+        if self._terminal is not None:
+            self._terminal.restore()
+            self._terminal.show()  # to the front
+            return True
+        window = webview.create_window(f"{self._title} terminal", f"{self._url}terminal.html", width=820, height=460, min_size=(420, 220), background_color="#10151B")
+        self._terminal = window
+        window.events.closed += self._terminal_gone
+        return True
+
+    def _close_terminal(self) -> None:
+        if self._terminal is not None:
+            self._terminal.destroy()  # it must not keep the app running on its own
+
+    def _terminal_gone(self) -> None:
+        self._terminal = None
+        self._terminal_closed = True
+
+    def _command_started(self) -> None:
+        if self._terminal is None and not self._terminal_closed:
+            self.open_terminal()
 
     def open_assist(self, side: str = "right") -> bool:
         """Assist mode: a small window that stays on top at the side of the screen. The full
@@ -272,8 +302,10 @@ def main(argv: list[str] | None = None) -> int:
                 use_own_taskbar_identity()
                 api = WindowApi()
                 api._url, api._title = server.url, title
+                services.commands.terminal.on_start = api._command_started
                 api._window = webview.create_window(title, server.url, width=1320, height=860, min_size=(900, 600), js_api=api)
                 allow_own_microphone(api._window, server.url)
+                api._window.events.closed += api._close_terminal
                 webview.start(lambda: set_window_icon(title, settings.get("app_icon") or ""), private_mode=True)
                 return 0
         print(f"{APP_NAME} is running at {server.url} (press Ctrl+C to quit)")

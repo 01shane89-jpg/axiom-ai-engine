@@ -64,6 +64,9 @@ STATIC_FILES = {
     "/assist.html": ("assist.html", "text/html; charset=utf-8"),
     "/assist.js": ("assist.js", "text/javascript; charset=utf-8"),
     "/assist_core.js": ("assist_core.js", "text/javascript; charset=utf-8"),
+    "/terminal.html": ("terminal.html", "text/html; charset=utf-8"),
+    "/terminal.js": ("terminal.js", "text/javascript; charset=utf-8"),
+    "/terminal.css": ("terminal.css", "text/css; charset=utf-8"),
     "/assist.css": ("assist.css", "text/css; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
     "/logo.png": ("logo.png", "image/png"),
@@ -1253,6 +1256,21 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
         run = services.start_chat(conversation_id, str(body.get("text") or ""), voice=body.get("voice") is True, assist=body.get("assist") is True)
         return {"run_id": run.id}
 
+    # The terminal window: only to watch and to stop. Commands start from a chat, after Allow.
+    @route("GET", "/api/terminal")
+    def terminal(_body, query):
+        after = (query.get("after") or ["0"])[0]
+        return services.commands.terminal.since(int(after) if after.isdigit() else 0)
+
+    @route("POST", "/api/terminal/stop")
+    def terminal_stop(_body, _query):
+        return {"stopped": services.commands.terminal.stop()}
+
+    @route("POST", "/api/terminal/clear")
+    def terminal_clear(_body, _query):
+        services.commands.terminal.clear()
+        return {"ok": True}
+
     @route("GET", "/api/runs/(?P<run_id>r[0-9a-f]{12})/events")
     def run_events(body: dict, query: dict, run_id: str) -> Any:
         run = services.run(run_id)
@@ -1496,7 +1514,7 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
             if method == "GET" and parts.path in STATIC_FILES:
                 name, kind = STATIC_FILES[parts.path]
                 data = resources.files("axiom_ai_engine").joinpath("ui", name).read_bytes()
-                if name in ("index.html", "assist.html"):
+                if name in ("index.html", "assist.html", "terminal.html"):
                     data = data.replace(b"__AXIOM_TOKEN__", token.encode("ascii"))
                     theme = services.settings.load().get("theme", "light")
                     data = data.replace(b'data-theme="light"', f'data-theme="{theme}"'.encode("ascii"), 1)

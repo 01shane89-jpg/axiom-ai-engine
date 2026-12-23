@@ -2225,6 +2225,12 @@ for (const id of ["open-settings", "open-memory", "open-extensions", "open-voice
   }, { capture: true });
 }
 
+// ---- her terminal: a window with the commands you allowed, live (terminal.html) -------
+$("open-terminal").addEventListener("click", () => {
+  if (window.pywebview?.api?.open_terminal) window.pywebview.api.open_terminal();
+  else window.open("/terminal.html", "axiom-terminal", "width=820,height=460");
+});
+
 // ---- assist mode: a small window beside your work (assist.html) ----------------------
 $("open-assist").addEventListener("click", async () => {
   stopConversation();  // only one window listens at a time

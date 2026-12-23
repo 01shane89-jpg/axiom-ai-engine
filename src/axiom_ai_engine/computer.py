@@ -87,6 +87,10 @@ class Computer:
         if any(part != part.rstrip(". ") for part in parts):
             return "Windows reads that name in more than one way."
         name = parts[-1] if parts else ""
+        # Programs keep their sign-ins and history in dot folders and files of the person's own folder.
+        person = parts[len(self._home.relative_to(self._root).parts):] if self._home in path.parents else parts[2:] if parts[:1] == ["users"] else []
+        if person and person[0].startswith(".") or (".git" in parts and name == "config"):
+            return "Programs keep sign-ins there, so it is off limits. Only the person opens it."
         ending = Path(name).suffix
         if (SECRET_FOLDERS & set(parts) or SECRET_FILES.fullmatch(name) or ending in SECRET_ENDINGS
                 or (SECRET_WORDS.search(name) and ending not in CODE_ENDINGS)):
