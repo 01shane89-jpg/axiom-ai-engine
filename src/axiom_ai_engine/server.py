@@ -239,6 +239,21 @@ class Services:
             return FallbackClient(primary, local, self.remote.mark_down)
         return self.client_factory(self.engine.base_url, self.engine.model_name or "local", settings)
 
+    def second_client(self, settings: dict[str, Any]) -> Any:
+        """This computer's own model for helper agents while the other computer answers the
+        lead (setting helpers_on_this_computer). None, so helpers use the lead's model, when the
+        setting is off, the other computer is away (the lead already runs here), her face is on
+        (it needs this graphics card), or this computer's model isn't loaded yet; never waits."""
+        if not settings.get("helpers_on_this_computer") or not self.remote.up():
+            return None
+        if self.face.status().get("state") in ("loading", "ready"):
+            return None
+        if self.engine.status()["state"] != "ready":
+            if self.parked_for_remote:
+                self._reload_after_remote()  # ready for the next helper; this one uses the lead's
+            return None
+        return self.client_factory(self.engine.base_url, self.engine.model_name or "local", settings)
+
     def private_client(self, settings: dict[str, Any]) -> Any:
         """This computer's own model, for chats that must not leave it. Loads it when it was
         put away for the other computer's, and keeps it for a while."""
@@ -258,7 +273,8 @@ class Services:
         settings = self.settings.load()
         if state == "up":
             busy = any(not run.done for run in list(self.runs.values())) or self.evals.busy()
-            if (settings.get("remote_frees_gpu") and self.engine.mode == "managed" and not busy and time.monotonic() > self.private_until
+            helpers_here = settings.get("helpers_on_this_computer") and self.face.status().get("state") not in ("loading", "ready")
+            if (settings.get("remote_frees_gpu") and not helpers_here and self.engine.mode == "managed" and not busy and time.monotonic() > self.private_until
                     and self.engine.status()["state"] in ("starting", "ready")):
                 self.engine.stop()
                 self.parked_for_remote = True
@@ -306,7 +322,7 @@ class Services:
 
     def make_team(self, client: ChatClient, settings: dict[str, Any], remember: Callable[[str, str], str] | None, *, read_only: bool = False, skills: Any = None, assist: bool = False, screen: bool = True) -> AgentTeam:
         return AgentTeam(client=client, folders=self.folders, files=self.files, commands=self.commands, audit=self.audit, settings=settings, skills=skills or self.skills, plugins=self.plugins, remember=remember, brain=self.brain, read_only=read_only, claude=self.claude, desktop=self.desktop if assist else None, private_client=lambda: self.private_client(settings),
-                         computer=self.desktop if screen and not read_only else None)
+                         second_client=lambda: self.second_client(settings), computer=self.desktop if screen and not read_only else None)
 
     # ---- self-check (see selfcheck.py) ----------------------------------------------------
     def _own_skills(self) -> dict[str, Path]:

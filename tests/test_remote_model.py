@@ -374,3 +374,37 @@ def test_nothing_of_a_private_chat_goes_to_the_other_computer(home, monkeypatch)
     finally:
         server.stop()
         services.remote.stop()
+
+
+def test_helpers_get_this_computers_model_only_when_it_is_safe():
+    from types import SimpleNamespace
+
+    from axiom_ai_engine.server import Services
+
+    state = {"remote": True, "face": "off", "engine": "ready", "parked": False, "reloads": 0}
+
+    def reload(**_):
+        state["reloads"] += 1
+        return False
+
+    me = SimpleNamespace(
+        remote=SimpleNamespace(up=lambda: state["remote"]),
+        face=SimpleNamespace(status=lambda: {"state": state["face"]}),
+        engine=SimpleNamespace(status=lambda: {"state": state["engine"]}, base_url="http://127.0.0.1:1", model_name="m"),
+        client_factory=lambda url, model, settings: ("local", url),
+        _reload_after_remote=reload,
+    )
+    me.parked_for_remote = False
+    on = {"helpers_on_this_computer": True}
+    ask = lambda settings: Services.second_client(me, settings)  # noqa: E731
+    assert ask(on) == ("local", "http://127.0.0.1:1")
+    assert ask({"helpers_on_this_computer": False}) is None
+    state["face"] = "ready"
+    assert ask(on) is None  # her face needs this graphics card
+    state["face"] = "off"
+    state["remote"] = False
+    assert ask(on) is None  # the lead already runs here
+    state["remote"] = True
+    state["engine"] = "stopped"
+    me.parked_for_remote = True
+    assert ask(on) is None and state["reloads"] == 1  # never waits; loads it for the next helper
