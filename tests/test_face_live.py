@@ -352,7 +352,7 @@ def test_gesture_for_picks_by_meaning_and_mostly_none():
 
 def test_speech_route_says_which_gesture(app):  # noqa: F811
     server, services, *_ = app
-    services.tts.synthesize = lambda text, settings: make_wav(0.3)
+    services.tts.synthesize = lambda text, settings, language=None: make_wav(0.3)
     status, _, headers = request(server, "POST", "/api/voice/speak", {"text": "Do you want the full list?"})
     assert status == 200 and headers.get("X-Sam-Gesture") == "question"
     status, _, headers = request(server, "POST", "/api/voice/speak", {"text": "The file is saved."})
