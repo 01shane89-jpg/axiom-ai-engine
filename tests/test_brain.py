@@ -216,3 +216,20 @@ def test_a_linked_long_note_gives_its_best_matching_passage(home, tmp_path):
     assert linked and linked[0]["path"] == "Section 6.md"
     assert "incremental" in linked[0]["text"]
     assert "incremental" not in brain.follow_links(hits)[0]["text"]  # without the question: opening lines, as before
+
+
+def test_a_map_follows_the_links_that_match_the_question_not_the_first_ones(home, tmp_path):
+    # Overnight manuals test: a map note's first two links (purpose, document structure) were followed
+    # for every question, so the sections with the answers never arrived.
+    vault = tmp_path / "vault"
+    write(vault / "map.md", "Manual sections: [[1.1 Purpose]] [[1.2 Document Structure]] [[2.4 Server Security Principles]] [[6.2 Backups]]\n")
+    write(vault / "1.1 Purpose.md", "This guide explains its purpose.\n")
+    write(vault / "1.2 Document Structure.md", "Section 2 covers background.\n")
+    write(vault / "2.4 Server Security Principles.md", "Defense in depth: layered security mechanisms.\n")
+    write(vault / "6.2 Backups.md", "Full, incremental and differential backups.\n")
+    brain = FileIndex(home, FolderRegistry(home), vault=lambda: str(vault))
+    hits = brain.search("manual")
+    assert hits and hits[0]["path"] == "map.md"
+    linked = brain.follow_links(hits, text="what does defense in depth mean")
+    assert linked[0]["path"] == "2.4 Server Security Principles.md"
+    assert [hit["path"] for hit in brain.follow_links(hits)] == ["1.1 Purpose.md", "1.2 Document Structure.md"]  # without the question, as before

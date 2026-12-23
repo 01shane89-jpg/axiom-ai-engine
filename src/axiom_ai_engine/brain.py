@@ -43,6 +43,7 @@ MAX_FILES_PER_FOLDER = 20_000
 PASSAGE_CHARS = 1000
 WIKILINK = re.compile(r"\[\[([^\]|#\n]{1,120})(?:[#|][^\]\n]*)?\]\]")
 RESCAN_SECONDS = 120
+MAX_LINKS_LOOKED_AT = 60  # links checked per search when ranking them against the question
 VAULT_FRESH_SECONDS = 30  # a search re-checks the vault (small, mtime-only) at most this often
 STOPWORDS = set(
     "the and for are but not you your yours with this that these those from have has had was were will would "
@@ -341,10 +342,13 @@ class FileIndex:
                 if name and (hit["folder_id"], name) not in [(item[0], item[1]) for item in wanted]:
                     wanted.append((hit["folder_id"], name, hit["path"]))
         found: list[dict[str, Any]] = []
+        picked: list[tuple[int, int, str, tuple[Any, ...], str]] = []  # (score, order, folder, row, source)
         try:
             with self._connect() as db:
-                for folder_id, name, source in wanted:
-                    if len(found) >= limit or folder_id not in allowed:
+                for order, (folder_id, name, source) in enumerate(wanted[:MAX_LINKS_LOOKED_AT]):
+                    if folder_id not in allowed:
+                        continue
+                    if not terms and len(picked) >= limit:
                         break
                     target = name if name.lower().endswith(".md") else f"{name}.md"
                     rows = db.execute(
@@ -353,19 +357,30 @@ class FileIndex:
                         (folder_id, target, f"%/{target}"),
                     ).fetchall()
                     rows = [item for item in rows if item[0] == rows[0][0]] if rows else []
-                    row = rows[0] if rows else None
-                    if terms and len(rows) > 1:
-                        best = max(len(matched_terms(terms, item[3])) for item in rows)
-                        if best:
-                            row = next(item for item in rows if len(matched_terms(terms, item[3])) == best)
-                    if row and (folder_id, row[0]) not in have:
-                        have.add((folder_id, row[0]))
-                        found.append({
-                            "folder_id": folder_id, "folder": allowed[folder_id].label, "path": row[0],
-                            "lines": f"{row[1]}-{row[2]}", "text": row[3][:900], "matched": [], "score": 0.0, "linked_from": source,
-                        })
+                    if not rows or (folder_id, rows[0][0]) in have:
+                        continue
+                    row, score = rows[0], 0
+                    if terms:
+                        scored = [(len(matched_terms(terms, f"{name} {item[3]}")), -index) for index, item in enumerate(rows)]
+                        best = max(scored)
+                        score, row = best[0], rows[-best[1]]
+                    picked.append((score, order, folder_id, row, source))
         except sqlite3.Error:
-            return found
+            pass  # what was picked before the error still counts
+        # With the question, the links whose notes match it best come first; when none match, the
+        # first links in the found passage, as before.
+        if any(item[0] for item in picked):
+            picked = sorted((item for item in picked if item[0]), key=lambda item: (-item[0], item[1]))
+        for score, _order, folder_id, row, source in picked:
+            if len(found) >= limit:
+                break
+            if (folder_id, row[0]) in have:
+                continue
+            have.add((folder_id, row[0]))
+            found.append({
+                "folder_id": folder_id, "folder": allowed[folder_id].label, "path": row[0],
+                "lines": f"{row[1]}-{row[2]}", "text": row[3][:900], "matched": [], "score": 0.0, "linked_from": source,
+            })
         return found
 
     def status(self) -> dict[str, Any]:
