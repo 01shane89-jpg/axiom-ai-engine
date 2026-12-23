@@ -49,6 +49,7 @@ from .skills import SkillError, SkillLibrary
 from .models import ModelError, ModelLibrary, default_search_folders, find_gguf_files, find_llama_server
 from .evals import EvalError, EvalRunner, EvalCase, load_tests
 from .store import CHAT_FLAGS, ConversationStore, MemoryStore, ProjectStore, read_rules
+from .talkover import MAX_TALK_BYTES, TalkOverDetector
 from .turn import MAX_TURN_BYTES, TurnDetector
 from .voice import KOKORO_NAME, MAX_AUDIO_BYTES, SpeechToText, TextToSpeech, VoiceError, describe_kokoro_voice, kokoro_available, settle_language, silent_wav, speech_chunks, SURE_LANGUAGE
 
@@ -90,7 +91,7 @@ class RawResponse:
 # otherwise safe mode would never lock again on its own.
 BACKGROUND_ROUTES = {"/api/claude-line/messages"}
 
-RAW_UPLOAD_ROUTES = {"/api/voice/transcribe": ("audio/wav", MAX_AUDIO_BYTES), "/api/voice/turn": ("audio/wav", MAX_TURN_BYTES)}
+RAW_UPLOAD_ROUTES = {"/api/voice/transcribe": ("audio/wav", MAX_AUDIO_BYTES), "/api/voice/turn": ("audio/wav", MAX_TURN_BYTES), "/api/voice/talkover": ("application/octet-stream", MAX_TALK_BYTES)}
 
 
 PRIVATE_KEEP_SECONDS = 15 * 60
@@ -133,7 +134,7 @@ LOCKED_ROUTES: list[tuple[str, re.Pattern[str], str]] = [
         ("POST", "/api/face/(start|begin|end|cancel|clock)", ""),
         ("POST", "/api/engine/start", ""),
         ("GET", "/api/voice/(status|voices)", ""),
-        ("POST", "/api/voice/(transcribe|turn|warm|stop|speak)", ""),
+        ("POST", "/api/voice/(transcribe|turn|talkover|warm|stop|speak)", ""),
         ("POST", "/api/conversations", ""),
         ("GET", "/api/conversations/(?P<conversation_id>c[0-9a-f]{12})", "chat"),
         ("POST", "/api/conversations/(?P<conversation_id>c[0-9a-f]{12})", "chat"),
@@ -175,6 +176,7 @@ class Services:
         self.parked_for_remote = False  # this computer's model was unloaded for the other's
         self.stt = SpeechToText(home)
         self.turn = TurnDetector()
+        self.talkover = TalkOverDetector()
         self.tts = TextToSpeech(home)
         self.arbiter = GpuArbiter(self._yield_gpu, self.engine.resume_after_gpu)
         self.jobs = JobQueue(home, self.arbiter, job_handlers)
@@ -1347,6 +1349,20 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
         services.audit.record("voice_turn", done=result["done"], chance=result["chance"], took_ms=round((time.monotonic() - started) * 1000))
         return result
 
+    @route("POST", "/api/voice/talkover")
+    def voice_talkover(body: dict, query: dict) -> Any:
+        """Is someone cutting in on her? Only an opinion; the window decides."""
+        settings = services.settings.load()
+        if not settings["voice_smart_talkover"]:
+            raise ApiError(409, "The talk-over check is off.")
+        try:
+            result = services.talkover.listen(body.get("audio") or b"", settings, start=query.get("start") == ["1"])
+        except VoiceError as error:
+            raise ApiError(400, str(error)) from error
+        if result["stop"]:
+            services.audit.record("voice_talkover", chance=result["chance"])
+        return result
+
     @route("POST", "/api/voice/warm")
     def voice_warm(body: dict, query: dict) -> Any:
         """Start speech recognition ahead of time, so the first thing said in
@@ -1378,6 +1394,11 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
                 services.turn.check(silent_wav(0.6), settings)
             except VoiceError as error:
                 status["turn_error"] = str(error)  # listening still works, with the ordinary pause
+        if settings["voice_smart_talkover"]:
+            try:
+                services.talkover.listen(bytes(4 * 3200), settings, start=True)
+            except VoiceError as error:
+                status["talkover_error"] = str(error)  # talking over her still works, by loudness
         return status
 
     @route("POST", "/api/voice/stop")
