@@ -235,3 +235,91 @@ def test_web_plugin_speaks_mcp():
     reply = plugin_web.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "fetch_url", "arguments": {"url": "http://127.0.0.1/"}}})
     assert reply["result"]["isError"] is True
     assert plugin_web.handle({"jsonrpc": "2.0", "method": "notifications/initialized"}) is None
+
+
+def test_a_playbook_note_for_an_exact_message(home):
+    library = SkillLibrary(home)
+    folder = home / "skills" / "mock-interview"
+    folder.mkdir(parents=True)
+    (folder / "SKILL.md").write_text(
+        "---\nname: mock-interview\ndescription: Practice interview.\ntriggers: mock\n"
+        "exact: tes selesai => The test is over. Give the feedback in English now. || stop test => Stop.\n---\nAsk questions.\n",
+        encoding="utf-8",
+    )
+    assert library.exact_note("Tes selesai!") == ""  # the person's own skills start off
+    library.set_enabled("mock-interview", True)
+    assert library.exact_note("Tes selesai!") == "The test is over. Give the feedback in English now."
+    assert library.exact_note("stop test") == "Stop."
+    assert library.exact_note("is the tes selesai?") == "" and library.exact_note("") == ""
+
+
+def test_an_exact_note_can_carry_the_number_of_answers(home):
+    library = SkillLibrary(home)
+    folder = home / "skills" / "mock-interview"
+    folder.mkdir(parents=True)
+    (folder / "SKILL.md").write_text(
+        "---\nname: mock-interview\ndescription: Practice interview.\ntriggers: mock opi, tes selesai\n"
+        "exact: tes selesai => The person gave {answers} answers.\n---\nAsk questions.\n",
+        encoding="utf-8",
+    )
+    library.set_enabled("mock-interview", True)
+    chat = ["hello", "Mock OPI, level 2", "Saya tinggal di Jakarta.", "tes selesai", "Mock OPI again", "Saya lapar.", "Saya punya dua buku."]
+    assert library.exact_note("Tes selesai.", chat) == "The person gave 2 answers."
+    assert library.exact_note("tes selesai", []) == "The person gave 0 answers."
+
+
+def test_a_skill_handed_over_with_the_message_is_not_loaded_again(parts, home):
+    library = SkillLibrary(home)
+    call = {"content": "", "tool_calls": [{"id": "1", "name": "use_skill", "arguments": json.dumps({"name": "write-report"})}], "usage": {}}
+    client = ScriptedClient([call, answer("done")])
+    team = make_team(parts, client)
+    team.skills = library
+    run = Run("c000000000000")
+    saved = {}
+    from axiom_ai_engine.agents import run_turn
+    run_turn(team, run, [], "write a report", lambda finished, history: saved.update(history=history), skills=[("write-report", library.load("write-report"))], exact_note="Give the feedback now.")
+    result = json.loads(next(item["content"] for item in saved["history"] if item["role"] == "tool"))
+    assert "instructions" not in result and "Already loaded" in result["note"]
+    assert client.calls[0]["messages"][-1]["content"].endswith("this comes before its other steps: Give the feedback now.)")
+
+
+def test_an_exact_note_can_depend_on_the_number_of_answers(home):
+    library = SkillLibrary(home)
+    folder = home / "skills" / "mock-interview"
+    folder.mkdir(parents=True)
+    (folder / "SKILL.md").write_text(
+        "---\nname: mock-interview\ndescription: Practice interview.\ntriggers: mock opi\n"
+        "exact: tes selesai [0] => Nothing to rate. || tes selesai [1-4] => {answers} answers: fixes only. || tes selesai [5+] => {answers} answers: give a range.\n---\nAsk.\n",
+        encoding="utf-8",
+    )
+    library.set_enabled("mock-interview", True)
+    start = ["Mock OPI, level 2"]
+    assert library.exact_note("tes selesai", start) == "Nothing to rate."
+    assert library.exact_note("tes selesai", start + ["a", "b"]) == "2 answers: fixes only."
+    assert library.exact_note("Tes selesai!", start + list("abcdefghij")) == "10 answers: give a range."
+    assert library.exact_note("tes selesai [5+]", start) == ""
+
+
+def test_a_playbook_ending_has_its_quotes_checked_and_an_ordinary_chat_does_not(parts, home):
+    library = SkillLibrary(home)
+    folder = home / "skills" / "mock-interview"
+    folder.mkdir(parents=True)
+    (folder / "SKILL.md").write_text(
+        "---\nname: mock-interview\ndescription: Practice interview.\ntriggers: mock opi\n"
+        "exact: tes selesai [1+] => Give feedback.\nquote_check: on\nfix_codes: E1-E7\n---\nAsk.\n",
+        encoding="utf-8",
+    )
+    library.set_enabled("mock-interview", True)
+    check = library.exact_check("Tes selesai")
+    assert check == {"skill": "mock-interview", "codes": ("E1", "E2", "E3", "E4", "E5", "E6", "E7")}
+    assert library.exact_check("tes selesai please") is None
+
+    from axiom_ai_engine.agents import run_turn
+    history = [{"role": "user", "content": "mock opi"}, {"role": "assistant", "content": "Apa kabar?"}, {"role": "user", "content": "Saya suka merah mobil."}]
+    client = ScriptedClient([answer('Fixes:\n- E4: You said "merah mobil" -> Better "mobil merah"\n- E2: You said "tidak dokter" -> Better "bukan dokter"')])
+    team = make_team(parts, client)
+    run = Run("c000000000001")
+    saved = {}
+    run_turn(team, run, history, "tes selesai", lambda finished, items: saved.update(history=items), exact_note="Give feedback.", quote_check=check)
+    assert run.final == 'Fixes:\n- E4: You said "merah mobil" -> Better "mobil merah"'
+    assert saved["history"][-1]["content"] == run.final

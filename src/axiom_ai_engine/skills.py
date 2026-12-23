@@ -24,6 +24,7 @@ from importlib import resources
 from pathlib import Path
 
 from .fileio import atomic_write_json
+from .quotecheck import parse_codes
 
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 MAX_SKILL_BYTES = 20_000
@@ -42,6 +43,46 @@ class Skill:
     path: str
     enabled: bool
     triggers: tuple[str, ...] = ()
+    # A whole message that is exactly one of these phrases gets the paired note, last in the
+    # turn: header line 'exact: tes selesai => The test is over. Give the feedback now.'
+    # (several pairs separated by ' || ').
+    exact: tuple[tuple[str, str], ...] = ()
+    # 'quote_check: on' checks the quotes in this skill's exact-message answers against what the
+    # person said (quotecheck.py); 'fix_codes: E1-E7' also drops fixes without one of the codes.
+    quote_check: bool = False
+    fix_codes: tuple[str, ...] = ()
+
+
+def _phrase(text: str) -> str:
+    return " ".join(_NON_WORD.sub(" ", str(text or "").lower()).split())
+
+
+_COUNT = re.compile(r"\[\s*(\d+)\s*(?:(-)\s*(\d+)?|(\+))?\s*\]\s*$")
+
+
+def parse_exact(value: str) -> tuple[tuple[str, str], ...]:
+    """'PHRASE => NOTE' pairs. A phrase may end in an answer-count range, '[0]', '[1-4]' or '[5+]':
+    that pair is used only when the count is in range, so the model gets only the branch that
+    applies (with all three branches in one note it gave the no-answers reply after 2 answers)."""
+    pairs = []
+    for part in str(value or "").split("||")[:10]:
+        phrase, _arrow, note = part.partition("=>")
+        count = _COUNT.search(phrase)
+        bounds = ""
+        if count:
+            low, dash, high, plus = count.groups()
+            bounds = f"[{low}-{'' if (plus or (dash and not high)) else (high or low)}]"
+            phrase = phrase[: count.start()]
+        if _arrow and 2 <= len(_phrase(phrase)) <= 60 and note.strip():
+            pairs.append((_phrase(phrase) + bounds, note.strip()[:500]))
+    return tuple(pairs)
+
+
+def _in_range(bounds: str, count: int) -> bool:
+    if not bounds:
+        return True
+    low, _dash, high = bounds.strip("[]").partition("-")
+    return int(low) <= count and (not high or count <= int(high))
 
 
 def parse_skill(text: str) -> tuple[dict[str, str], str]:
@@ -115,7 +156,7 @@ class SkillLibrary:
             # Built-ins start switched on; the person's own skills start off until they turn them on.
             enabled = state.get(name, source == "built-in")
             triggers = tuple(word.strip().lower() for word in header.get("triggers", "").split(",") if 2 <= len(word.strip()) <= 60)[:20]
-            skills[name] = Skill(name=name, description=header.get("description", "")[:300], source=source, path=str(file), enabled=enabled, triggers=triggers)
+            skills[name] = Skill(name=name, description=header.get("description", "")[:300], source=source, path=str(file), enabled=enabled, triggers=triggers, exact=parse_exact(header.get("exact", "")), quote_check=header.get("quote_check", "").strip().lower() in ("on", "yes", "true"), fix_codes=parse_codes(header.get("fix_codes", "")))
         return sorted(skills.values(), key=lambda skill: skill.name)
 
     def _find(self, name: str) -> Skill:
@@ -147,6 +188,53 @@ class SkillLibrary:
                 found.append((sum(len(hit) for hit in hits), skill))
         found.sort(key=lambda item: -item[0])
         return [skill for _count, skill in found[:limit]]
+
+    def exact_note(self, text: str, earlier: list[str] | tuple[str, ...] = ()) -> str:
+        """The note a switched-on skill pairs with this exact message, or "". A small model kept
+        missing a playbook's end word ("tes selesai" stayed in the mock interview), because the
+        playbook's rule sat above the voice note that said to reply in the same language.
+
+        earlier: the person's earlier messages in this chat, oldest first. "{answers}" in a note
+        becomes how many of them came after the last one with this skill's trigger words: the
+        model miscounted a mock interview's answers both ways (11 called "four", 2 given a level)."""
+        said = _phrase(text)
+        if not said:
+            return ""
+        for skill in self.enabled():
+            answers = None
+            for phrase, note in skill.exact:
+                bare, _bracket, bounds = phrase.partition("[")
+                if said != bare:
+                    continue
+                if answers is None:
+                    answers = self._answers_since(skill, earlier)
+                if _in_range("[" + bounds if bounds else "", answers):
+                    return note.replace("{answers}", str(answers))
+        return ""
+
+    def exact_check(self, text: str) -> dict | None:
+        """The quote check for this exact message, when the skill whose exact phrase it is has
+        'quote_check: on'; otherwise None, so ordinary chats are never touched."""
+        said = _phrase(text)
+        if not said:
+            return None
+        for skill in self.enabled():
+            if skill.quote_check and any(said == phrase.partition("[")[0] for phrase, _note in skill.exact):
+                return {"skill": skill.name, "codes": skill.fix_codes}
+        return None
+
+    @staticmethod
+    def _answers_since(skill: Skill, earlier: list[str] | tuple[str, ...]) -> int:
+        ends = {phrase.partition("[")[0] for phrase, _note in skill.exact}
+        count = 0
+        for message in reversed(list(earlier)):
+            words = " " + _phrase(message) + " "
+            if _phrase(message) in ends:
+                continue
+            if any(" " + _phrase(trigger) + " " in words for trigger in skill.triggers if _phrase(trigger) not in ends):
+                break
+            count += 1
+        return count
 
     def as_dicts(self) -> list[dict]:
         return [asdict(skill) for skill in self.list()]

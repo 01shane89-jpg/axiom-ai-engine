@@ -42,6 +42,7 @@ from .llm import ChatClient, LLMError
 from .claude_line import NOT_SENT_NOTE, ClaudeLine, ClaudeLineError, ClaudeRequest, UnsureSend, asks_for_claude, claims_sent, clean_message, claims_remembered, NOT_REMEMBERED_NOTE
 from .plugins import TOOL_PREFIX, PluginBroker, PluginError
 from .mcp import McpError
+from .quotecheck import check_quotes
 from .safety import wrap_untrusted
 from .skills import SkillError, SkillLibrary
 
@@ -969,11 +970,31 @@ VOICE_RULES = (
     "\n\nThe person is talking with you out loud in conversation mode, and your answer will be "
     "spoken. Answer in one to three short sentences in plain spoken words: no lists, tables, "
     "headings, code or links, unless they ask for detail or for something to be written down "
-    "(then write it to a draft and say where it is). Answer in the language the person spoke."
+    "(then write it to a draft and say where it is). Answer in the language of the person's latest message. "
+    "Go by their latest message only, never by the language of your own earlier replies or of these instructions."
 )
 
 
-VOICE_NOTE = "\n\n(Said out loud in conversation mode: reply in one to three short spoken sentences.)"
+VOICE_NOTE = (
+    "\n\n(Said out loud in conversation mode: reply in one to three short spoken sentences, in the same "
+    "language as this message.)"
+)
+
+# whisper language codes the app can name in a note; others fall back to "the same language as this message".
+LANGUAGE_NAMES = {"en": "English", "id": "Indonesian", "ms": "Malay", "ja": "Japanese", "th": "Thai", "tl": "Tagalog",
+                  "es": "Spanish", "fr": "French", "de": "German", "zh": "Chinese", "ko": "Korean", "vi": "Vietnamese",
+                  "ru": "Russian", "ar": "Arabic", "pt": "Portuguese", "it": "Italian", "nl": "Dutch", "hi": "Hindi"}
+
+
+def voice_note(language: str | None = None) -> str:
+    """The note on a spoken turn. With the language speech recognition heard, it names it: a model whose
+    instructions and knowledge are all English drifts back to English on a topic like OSAP otherwise
+    (measured: Indonesian questions about the app got English answers)."""
+    name = LANGUAGE_NAMES.get(str(language or ""))
+    if not name:
+        return VOICE_NOTE
+    return (f"\n\n(Said out loud in conversation mode, in {name}: reply in {name}, in one to three short spoken sentences, "
+            "unless the person or a playbook asks for another language for this reply.)")
 
 
 def rules_block(rules: str) -> str:
@@ -1048,14 +1069,25 @@ def front_note(result: dict[str, Any]) -> str:
     return f"\n\n(In front of the person right now: window {result['window']}. {how})\n{wrapped}"
 
 
-def run_turn(team: AgentTeam, run: Run, history: list[dict[str, Any]], text: str, on_done: Callable[[Run, list[dict[str, Any]]], None], *, voice: bool = False, memory: str = "", passages: list[dict[str, Any]] | None = None, skills: list[tuple[str, str]] | None = None) -> None:
-    """Run the lead agent for one message. Called on a background thread."""
+def run_turn(team: AgentTeam, run: Run, history: list[dict[str, Any]], text: str, on_done: Callable[[Run, list[dict[str, Any]]], None], *, voice: bool = False, memory: str = "", passages: list[dict[str, Any]] | None = None, skills: list[tuple[str, str]] | None = None, language: str | None = None, exact_note: str = "", quote_check: dict | None = None) -> None:
+    """Run the lead agent for one message. Called on a background thread.
+
+    quote_check: from SkillLibrary.exact_check; the answer's quotes are checked against the
+    person's own messages in this chat before it is shown (quotecheck.py), so it is not streamed."""
 
     system = lead_system(team, memory, voice)
     # Models follow a reminder next to the question far better than one in the system
     # prompt, so a spoken turn also carries a short note. It is taken off again before
     # the conversation is saved.
-    user_message = {"role": "user", "content": text + skill_note(skills or []) + context_note(passages or []) + (VOICE_NOTE if voice else "")}
+    user_message = {"role": "user", "content": text + skill_note(skills or []) + context_note(passages or []) + (voice_note(language) if voice else "")}
+    if exact_note:
+        # A switched-on playbook's own note for exactly this message goes last, after the voice
+        # note, so the model reads it right before it answers. It overrides the playbook's other
+        # steps (on the laptop a mock interview's own closing line won over it 5 times in 6).
+        user_message["content"] += f"\n\n(For exactly this message the playbook says, and this comes before its other steps: {exact_note})"
+    # Skills handed over with the message count as loaded: loading one again put its whole text
+    # after the message, and its general steps then won over the note above.
+    run.__dict__.setdefault("skills_loaded", set()).update(("lead", name) for name, _text in skills or [])
     messages = [{"role": "system", "content": system}, *history, user_message]
     run.asked = text
     run.emit("started")
@@ -1074,7 +1106,17 @@ def run_turn(team: AgentTeam, run: Run, history: list[dict[str, Any]], text: str
     for problem in team.extras()["problems"]:
         run.emit("note", agent="lead", text=f"A plugin could not start: {problem}")
     try:
-        final = team.run_loop("lead", messages, run, "lead", stream=True)
+        final = team.run_loop("lead", messages, run, "lead", stream=quote_check is None)
+        if quote_check is not None:
+            said = [str(item.get("content") or "") for item in history if item.get("role") == "user"]
+            checked, changed = check_quotes(final, said, tuple(quote_check.get("codes") or ()))
+            if changed:
+                for item in reversed(messages):
+                    if item.get("role") == "assistant" and item.get("content") == final:
+                        item["content"] = checked
+                        break
+                run.emit("step", agent="lead", tool="check_quotes", ok=True, summary=f"Checked the quotes against your messages: {changed} line{'s' if changed != 1 else ''} changed")
+                final = checked
         run.final = final
         run.emit("final", text=final)
     except LLMError as error:

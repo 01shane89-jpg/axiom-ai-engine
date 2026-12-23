@@ -229,7 +229,7 @@ def test_warm_loads_her_voice_too(app, monkeypatch):  # noqa: F811
     loaded = threading.Event()
     monkeypatch.setattr(services.stt, "ensure_started", lambda settings: None)
     monkeypatch.setattr(services.stt, "transcribe", lambda *args, **kwargs: {"text": "", "seconds": 0.6})
-    monkeypatch.setattr(services.tts, "synthesize", lambda text, settings: loaded.set() or b"")
+    monkeypatch.setattr(services.tts, "synthesize", lambda text, settings, language=None: loaded.set() or b"")
     services.settings.update({"voice_tts": "kokoro"})
     assert request(server, "POST", "/api/voice/warm", {})[0] == 200
     assert loaded.wait(5)
@@ -318,6 +318,21 @@ def test_chat_is_saved_before_the_turn_says_done(parts):
         run_turn(make_team(parts, client), run, [], "hi", save)
     assert seen and seen[0][0] is False and "done" not in seen[0][1]
     assert run.done and run.events[-1]["type"] == "done"
+
+
+def test_spoken_turns_follow_the_language_of_the_latest_message():
+    # Language slips across turns: the latest message decides, never her own earlier replies.
+    assert "same language as this message" in VOICE_NOTE
+    assert "latest message only" in VOICE_RULES and "earlier replies" in VOICE_RULES
+
+
+def test_a_playbook_note_for_an_exact_message_comes_last_and_is_not_saved(parts):
+    saved = {}
+    client = ScriptedClient([answer("Your strongest answer was the beach story.")])
+    run_turn(make_team(parts, client), Run("c000000000001"), [], "tes selesai", lambda finished, history: saved.update(history=history), voice=True, language="id", exact_note="The test is over. Give the feedback in English now.")
+    sent = client.calls[0]["messages"][-1]["content"]
+    assert sent.startswith("tes selesai") and sent.endswith("this comes before its other steps: The test is over. Give the feedback in English now.)")
+    assert saved["history"][0] == {"role": "user", "content": "tes selesai"}
 
 
 TURN_CHECK = r"""
