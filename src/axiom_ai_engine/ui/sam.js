@@ -273,7 +273,7 @@ const AxiomSam = (() => {
       fctx.drawImage(frame, (hx - srcW / 2 - x0) * sx, (hy - srcH * 0.45 - y0) * sy, srcW * sx, srcH * sy, 0, 0, outW, outH);
     } catch (error) { return; }
     const soft = fctx.createRadialGradient(outW / 2, outH * 0.45, 0, outW / 2, outH * 0.45, outW / 2);
-    soft.addColorStop(0, "rgba(0,0,0,1)"); soft.addColorStop(0.6, "rgba(0,0,0,1)"); soft.addColorStop(1, "rgba(0,0,0,0)");
+    soft.addColorStop(0, "rgba(0,0,0,1)"); soft.addColorStop(0.72, "rgba(0,0,0,1)"); soft.addColorStop(1, "rgba(0,0,0,0)");
     fctx.globalCompositeOperation = "destination-in";
     fctx.save(); fctx.translate(outW / 2, outH * 0.45); fctx.scale(1, outH / outW); fctx.translate(-outW / 2, -outH * 0.45);
     fctx.fillStyle = soft; fctx.fillRect(0, 0, outW, outH * 2); fctx.restore();
