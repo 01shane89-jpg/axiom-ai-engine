@@ -811,6 +811,22 @@ class AgentTeam:
         run.emit("note", agent=agent, text=f"Reached the limit of {limit} steps.")
         return f"I reached my limit of {limit} steps before finishing. Here is where things stand; ask me to continue."
 
+    def _repeated(self, name: str, args: dict[str, Any], run: Run, agent: str) -> str:
+        """The 9B's commonest failure on long jobs is repeating a step. The same call with the same
+        arguments a third time, with no file changed since, is not run; the model is told why.
+        Any write starts the count again, so re-running tests after an edit always works."""
+        seen = run.__dict__.setdefault("calls_seen", {})
+        mine = seen.setdefault(agent, {})
+        if name in WRITE_TOOLS:
+            mine.clear()
+            return ""
+        key = name + " " + json.dumps(args, sort_keys=True, ensure_ascii=False)
+        mine[key] = mine.get(key, 0) + 1
+        if mine[key] <= 2:
+            return ""
+        return (f"You already made this exact {name} call twice in this turn and nothing has changed since, so it was not "
+                "run again. Use the result you already have, try a different step, or give your answer now.")
+
     def _should_auto_explore(self, run: Run, tools: list[dict[str, Any]]) -> bool:
         """The 9B almost never delegates by itself (0 of ~600 measured turns), so after the lead has
         searched and read on its own for a while (setting auto_explore_after, 0 = off), the engine
@@ -865,6 +881,11 @@ class AgentTeam:
         if run.packets and _leaves_home(name):
             run.emit("step", agent=agent, tool=name, ok=False, summary=f"{name}: off in this chat, which holds recorded network traffic")
             return json.dumps({"error": PACKETS_REFUSAL.format(name)})
+        repeat = self._repeated(name, args, run, agent)
+        if repeat:
+            run.emit("step", agent=agent, tool=name, ok=False, summary=f"{name}: same call a third time, not run")
+            self.audit.record("repeat_blocked", run_id=run.id, agent=agent, tool=name)
+            return json.dumps({"error": repeat})
         started = time.monotonic()
         try:
             content, summary, extra = self._call(name, args, run, agent)

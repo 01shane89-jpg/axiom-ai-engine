@@ -393,3 +393,20 @@ def test_auto_explore_is_off_by_default(parts, workspace):
     run = Run("c000000000000")
     _finish(make_team(parts, client), run)
     assert not any(event["type"] == "helper_started" for event in run.events)
+
+
+def test_the_same_call_a_third_time_is_not_run_until_something_changes(parts, workspace):
+    registry, *_ = parts
+    grant = registry.add(str(workspace), "code")
+    read = lambda n: tool_call("read_file", call_id=f"r{n}", folder_id=grant.id, path="notes.txt")  # noqa: E731
+    client = ScriptedClient([
+        read(1), read(2), read(3),  # third identical read is refused
+        tool_call("edit_file", call_id="e1", folder_id=grant.id, path="notes.txt", old_text="hello", new_text="hi"),
+        read(4),  # after a write, reading again works
+        answer("done"),
+    ])
+    run = Run("c000000000000")
+    history = _finish(make_team(parts, client), run)
+    results = {item["tool_call_id"]: item["content"] for item in history if item["role"] == "tool"}
+    assert "twice in this turn" in results["r3"]
+    assert "twice" not in results["r4"] and "hi world" in results["r4"]
