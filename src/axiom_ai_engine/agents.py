@@ -845,7 +845,7 @@ class AgentTeam:
             content, summary, extra, ok = json.dumps({"error": f"That failed: {error.__class__.__name__}"}), f"{name} failed ({error.__class__.__name__})", {}, False
         except LLMError as error:
             content, summary, extra, ok = json.dumps({"error": f"A helper could not reach the model: {error}"}), "A helper could not reach the model", {}, False
-        except (SkillError, PluginError, McpError, ClaudeLineError, DesktopError, WiresharkError) as error:
+        except (SkillError, PluginError, McpError, ClaudeLineError, DesktopError, WiresharkError, NmapError) as error:
             content, summary, extra, ok = json.dumps({"error": str(error)}), getattr(error, "shown", "") or f"{name}: {error}", {}, False
         run.emit("step", agent=agent, tool=name, ok=ok, summary=summary, **extra)
         self.audit.record(
