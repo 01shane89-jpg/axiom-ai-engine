@@ -149,3 +149,25 @@ def test_terminal_shows_plain_text(tmp_path):
     script = f"const t=require({json.dumps(str(page))}); process.stdout.write(JSON.stringify(t.plainOutput({json.dumps(raw)})))"
     result = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=60, check=True)
     assert json.loads(result.stdout) == "green\n100%\nend"
+
+
+def test_closing_the_app_ends_running_commands(tmp_path, workspace):
+    services = Services(tmp_path / "data")
+    try:
+        grant = services.folders.add(str(workspace), "code")
+        done = []
+        script = "import time,os; print(os.getpid(), flush=True); time.sleep(30)"
+        run = lambda: done.append(services.commands.run(grant.id, f'{PY} -c "{script}"', approver=lambda request: "allow"))  # noqa: E731
+        worker = threading.Thread(target=run)
+        worker.start()
+        deadline = time.monotonic() + 15
+        while not any(event["kind"] == "output" for event in services.commands.terminal.since(0)["events"]) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        started = time.monotonic()
+        services.stop_work(wait=20)
+        assert services.commands.terminal.since(0)["running"] == [] and time.monotonic() - started < 19
+        worker.join(5)
+        run()  # one that was about to start
+        assert [result["stopped"] for result in done] == [True, True] and done[1]["seconds"] < 15
+    finally:
+        services.remote.stop()

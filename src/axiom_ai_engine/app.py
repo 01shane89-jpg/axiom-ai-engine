@@ -315,6 +315,7 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         return 0
     finally:
+        services.stop_work()
         services.jobs.stop()
         services.brain.stop()
         services.plugins.stop_all()

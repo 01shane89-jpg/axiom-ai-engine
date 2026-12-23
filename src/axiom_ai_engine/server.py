@@ -209,6 +209,16 @@ class Services:
         self.prefsync = PrefSync(home, self.settings, self.audit.record)
         self.system_info = SystemInfo()
 
+    def stop_work(self, wait: float = 5.0) -> None:
+        """The app is closing: end every answer and what it started, so no command or scan
+        carries on with no window and no Stop button."""
+        for run in list(self.runs.values()):
+            run.stop.set()
+        self.commands.terminal.close()
+        until = time.monotonic() + wait
+        while time.monotonic() < until and (self.commands.terminal.since(0)["running"] or any(not run.done for run in list(self.runs.values()))):
+            time.sleep(0.05)
+
     def model_client(self, settings: dict[str, Any]) -> Any:
         """The model to chat with: the other computer's when it is up (falling back to this
         computer's own if it stops answering), otherwise this computer's."""

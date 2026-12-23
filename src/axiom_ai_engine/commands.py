@@ -153,6 +153,7 @@ class Terminal:
         self._count = 0
         self._running: dict[str, threading.Event] = {}
         self.epoch = uuid4().hex[:8]
+        self._closed = False
         self.on_start: Callable[[], None] | None = None  # the app opens the window with this
 
     def _add(self, **event: Any) -> None:
@@ -168,6 +169,8 @@ class Terminal:
         key, stop = uuid4().hex[:10], threading.Event()
         with self._lock:
             self._running[key] = stop
+            if self._closed:
+                stop.set()
         self._add(kind="start", id=key, text=command, place=place, at=time.time())
         if self.on_start is not None:
             try:
@@ -195,6 +198,12 @@ class Terminal:
         for flag in flags:
             flag.set()
         return len(flags)
+
+    def close(self) -> None:
+        """The app is closing: stop what runs, and anything that would still start."""
+        with self._lock:
+            self._closed = True
+        self.stop()
 
     def clear(self) -> None:
         with self._lock:
