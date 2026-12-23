@@ -24,6 +24,7 @@ Safety, whichever agent acts:
 from __future__ import annotations
 
 import json
+import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -439,8 +440,14 @@ class AgentTeam:
         budget_chars = int(self.settings["context_size"] * 0.7 * 3.5) - self.settings["max_output_tokens"] * 4
         def total() -> int:
             return sum(_token_chars(str(item.get("content") or "")) + len(json.dumps(item.get("tool_calls") or [])) for item in messages)
+        # Shortening an old message makes llama-server re-read everything after it (its prompt cache
+        # only keeps an unchanged start). Once over budget, shorten down to 3/4 of it in one go, so
+        # this happens once in a while rather than on every step. Dropping old exchanges or old steps
+        # goes to the same 3/4 (measured on the laptop: the cache fell back to the system prompt on
+        # 11 of 16 steps, because each step dropped just one old step to get back under the line).
+        target = budget_chars if total() <= budget_chars else budget_chars * 3 // 4
         index = 1
-        while total() > budget_chars and index < len(messages) - 4:
+        while total() > target and index < len(messages) - 4:
             item = messages[index]
             if item.get("role") == "tool" and len(str(item.get("content") or "")) > 300:
                 item["content"] = "[Older tool result removed to save memory. Run the tool again if you need it.]"
@@ -455,14 +462,14 @@ class AgentTeam:
         dropped = 0
         def last_user() -> int:
             return max((i for i, item in enumerate(messages) if item.get("role") == "user"), default=0)
-        while total() > budget_chars and 1 < last_user():
+        while total() > target and 1 < last_user():
             # older exchanges first: everything before the latest user message
             del messages[1]
             dropped += 1
             while 1 < last_user() and messages[1].get("role") != "user":
                 del messages[1]
                 dropped += 1
-        while total() > budget_chars:
+        while total() > target:
             # then the oldest steps of this turn: an assistant message and its tool results go together
             start = last_user() + 1
             if len(messages) - start <= 4:
@@ -579,20 +586,47 @@ class AgentTeam:
             run.emit("thinking", agent=agent)
             repair_tool_history(messages)
             client = self._client(run)
-            asked_at, first = time.monotonic(), []
-            if stream:
-                draft = DraftStream(run, agent)
+            # Near the end of the turn the model is told how many steps are left, and on the last step
+            # that it must answer now, instead of the turn ending on "I reached my limit". The note goes
+            # to this call only, never the history, and sits at the very end, with the same tools as
+            # every other step: the prompt keeps the same start, so the model server's cache still holds.
+            left = limit - _step
+            last = limit > 1 and left == 1
+            note = LAST_STEP_NOTE if last else (STEPS_LEFT_NOTE.format(left=left) if limit >= 8 and left <= 4 else "")
+            asked = messages + [{"role": "user", "content": note}] if note else messages
 
-                def on_text(piece: str) -> None:
-                    if not first:
-                        first.append(time.monotonic())
-                    draft.add(piece)
+            def call(step_tools: list[dict[str, Any]], **how: bool) -> dict[str, Any]:
+                asked_at, first = time.monotonic(), []
+                if stream:
+                    draft = DraftStream(run, agent)
 
-                reply = client.chat(messages, tools, on_text=on_text)
-                draft.finish(cleared=bool(reply["tool_calls"]))
-            else:
-                reply = client.chat(messages, tools)
-            self._record_model_call(run, agent, _step, asked_at, first[0] if first else None, reply)
+                    def on_text(piece: str) -> None:
+                        if not first:
+                            first.append(time.monotonic())
+                        draft.add(piece)
+
+                    answer = client.chat(asked, step_tools, on_text=on_text, **how)
+                    draft.finish(cleared=bool(answer["tool_calls"]) and bool(step_tools))
+                else:
+                    answer = client.chat(asked, step_tools, **how)
+                self._record_model_call(run, agent, _step, asked_at, first[0] if first else None, answer)
+                return answer
+
+            reply = call(tools)
+            if last and reply["tool_calls"] and tools:
+                # It asked for a tool anyway: ask once more, with the same tools sent but none
+                # allowed, so the prompt's start is unchanged and the cache holds (sending no tools
+                # made the server re-read the whole prompt: 8705 tokens, 3.4 s on the laptop). A
+                # server that ignores that still gets a call with no tools at all.
+                reply = call(tools, no_calls=True)
+                # A model that can't call a tool may still write one out as text ("<tool_call>
+                # <function=read_file ..."). That is not an answer: cut it off, and if nothing is left,
+                # ask once with no tools at all.
+                cut = re.search(r"<tool_call>|<function=", reply["content"] or "")
+                if cut:
+                    reply = {**reply, "content": reply["content"][: cut.start()].rstrip()}
+                if reply["tool_calls"] or not (reply["content"] or "").strip():
+                    reply = call([])
             assistant: dict[str, Any] = {"role": "assistant", "content": reply["content"]}
             if reply["tool_calls"]:
                 assistant["tool_calls"] = [
@@ -919,6 +953,16 @@ class DraftStream:
                 self.run.emit("draft_cleared", agent=self.agent)
             return
         self._send(time.monotonic())
+
+
+STEPS_LEFT_NOTE = (
+    "({left} steps left for this message. If you already have enough, stop searching and write the answer now.)"
+)
+
+LAST_STEP_NOTE = (
+    "(This is your last step for this message: no more tools. Answer now from what you have already found, "
+    "and say plainly what you could not finish or check.)"
+)
 
 
 VOICE_RULES = (
