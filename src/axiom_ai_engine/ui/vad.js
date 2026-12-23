@@ -5,12 +5,15 @@
 //
 // It follows the room's background noise, counts speech as sound clearly above it,
 // keeps a short lead-in so the first word isn't clipped, and calls a stretch finished
-// after a pause of the chosen length.
+// after a pause of the chosen length. A fan, music or a television that starts up counts as
+// talk only for a moment: talk always dips between words, so sound that never does is the room.
+
+const ROOM_MS = 1500;        // no dip in this long: the sound is the room, not talk
 
 class SpeechDetector {
   constructor(options = {}) {
     this.pauseMs = options.pauseMs ?? 1000;    // this much quiet ends what you said
-    this.minSpeechMs = options.minSpeechMs ?? 350;  // shorter sounds are a cough or a click
+    this.minSpeechMs = options.minSpeechMs ?? 250;  // shorter is a click; a quick "ya" or "stop" is about 300
     this.maxMs = options.maxMs ?? 30000;        // a very long stretch is sent anyway
     this.leadInMs = options.leadInMs ?? 300;
     this.checkMs = options.checkMs ?? 0;        // report a pause this long too (0: don't)
@@ -28,6 +31,8 @@ class SpeechDetector {
     this.quietMs = 0;
     this.totalMs = 0;
     this.reported = false;
+    this.levels = [];
+    this.loudest = 0;
     this.pauseId += 1;
   }
 
@@ -40,7 +45,21 @@ class SpeechDetector {
     return Math.sqrt(sum / Math.max(1, frame.length));
   }
 
-  onThreshold() { return Math.max(0.012, this.floor * 3.5); }
+  // Is the room louder than thought? The quietest moment of the last seconds of a stretch
+  // says so when even that counts as talk. Returns the new noise level, or 0.
+  risenFloor(level, ms) {
+    this.levels.push(level);
+    if (this.levels.length * ms < ROOM_MS) return 0;
+    let lowest = Infinity;
+    for (let i = 2; i < this.levels.length; i += 1) lowest = Math.min(lowest, (this.levels[i] + this.levels[i - 1] + this.levels[i - 2]) / 3);
+    this.levels.shift();
+    return lowest > this.offThreshold() ? lowest : 0;
+  }
+
+  // How loud talking over her has to be.
+  static overHer(floor) { return Math.max(0.05, Math.min(floor * 8, floor + 0.07)); }
+
+  onThreshold() { return Math.max(0.012, Math.min(this.floor * 3.5, this.floor + 0.035)); }
   offThreshold() { return Math.max(0.008, this.floor * 2); }
 
   // Feed one frame of samples. Returns null, {event: "start"}, or
@@ -72,6 +91,13 @@ class SpeechDetector {
     }
     this.frames.push(frame);
     this.totalMs += ms;
+    this.loudest = Math.max(this.loudest, level);
+    const risen = this.risenFloor(level, ms);
+    if (risen) {
+      this.floor = risen;
+      // Nothing in it stood out from the room: not talk at all.
+      if (this.loudest < this.onThreshold()) { this.reset(); return null; }
+    }
     if (level > this.offThreshold()) {
       this.speechMs += ms + this.quietMs;
       if (this.quietMs) { this.pauseId += 1; this.reported = false; }
@@ -102,14 +128,18 @@ const NUMBER_WORDS = new Set(("zero oh one two three four five six seven eight n
   + "seventeen eighteen nineteen twenty thirty forty fifty sixty seventy eighty ninety hundred thousand million billion point decimal niner "
   + "nol kosong satu dua tiga empat lima enam tujuh delapan sembilan sepuluh sebelas belas puluh ratus seratus ribu seribu juta miliar koma titik").split(" "));
 const JOINING_WORDS = new Set(("and or but so because if when while that which the a an to of for with from in on at by my your is are was um uh er "
-  + "dan atau tapi tetapi karena kalau jika ketika bahwa yang untuk dengan dari di ke pada adalah para seorang sebuah eh anu").split(" "));
+  + "about between into than through without near until since during "
+  + "dan atau tapi tetapi karena kalau jika ketika bahwa yang untuk dengan dari di ke pada adalah para seorang sebuah eh anu "
+  + "tentang antara seperti sampai tanpa dalam oleh mau ingin akan").split(" "));
+// Said while working out the rest.
+const THINKING = /(^|\s)(let me (think|see)|give me a (second|moment|minute)|hold on|hang on|one (second|moment)|(okay|ok|well|anyway) so|kalau begitu|coba saya (pikir|lihat)|sebentar|tunggu( sebentar)?)$/;
 
 // The words so far say to wait the full pause, however finished they sounded: figures are
 // often read out in groups ("four five, two..."), and one word alone is often just her name.
 function soundsUnfinished(text) {
   if (/(,|\u2026|\.\.\.|-)\s*$/.test(text)) return true;
   const words = String(text || "").toLowerCase().replace(/[^\p{L}\p{N}' ]+/gu, " ").trim().split(/\s+/);
-  if (words.length < 2 || JOINING_WORDS.has(words[words.length - 1])) return true;
+  if (words.length < 2 || JOINING_WORDS.has(words[words.length - 1]) || THINKING.test(words.join(" "))) return true;
   return words.slice(-4).some((word) => /\p{N}/u.test(word) || NUMBER_WORDS.has(word));
 }
 
@@ -152,6 +182,8 @@ class TurnWatch {
 const TALK_CHUNK_MS = 120;   // sound is sent to the talk-over model in pieces this long
 const TALK_KEEP_MS = 1600;   // what you said while it was deciding, handed on when she stops
 const TALK_SETTLE_MS = 600;  // her first moments: often the end of your own sentence
+const TALK_SHORT_MS = 800;   // longer than this is no "yeah" or "okay" any more
+const TALK_SAID_MS = 2000;   // real words this recently: the next bit of talking is the same interruption
 const TALK_LATE_MS = 1000;   // an answer this slow is no use: go by loudness instead
 
 // Her own voice as samples, so the model can tell it from yours in the microphone.
@@ -187,15 +219,30 @@ class HerVoice {
 // Said on its own, one of these stops her: too short for the model to be sure of.
 const HOLD_ON = new Set(["stop", "stop it", "stop talking", "wait", "wait a minute", "wait a second", "hold on", "hang on", "pause", "enough", "that's enough", "quiet", "be quiet",
   "berhenti", "stop dulu", "tunggu", "tunggu dulu", "tunggu sebentar", "sebentar", "cukup", "sudah cukup", "diam"]);
+// "Wait a second. Wait a second." is "wait a second": people repeat themselves, and whisper does on short sounds.
+function saidOnce(words) {
+  for (let size = 1; size <= words.length / 2; size += 1) {
+    if (words.every((word, at) => word === words[at % size])) return words.slice(0, size);
+  }
+  return words;
+}
 function isHoldOn(text) {
   const plain = String(text || "").toLowerCase().replace(/\u2019/g, "'").replace(/[^a-z' ]+/g, " ").replace(/\b(please|sam|hey|okay|ok|no|tolong)\b/g, " ").replace(/\s+/g, " ").trim();
-  const words = plain.split(" ");
-  // "Stop, stop, stop" and "wait wait" too.
-  return HOLD_ON.has(plain) || (words.length > 1 && words.every((word) => word === words[0]) && HOLD_ON.has(words[0]));
+  return HOLD_ON.has(saidOnce(plain.split(" ")).join(" "));
+}
+
+// Listening along, not cutting in. Whisper's usual guesses for a hum count too.
+const LISTENING = new Set(("yeah yes yep yup ya iya iyaa mm mmm mhm mmhm mmhmm hm hmm hmmm uh huh uhhuh ah aha oh ooh wow okay ok oke right sure really exactly true good great nice cool "
+  + "perfect absolutely definitely got it i see of course interesting baik betul benar begitu gitu bagus siap tentu oh he eh heeh").split(" "));
+function isListening(text) {
+  const words = String(text || "").toLowerCase().replace(/[^a-z ]+/g, " ").trim().split(/\s+/).filter(Boolean);
+  return words.length > 0 && saidOnce(words).length <= 5 && words.every((word) => LISTENING.has(word));
 }
 
 // While she talks: sends both voices to the talk-over model and stops her when it hears a
-// real interruption, or when a short loud sound turns out to be "stop" or "wait". If the
+// real interruption, or when a short loud sound turns out to be "stop" or "wait". A clear
+// "okay" can sound like an interruption, so what the model stops for has to go on for a
+// moment, or turn out to be more than a listening word. If the
 // model fails or is slow, working turns false and the ordinary loudness rule takes over
 // until her next answer.
 class TalkOver {
@@ -215,6 +262,8 @@ class TalkOver {
     this.asking = false;
     this.mic = []; this.her = []; this.recent = [];
     this.word = null;
+    this.hearing = null;
+    this.saidAt = -Infinity;  // when a short sound last turned out to be real words
     this.loudRun = 0;
   }
 
@@ -225,6 +274,7 @@ class TalkOver {
     this.recent.push(frame);
     while (this.recent.length * ms > TALK_KEEP_MS) this.recent.shift();
     this.listenForWord(frame, floor, ms);
+    if (this.hearing?.cutting && this.now() - this.hearing.since > TALK_LATE_MS) { this.stop(this.recent.slice()); return; }
     if (this.asking) { if (this.now() - this.askedAt > TALK_LATE_MS) this.working = false; return; }
     if (this.mic.length * ms >= TALK_CHUNK_MS) this.send(this.turn);
   }
@@ -243,29 +293,43 @@ class TalkOver {
       const result = await this.ask(new Blob([pair]), start);
       if (turn !== this.turn || !this.working) return;
       this.asking = false;
-      if (result.stop) this.stop(this.recent.slice());
+      if (!result.stop) return;
+      const sound = this.word || this.hearing;
+      if (this.now() - this.saidAt < TALK_SAID_MS || sound?.ms >= TALK_SHORT_MS) this.stop(this.recent.slice());
+      else if (sound) sound.cutting = true;  // wait for more of it, or for the word
+      // Nothing louder than the room: a television, or an "okay" already let go.
     } catch (error) { if (turn === this.turn) this.working = false; }
   }
 
   listenForWord(frame, floor, ms) {
-    const level = SpeechDetector.rms(frame), loud = Math.max(0.05, floor * 8);
+    const level = SpeechDetector.rms(frame), loud = SpeechDetector.overHer(floor);
     if (!this.word) {
       this.loudRun = level > loud ? this.loudRun + 1 : 0;
-      if (this.loudRun >= 2 && this.now() - this.startedAt > TALK_SETTLE_MS) this.word = { frames: this.recent.slice(-6), quiet: 0 };
+      if (this.loudRun >= 2 && this.now() - this.startedAt > TALK_SETTLE_MS) this.word = { frames: this.recent.slice(-6), quiet: 0, ms: 2 * ms };
       return;
     }
     const word = this.word;
     word.frames.push(frame);
-    word.quiet = level > loud / 3 ? 0 : word.quiet + ms;
+    word.quiet = level > Math.max(loud / 3, floor * 1.5) ? 0 : word.quiet + ms;
+    if (!word.quiet) word.ms += ms;
+    if (word.cutting && word.ms >= TALK_SHORT_MS) { this.word = null; this.stop(this.recent.slice()); return; }
     if (word.frames.length * ms > 2000) word.long = true;  // a sentence: the model's to judge
     if (word.long) word.frames = [];
     if (word.quiet < 250) return;
     this.word = null;
     this.loudRun = 0;
-    if (word.long || this.hearing) return;
+    if (word.long || this.hearing) { if (word.cutting) this.stop(this.recent.slice()); return; }
     const turn = this.turn;
-    this.hearing = true;
-    this.hear(word.frames).then((text) => { if (turn === this.turn && isHoldOn(text)) this.stop([], text); }).catch(() => {}).finally(() => { this.hearing = false; });
+    this.hearing = word;
+    word.since = this.now();
+    this.hear(word.frames).catch(() => null).then((text) => {
+      if (turn !== this.turn) return;
+      this.hearing = null;
+      if (isHoldOn(text)) { this.stop([], text); return; }
+      if (text !== null && (isListening(text) || likelyNoise(text, word.ms))) return;
+      if (text !== null) this.saidAt = this.now();
+      if (word.cutting) this.stop(this.recent.slice());
+    });
   }
 }
 
@@ -299,4 +363,4 @@ function takeSentences(text) {
   return [out, text.slice(used)];
 }
 
-if (typeof module !== "undefined") module.exports = { TURN_CHECK_MS, SpeechDetector, TurnWatch, TalkOver, HerVoice, isHoldOn, soundsUnfinished, likelyNoise, isStopPhrase, takeSentences };
+if (typeof module !== "undefined") module.exports = { TURN_CHECK_MS, SpeechDetector, TurnWatch, TalkOver, HerVoice, isHoldOn, isListening, soundsUnfinished, likelyNoise, isStopPhrase, takeSentences };

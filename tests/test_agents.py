@@ -406,3 +406,13 @@ def test_refusals_with_real_steps_between_them_do_not_end_the_turn(parts, worksp
     history = _finish(make_team(parts, client), run)
     assert history[-1]["content"] == "done"
     assert not any("tools are now off" in str(call["messages"][-1]["content"]) for call in client.calls)
+
+def test_remembered_facts_are_used_only_when_they_bear_on_the_question():
+    # Found overnight: "My dog died this morning" was kept for every chat, then came back in an unrelated
+    # answer about backups. Passing events stay in the chat, and kept facts are used only when relevant.
+    from axiom_ai_engine.agents import TOOL_SPECS, memory_block
+
+    block = memory_block("- The person's colleague Kelsea: spelled K-E-L-S-E-A.", "")
+    assert "only when it bears on what the person is asking now" in block
+    assert "never bring one up otherwise" in block
+    assert "passing feeling" in TOOL_SPECS["remember"]["description"]

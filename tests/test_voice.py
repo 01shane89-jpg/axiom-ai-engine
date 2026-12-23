@@ -300,6 +300,22 @@ def test_transcribe_route_hears_a_short_unsure_clip_in_the_chats_language(app, m
     assert services.spoken_language["c1"] == "id" and services.turn_language["c1"] == "id"
     status, data, _ = call(server, "POST", "/api/voice/transcribe?conversation=c1", make_wav(), kind="audio/wav")
     assert json.loads(data)["text"] == "Ya!" and asked == [None, None, "id"] and services.turn_language["c1"] == "id"
+    # A word said over her is heard the same way, but changes nothing about the chat.
+    services.spoken_language["c1"], services.turn_language["c1"] = "id", "en"
+    status, data, _ = call(server, "POST", "/api/voice/transcribe?conversation=c1&aside=1", make_wav(), kind="audio/wav")
+    assert json.loads(data)["text"] == "Ya!" and services.spoken_language["c1"] == "id" and services.turn_language["c1"] == "en"
+
+
+def test_a_short_sound_whisper_loops_on_is_written_once():
+    from axiom_ai_engine.voice import said_once
+
+    assert said_once("Right. Right. Right. Right. Right. Right. Right. Right. Right. Right.", 0.9) == "Right."
+    assert said_once("Wait a second. Wait a second. Wait a second. Wait a second.", 1.2) == "Wait a second."
+    assert said_once("Get your house. Get your house.", 1.07) == "Get your house."
+    assert said_once("Stop, stop, stop.", 1.2) == "Stop, stop, stop."
+    assert said_once("No, no, no, no, no.", 2.0) == "No, no, no, no, no."
+    assert said_once("Open the map and show me the ships near Taiwan.", 1.0) == "Open the map and show me the ships near Taiwan."
+    assert said_once("", 0.0) == ""
 
 
 def test_feedback_labels_keep_the_main_voice_in_an_indonesian_chat():

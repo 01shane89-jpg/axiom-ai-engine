@@ -253,6 +253,24 @@ def audio_context(seconds: float, fast: bool) -> int:
     return 0
 
 
+# Loops measured 23 Dec 2026 with large-v3-turbo and the short window: "Get your house. Get your
+# house." for 1.07 s of sound (5.6 words a second). People talk at about 2 to 4.
+FASTEST_WORDS_PER_SECOND = 4
+
+
+def said_once(text: str, seconds: float) -> str:
+    """On a short sound whisper can loop: "Right. Right. Right. ..." ten times over. Words that
+    repeat faster than people talk are kept once; "stop, stop, stop" at a human speed stays."""
+    words = text.split()
+    if len(words) <= FASTEST_WORDS_PER_SECOND * max(seconds, 0.5):
+        return text
+    plain = [re.sub(r"\W+", "", word).lower() for word in words]
+    for size in range(1, len(words) // 2 + 1):
+        if all(word == plain[at % size] for at, word in enumerate(plain)):
+            return " ".join(words[:size])
+    return text
+
+
 def speech_hint(memory: str, limit: int = 600) -> str:
     """Remembered facts as a hint for speech recognition. Whisper copies the spelling of
     words it sees in its prompt, so names come out the way the person wrote them. Only
@@ -397,7 +415,7 @@ class SpeechToText:
         text = str((payload or {}).get("text") or "") if isinstance(payload, dict) else ""
         # whisper marks silence and noise like "[BLANK_AUDIO]" or "(wind blowing)".
         text = re.sub(r"\[[A-Z_ ]+\]|\((?:[a-z ]+)\)", " ", text)
-        text = re.sub(r"\s+", " ", text).strip()
+        text = said_once(re.sub(r"\s+", " ", text).strip(), info["seconds"])
         heard, sure = heard_language(payload if isinstance(payload, dict) else {})
         return {"text": text, "seconds": info["seconds"], "took": round(time.monotonic() - started, 2), "language": language or heard, "language_p": None if language else sure}
 

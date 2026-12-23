@@ -191,3 +191,21 @@ def test_working_moves_and_tap_points(app, tmp_path):  # noqa: F811
         assert call(server, "GET", "/api/avatar/mouths")[1]["mouths"] is None
     script = request(server, "GET", "/sam.js", token=False)[1].decode()
     assert "pickWork()" in script and "clipTaps(box, ratio)" in script
+
+
+def test_mouth_tracks_take_nose_height_and_colour_gain(app):  # noqa: F811
+    server, services, *_ = app
+    folder = services.avatar.folder
+    folder.mkdir(parents=True, exist_ok=True)
+    frames = [[360, 250, 40, 0, 0.31], [360, 251, 40, 1, 0.22]]
+    (folder / "mouths.json").write_text(json.dumps({"head": [661, 615, 134], "clips": {
+        "sit": {"fps": 16, "frames": frames, "gain": [1.21, 1.09, 1.11]}}}))
+    sit = call(server, "GET", "/api/avatar/mouths")[1]["mouths"]["clips"]["sit"]
+    assert sit["frames"][1][4] == 0.22 and sit["gain"] == [1.21, 1.09, 1.11]
+    # A nose height or gain out of range makes the whole file unused.
+    for bad in ({"frames": [[360, 250, 40, 0, -1]]}, {"frames": [[360, 250, 40, 0]], "gain": [9, 1, 1]},
+                {"frames": [[360, 250, 40, 0]], "gain": [1, 1]}):
+        (folder / "mouths.json").write_text(json.dumps({"head": [661, 615, 134], "clips": {"sit": {"fps": 16, **bad}}}))
+        assert call(server, "GET", "/api/avatar/mouths")[1]["mouths"] is None
+    script = request(server, "GET", "/sam.js", token=False)[1].decode()
+    assert "reachUp(nose)" in script and "NOSE_GAP = 0.02" in script

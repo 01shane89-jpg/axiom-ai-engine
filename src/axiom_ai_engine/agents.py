@@ -137,7 +137,8 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
             "Call it straight away whenever the person corrects you or tells you something to keep. Write the fact so it "
             "makes sense on its own later: say who or what it is and how it relates to the person, not just the spelling. "
             "scope 'always' keeps it for every chat (people in the person's life, facts about them, lasting preferences); "
-            "'chat' keeps it only for this chat (details of the current task)."
+            "'chat' keeps it only for this chat (details of the current task). Something that happened today or a passing feeling "
+            "(a loss, an illness, a bad day) is 'chat', and isn't kept at all unless the person asks you to keep it."
         ),
         "parameters": {"type": "object", "properties": {"fact": {"type": "string", "description": "One short line that stands alone, e.g. \"The person's colleague Kelsea: spelled K-E-L-S-E-A, not Kelsey.\""}, "scope": {"type": "string", "enum": ["chat", "always"]}}, "required": ["fact"]},
     },
@@ -1374,7 +1375,8 @@ def memory_block(always: str, chat: str) -> str:
     """Remembered facts, put in the lead's instructions on every turn."""
     if not (always or chat):
         return ""
-    parts = ["\n\nThings to remember. The person told you these; follow them exactly, including how names are spelled:"]
+    parts = ["\n\nThings to remember. The person told you these; follow them exactly, including how names are spelled. "
+             "Use one only when it bears on what the person is asking now; never bring one up otherwise:"]
     if always:
         parts.append("About the person and every chat:\n" + always)
     if chat:
