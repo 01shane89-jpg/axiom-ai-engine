@@ -112,6 +112,26 @@ Set it up once in **Settings > Voice**:
   answer stops it" must be on as well. It runs on the processor and needs `onnxruntime`. It does
   nothing for the Windows voices, and goes back to loudness whenever anything goes wrong.
 
+## Courses: let Sam teach
+
+The Courses button in the left strip lets Sam take one person through written lessons, one short step at a
+time. Say "start onboarding with Dana", or pick the course and the name there.
+
+- **The written text stays as written.** The app shows each step word for word, marks the multiple-choice
+  questions and keeps the learner's place. That part works even when the chat model isn't running.
+- **The model only helps.** It answers a learner's questions from the course's own text, and comments on
+  written answers. While it teaches it has no tools, no memory, no vault and no folders.
+- **People sign lessons off.** Sam records what was finished, which questions were right first time, what was
+  skipped and what was asked. You press Sign off in the Courses list. Ask "how is Dana doing with onboarding"
+  to hear it.
+- **Outlines aren't taught.** A lesson marked as not written is named and skipped.
+- There is no sign-in between learners: anyone at this computer can continue anyone's course, and the
+  Courses list shows everyone's answers.
+
+A course is one `.json` file in the `courses` folder of your data folder, with its pictures beside it in
+`<course id>.pictures`. The format is described at the top of `src/axiom_ai_engine/courses.py`. A file with a
+mistake isn't loaded, and the Courses list says what is wrong and where. No course comes with the app.
+
 ## Your whole computer (off by default)
 
 Instead of adding folders one by one you can switch on **Settings > This computer**. She can then

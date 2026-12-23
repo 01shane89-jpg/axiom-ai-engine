@@ -25,7 +25,7 @@ from typing import Any, Callable
 from urllib.parse import parse_qs, urlsplit
 
 from . import APP_NAME, __version__
-from .agents import SCREEN_STEPS, AgentTeam, Run, lead_system, memory_block, rules_block, run_turn
+from .agents import SCREEN_STEPS, AgentTeam, DraftStream, Run, lead_system, memory_block, rules_block, run_turn
 from .brain import FileIndex
 from .audit import AuditLog
 from .commands import CommandRunner
@@ -48,6 +48,7 @@ from .hardware import detect
 from .jobs import GpuArbiter, Handler, JobError, JobQueue
 from .llm import ChatClient, LLMError
 from .plugins import PluginBroker, PluginError
+from .courses import COURSE_LINK, CourseDesk, CourseError, courses_line
 from .skills import SkillError, SkillLibrary
 from .models import ModelError, ModelLibrary, default_search_folders, find_gguf_files, find_llama_server
 from .evals import EvalError, EvalRunner, EvalCase, load_tests
@@ -63,6 +64,7 @@ STATIC_FILES = {
     "/vad.js": ("vad.js", "text/javascript; charset=utf-8"),
     "/avatar.js": ("avatar.js", "text/javascript; charset=utf-8"),
     "/claude.js": ("claude.js", "text/javascript; charset=utf-8"),
+    "/courses.js": ("courses.js", "text/javascript; charset=utf-8"),
     "/sealed.js": ("sealed.js", "text/javascript; charset=utf-8"),
     "/sam.js": ("sam.js", "text/javascript; charset=utf-8"),
     "/assist.html": ("assist.html", "text/html; charset=utf-8"),
@@ -174,6 +176,7 @@ class Services:
         self.brain = FileIndex(home, self.folders, vault)
         self.library = ModelLibrary(home)
         self.skills = SkillLibrary(home)
+        self.courses = CourseDesk(home)
         self.plugins = PluginBroker(home)
         self.engine = EngineManager(home, self.library)
         self.model_key = ModelKey(home)
@@ -302,7 +305,7 @@ class Services:
     def instructions(self, conversation_id: str = "") -> str:
         """Rules plus remembered facts, added to the lead's instructions on every turn."""
         chat = self.conversations.memory(conversation_id) if conversation_id else ""
-        return rules_block(self.rules()) + memory_block(self.memory.load(), chat)
+        return rules_block(self.rules()) + memory_block(self.memory.load(), chat) + courses_line(self.courses.load()[0])
 
     def make_team(self, client: ChatClient, settings: dict[str, Any], remember: Callable[[str, str], str] | None, *, read_only: bool = False, skills: Any = None, assist: bool = False, screen: bool = True) -> AgentTeam:
         return AgentTeam(client=client, folders=self.folders, files=self.files, commands=self.commands, audit=self.audit, settings=settings, skills=skills or self.skills, plugins=self.plugins, remember=remember, brain=self.brain, read_only=read_only, claude=self.claude, desktop=self.desktop if assist else None, private_client=lambda: self.private_client(settings),
@@ -611,6 +614,11 @@ class Services:
         if len(text) > 100_000:
             raise ApiError(400, "That message is too long.")
         conversation = self.conversations.get(conversation_id)
+        if not conversation.get("safe") and not self.guard.locked():
+            # A course runs on its written text: it needs the model only for questions.
+            taught = self._course_turn(conversation, text, voice)
+            if taught is not None:
+                return taught
         if self.engine.status()["state"] == "paused" and not self.remote.up():
             raise ApiError(409, "The graphics card is busy with a job (see Jobs). Chat comes back when it finishes.")
         if not self.chat_ready():
@@ -659,6 +667,85 @@ class Services:
         thread = threading.Thread(target=run_turn, args=(team, run, list(conversation.get("history") or []), text, on_done), kwargs={"voice": voice, "memory": memory, "passages": passages, "skills": self.skills_for(text), "language": language, "exact_note": self.skills.exact_note(text, [str(item.get("content") or "") for item in conversation.get("history") or [] if item.get("role") == "user"]), "quote_check": self.skills.exact_check(text)}, daemon=True)
         thread.start()
         return run
+
+    def _course_turn(self, conversation: dict[str, Any], text: str, voice: bool) -> Run | None:
+        """One message of a course (courses.py), or None when it isn't one. The model gets no
+        tools, memory, rules, folders or vault here, only the course's own text."""
+        conversation_id = conversation["id"]
+        history = list(conversation.get("history") or [])
+        run = Run(conversation_id)
+        with self._lock:
+            active = self.active_by_conversation.get(conversation_id)
+            if active and not self.runs[active].done:
+                return None  # start_chat gives the usual "still working" answer
+            settings = self.settings.load()
+            reply = self.courses.handle(conversation.get("course"), text, history, settings.get("assistant_name") or "Sam")
+            if reply is None:
+                return None
+            self.runs[run.id] = run
+            self.active_by_conversation[conversation_id] = run.id
+        run.private = bool(conversation.get("private"))
+        run.packets = bool(conversation.get("packets"))
+        run.asked = text
+        self.last_activity = time.monotonic()
+        self.selfcheck.give_way()
+        if voice:
+            self.speaking_language = self.turn_language.pop(conversation_id, None) or self.spoken_language.get(conversation_id)
+        self.audit.record("turn_started", run_id=run.id, conversation_id=conversation_id, chars=len(text), voice=voice, course=True)
+
+        def work() -> None:
+            run.emit("started")
+            answer = ""
+            try:
+                if reply.ask is not None:
+                    answer = self._course_answer(run, reply.ask, settings) or reply.fallback
+                run.final = "\n\n".join(part for part in (answer, reply.text) if part)
+                if answer:
+                    # The spoken answer follows the drafts, so the last one holds everything.
+                    run.emit("draft", agent="lead", text=run.final)
+                links = sorted(set(COURSE_LINK.findall(reply.text)))
+                if links:  # the course file's own; a link in the model's answer stays plain text
+                    run.emit("links", urls=links)
+                if reply.picture:
+                    run.emit("picture", **reply.picture)
+                if reply.choices:
+                    run.emit("choices", choices=reply.choices)
+                run.emit("final", text=run.final)
+                events = [event for event in run.events if event["type"] in ("links", "picture", "choices")]
+                turn = {"run_id": run.id, "user": text, "final": run.final, "events": events, "course": True}
+                new_history = [*history, {"role": "user", "content": text}, {"role": "assistant", "content": run.final}]
+                self.conversations.save_turn(conversation_id, turn, _compact_history(new_history), course=reply.session)
+                self.audit.record("turn_finished", run_id=run.id, conversation_id=conversation_id, stopped=run.stop.is_set(), course=True)
+            except Exception as error:  # the turn must always end cleanly for the person
+                run.emit("error", text=f"Something went wrong inside the app ({error.__class__.__name__}). Your place in the course is saved.")
+            finally:
+                with run._cond:
+                    run.done = True
+                    run._cond.notify_all()
+                run.emit("done")
+
+        threading.Thread(target=work, name="course-turn", daemon=True).start()
+        return run
+
+    def _course_answer(self, run: Run, messages: list[dict[str, str]], settings: dict[str, Any]) -> str:
+        """The model's answer to a learner, streamed. "" when the model can't answer now."""
+        if not self.chat_ready() or (self.engine.status()["state"] == "paused" and not self.remote.up()):
+            return ""
+        stream = DraftStream(run, "lead")
+
+        def on_text(piece: str) -> None:
+            if run.stop.is_set():
+                raise LLMError("stopped")
+            stream.add(piece)
+
+        try:
+            client = self.private_client(settings) if run.private else self.model_client(settings)
+            return str(client.chat(messages, on_text=on_text).get("content") or "").strip()
+        except LLMError:
+            if run.stop.is_set():
+                return "".join(stream.parts).strip()
+            stream.finish(cleared=True)
+            return ""
 
     def _start_safe_turn(self, run: Run, conversation: dict[str, Any], text: str, client: Any, settings: dict[str, Any], voice: bool) -> Run:
         """Safe mode: no tools, no streaming; the answer is checked before it is shown."""
@@ -1108,6 +1195,42 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
             return {"url": url, "models": list_external_models(url, services.model_key.get())}
         except EngineError as error:
             raise ApiError(400, str(error)) from error
+
+    # ---- courses Sam can teach (courses.py) ----------------------------------------
+    @route("GET", "/api/courses")
+    def courses_list(body: dict, query: dict) -> Any:
+        return services.courses.summary()
+
+    @route("POST", "/api/courses/start")
+    def course_start(body: dict, query: dict) -> Any:
+        """A new chat that teaches this course to this learner, from where they stopped."""
+        try:
+            course = services.courses.course(str(body.get("course") or ""))
+            session = services.courses.begin(course["id"], str(body.get("learner") or ""), str(body.get("lesson") or ""))
+        except CourseError as error:
+            raise ApiError(400, str(error)) from error
+        name = next(learner["name"] for learner in services.courses.learners() if learner["key"] == session["learner"])
+        conversation = services.conversations.create()
+        services.audit.record("course_started", conversation_id=conversation["id"], course=course["id"])
+        return services.conversations.set_course(conversation["id"], session, f"{course['title']}: {name}")
+
+    @route("POST", "/api/courses/sign-off")
+    def course_sign_off(body: dict, query: dict) -> Any:
+        """The owner signs a finished lesson off, from the page. Sam has no way to do this."""
+        try:
+            record = services.courses.sign_off(str(body.get("learner") or ""), str(body.get("course") or ""), str(body.get("lesson") or ""), str(body.get("note") or ""))
+        except CourseError as error:
+            raise ApiError(400, str(error)) from error
+        services.audit.record("course_signed_off", course=str(body.get("course") or ""), lesson=str(body.get("lesson") or ""))
+        return record
+
+    @route("GET", r"/api/courses/(?P<course_id>[a-z0-9][a-z0-9-]{0,39})/pictures/(?P<name>[A-Za-z0-9_-]{1,81}\.(?:png|jpg))")
+    def course_picture(body: dict, query: dict, course_id: str, name: str) -> Any:
+        try:
+            data, kind = services.courses.picture(course_id, name)
+        except CourseError as error:
+            raise ApiError(404, str(error)) from error
+        return RawResponse(data, kind)
 
     @route("GET", "/api/extensions")
     def extensions(body: dict, query: dict) -> Any:
