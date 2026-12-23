@@ -944,7 +944,7 @@ async function pollJobs() {
 }
 
 // ---- settings ------------------------------------------------------------------
-const NUMBER_FIELDS = ["context_size", "gpu_layers", "cpu_moe_layers", "parallel_agents", "auto_explore_after", "max_steps_per_turn", "temperature", "max_output_tokens"];
+const NUMBER_FIELDS = ["context_size", "gpu_layers", "cpu_moe_layers", "parallel_agents", "max_steps_per_turn", "temperature", "max_output_tokens"];
 
 function fillSettings() {
   const settings = state.data.settings;
