@@ -25,6 +25,11 @@ def detect_injection_signals(text: str) -> list[str]:
     return [name for name, pattern in INJECTION_PATTERNS if pattern.search(sample)]
 
 
+# Goes with every text read on her own website (desktop.own_site). The way to another
+# computer's model refuses anything that carries it (remote.FallbackClient), whatever sent it.
+KEEP_HERE = "kept-on-this-computer/9c41e7"
+
+
 def wrap_untrusted(source: str, text: str) -> tuple[str, list[str]]:
     """Return the text inside a labelled envelope, plus any warning signals found."""
 

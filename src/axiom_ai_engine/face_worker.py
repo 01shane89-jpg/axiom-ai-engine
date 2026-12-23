@@ -139,6 +139,11 @@ def main(live_dir: str) -> int:
                     if cancel.is_set():
                         continue
                     sam.begin(lambda i, jpg, c=cancel: on_frame(i, jpg, c))
+                elif kind == "M":
+                    # Her mood for the next piece. Older runtimes have no set_mood: ignore.
+                    if not cancel.is_set() and sam.open and hasattr(sam, "set_mood"):
+                        mood = json.loads(data or b"{}")
+                        sam.set_mood(str(mood.get("mood", "neutral")), float(mood.get("strength", 0)), int(mood.get("start", 0)), int(mood.get("frames", 0)))
                 elif kind == "P":
                     if cancel.is_set() or not sam.open:
                         continue
@@ -187,7 +192,7 @@ def main(live_dir: str) -> int:
                 except Exception:  # noqa: BLE001
                     traceback.print_exc()
                 work.put(("F", b""))
-        elif kind in ("P", "F"):
+        elif kind in ("M", "P", "F"):
             work.put((kind, data))
 
 

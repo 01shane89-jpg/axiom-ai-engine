@@ -177,9 +177,10 @@ def test_matching_skill_is_handed_over_with_the_message(app, tmp_path):  # noqa:
 
     def ask(text):
         run_id = json.loads(request(server, "POST", f"/api/conversations/{chat['id']}/messages", {"text": text})[1])["run_id"]
-        for _ in range(50):
-            if json.loads(request(server, "GET", f"/api/runs/{run_id}/events?after=0&wait=1")[1])["done"]:
-                break
+        until = time.monotonic() + 20  # saving the chat comes before "done" and can take a moment
+        while not json.loads(request(server, "GET", f"/api/runs/{run_id}/events?after=0&wait=1")[1])["done"]:
+            assert time.monotonic() < until
+            time.sleep(0.02)
 
     # Switched off: not handed over.
     ask("Write a SITREP on the floods.")

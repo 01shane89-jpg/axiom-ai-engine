@@ -21,6 +21,8 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlsplit
 
+from .safety import KEEP_HERE
+
 CHECK_SECONDS = 30
 CONNECT_SECONDS = 1.5
 KEY_FILE = "model_key"
@@ -184,6 +186,11 @@ class RemoteModel:
         return {"state": self.state, "error": self.error, "model": self.model if self.state == "up" else "", "url": self.url}
 
 
+def must_stay(messages: list[dict[str, Any]]) -> bool:
+    """Does this hold text that may not leave this computer? (See safety.KEEP_HERE.)"""
+    return any(KEEP_HERE in str(item.get("content") or "") for item in messages)
+
+
 class FallbackClient:
     """Ask the other computer first. If it fails before any words arrive, mark it down
     and answer with this computer's model (when that one is running)."""
@@ -198,6 +205,12 @@ class FallbackClient:
     def chat(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None, on_text: Callable[[str], None] | None = None, **options: Any) -> dict[str, Any]:
         from .llm import LLMError
 
+        if must_stay(messages):  # callers use this computer's model for these; this is the last gate
+            here = self._fallback()
+            if here is None:
+                raise LLMError("this chat stays on this computer, and this computer's own model isn't running.")
+            self.used = "local"
+            return here.chat(messages, tools, on_text, **options)
         streamed = False
 
         def relay(text: str) -> None:
@@ -218,5 +231,5 @@ class FallbackClient:
 
     def prime(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None) -> None:
         prime = getattr(self.primary, "prime", None)
-        if prime is not None:
+        if prime is not None and not must_stay(messages):
             prime(messages, tools)
