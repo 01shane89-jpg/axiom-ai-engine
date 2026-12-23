@@ -200,7 +200,7 @@ def browser(tmp_path_factory):
             self.send_response(200)
             self.send_header("Content-Type", "text/html")
             self.end_headers()
-            self.wfile.write((PAGE if self.path == "/" else "<title>Two</title><p>second").encode())
+            self.wfile.write((PAGE if self.path == "/" else "<title>Two</title><nav><a href=/>Menu</a></nav><main><p>second</p></main>").encode())
 
         def log_message(self, *args): pass
 
@@ -243,7 +243,7 @@ def test_real_pages(browser):
     assert "Hello" not in do(do="read")["text"]
     do(do="press", control=named["Pop"])
     page = do(do="read")
-    assert page["title"] == "Two" and len(page["tabs"]) == 1
+    assert page["title"] == "Two" and page["text"] == "second" and page["controls"][0]["name"] == "Menu" and len(page["tabs"]) == 1
     assert do(do="press", control=named["Go"]) == {"error": "other_page"}  # not the page she read
     assert do(do="tab", tab="nope") == {"error": "no_tab"}
     do(do="tab", tab=page["tabs"][0]["id"])

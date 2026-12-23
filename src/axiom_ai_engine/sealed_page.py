@@ -65,10 +65,12 @@ LOOK = r"""
   const words = (limit, all) => {
     // What shows from the top of the window downwards, as far as it fits.
     const walk = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_TEXT);
+    // Menus and contents lists would use up the room for the article; their links are in the controls.
+    const aside = document.querySelector("main,article,[role=main]") ? "nav,aside,footer,[role=navigation],[role=contentinfo]" : "";
     let text = "", last = null;
     while (text.length < limit && walk.nextNode()) {
       const node = walk.currentNode, el = node.parentElement, words = clean(node.data);
-      if (!words || !el || /^(script|style|noscript|template|textarea)$/i.test(el.tagName) || !shows(el)) continue;
+      if (!words || !el || /^(script|style|noscript|template|textarea)$/i.test(el.tagName) || aside && el.closest(aside) || !shows(el)) continue;
       const range = document.createRange();
       range.selectNodeContents(node);
       if (!all && range.getBoundingClientRect().bottom <= 0) continue;
