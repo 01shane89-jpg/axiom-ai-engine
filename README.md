@@ -104,6 +104,14 @@ Set it up once in **Settings > Voice**:
   when the words end near a number, on a joining word ("and", "karena") or are a single word, when
   you start talking again, and whenever anything goes wrong.
 
+- **Smarter talking over, off by default:** any loud sound for a quarter second normally stops an
+  answer, so a "yeah" or a cough can cut it off. [Euphon VAD-R](https://huggingface.co/tetiai/euphon-vad-r)
+  (Apache-2.0) hears the microphone and the answer side by side and stops it for a real
+  interruption. "Stop", "wait", "tunggu" and the like, said on their own, stop it too. Download
+  `euphon-vad-r-int8.onnx` (10 MB), pick it in Settings > Voice and tick the box; "talking over an
+  answer stops it" must be on as well. It runs on the processor and needs `onnxruntime`. It does
+  nothing for the Windows voices, and goes back to loudness whenever anything goes wrong.
+
 ## Your whole computer (off by default)
 
 Instead of adding folders one by one you can switch on **Settings > This computer**. She can then

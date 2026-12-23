@@ -1421,8 +1421,8 @@ function transcribePath() {
   return state.conversationId ? `/api/voice/transcribe?conversation=${encodeURIComponent(state.conversationId)}` : "/api/voice/transcribe";
 }
 
-async function apiAudio(path, blob) {
-  const response = await fetch(path, { method: "POST", headers: { "X-Axiom-Token": TOKEN, "Content-Type": "audio/wav" }, body: blob });
+async function apiAudio(path, blob, kind = "audio/wav") {
+  const response = await fetch(path, { method: "POST", headers: { "X-Axiom-Token": TOKEN, "Content-Type": kind }, body: blob });
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(payload.error || `Request failed (${response.status})`);
   return payload;
@@ -1620,6 +1620,16 @@ async function startConversation() {
       live: () => convo.on && convo.detector === detector && convo.phase === "hearing" && !convo.muted,
     });
   }
+  convo.over = null;
+  if (settings.voice_smart_talkover && settings.voice_barge_in) {
+    const rate = convo.ctx.sampleRate;
+    convo.over = new TalkOver({
+      rate, downsample,
+      ask: (sound, start) => apiAudio(`/api/voice/talkover${start ? "?start=1" : ""}`, sound, "application/octet-stream"),
+      hear: async (frames) => (await apiAudio("/api/voice/transcribe", encodeWav(downsample(frames, rate), TARGET_RATE))).text,
+      stop: (frames) => { if (convo.on && convo.phase === "speaking") cutIn(frames, rate); },
+    });
+  }
   convo.source = convo.ctx.createMediaStreamSource(convo.stream);
   convo.node = convo.ctx.createScriptProcessor(2048, 1, 1);
   convo.node.onaudioprocess = (event) => onConvoAudio(new Float32Array(event.inputBuffer.getChannelData(0)), convo.ctx.sampleRate);
@@ -1640,9 +1650,17 @@ async function startConversation() {
   // Load the speech model now, so the first thing you say isn't slowed down.
   // Warm up speech recognition and have the model read this chat ahead of time.
   api("POST", "/api/voice/warm", state.conversationId ? { conversation_id: state.conversationId } : {}).then((status) => {
-    if (!status.turn_error || !convo.on) return;
-    convoBanner(`Smart Turn isn't working, so I'll wait the usual pause. ${status.turn_error}`);
-    convo.detector.checkMs = 0;
+    if (!convo.on) return;
+    const notes = [];
+    if (status.turn_error) {
+      notes.push(`Smart Turn isn't working, so I'll wait the usual pause. ${status.turn_error}`);
+      convo.detector.checkMs = 0;
+    }
+    if (status.talkover_error) {
+      notes.push(`The talk-over check isn't working, so any loud sound can stop me. ${status.talkover_error}`);
+      convo.over = null;
+    }
+    if (notes.length) convoBanner(notes.join(" "));
   }).catch((error) => alertInline(error.message));
 }
 
@@ -1653,7 +1671,7 @@ function stopConversation() {
   convo.source?.disconnect();
   convo.stream?.getTracks().forEach((track) => track.stop());
   convo.ctx?.close().catch(() => {});
-  convo.node = convo.source = convo.stream = convo.ctx = convo.detector = convo.watch = null;
+  convo.node = convo.source = convo.stream = convo.ctx = convo.detector = convo.watch = convo.over = null;
   convo.engineStart = null;
   convo.muted = false;
   showStage(false);
@@ -1677,18 +1695,29 @@ function onConvoAudio(frame, rate) {
     // her voice is really playing (not while the answer is still being prepared, when
     // the end of your own sentence or a noise used to cut her off before she began).
     if (!state.data?.settings?.voice_barge_in) return;
+    if (convo.over && voice.audio && !voice.audio.paused && voice.playingSince) {
+      if (convo.overSince !== voice.playingSince) { convo.overSince = voice.playingSince; convo.over.begin(); }
+      if (convo.over.working) { convo.loudRun = 0; convo.over.push(frame, convo.detector.floor); return; }
+    }
     if (!voice.audio || voice.audio.paused || !voice.playingSince || Date.now() - voice.playingSince < 600) { convo.loudRun = 0; return; }
     const loud = SpeechDetector.rms(frame) > Math.max(0.05, convo.detector.floor * 8);
     convo.loudRun = loud ? convo.loudRun + 1 : 0;
-    if (convo.loudRun >= 6) {
-      if (state.runId) { convo.cutRun = state.runId; api("POST", `/api/runs/${state.runId}/stop`).catch(() => {}); }
-      stopSpeaking();
-      resumeListening();
-      convo.ignoreUntil = 0;
-      convo.detector.push(frame, rate);
-    }
+    if (convo.loudRun >= 6) cutIn([frame], rate);
     return;
   }
+  listenTo(frame, rate);
+}
+
+// You talked over her: stop, and go on from what you have said so far.
+function cutIn(frames, rate) {
+  if (state.runId) { convo.cutRun = state.runId; api("POST", `/api/runs/${state.runId}/stop`).catch(() => {}); }
+  stopSpeaking();
+  resumeListening();
+  convo.ignoreUntil = 0;
+  for (const frame of frames) listenTo(frame, rate);
+}
+
+function listenTo(frame, rate) {
   if (convo.phase !== "listening" && convo.phase !== "hearing") return;
   const result = convo.detector.push(frame, rate);
   if (!result) return;
@@ -1774,6 +1803,7 @@ function stopSpeaking() {
   speechQueue.closed = true;
   speechQueue.wake?.();
   voice.audioDone?.();
+  convo.over?.end();
   AxiomSam.cancel();
   $("stop-speaking").hidden = true;
   if (convo.on && convo.phase === "speaking") resumeListening();
@@ -1797,6 +1827,7 @@ function playBlob(blob, faceStart = null) {
     if (voice.url) URL.revokeObjectURL(voice.url);
     voice.url = URL.createObjectURL(blob);
     voice.audio = new Audio(voice.url);
+    convo.over?.hers.follow(blob, voice.audio, convo.ctx);
     AxiomAvatar.follow(voice.audio);
     AxiomSam.follow(voice.audio, faceStart);
     voice.audio.addEventListener("playing", () => { if (!voice.playingSince) voice.playingSince = Date.now(); revealAnswers(); });
@@ -1980,8 +2011,8 @@ $("speak-toggle").addEventListener("click", async () => {
   } catch (error) { alertInline(error.message); }
 });
 
-const VOICE_TEXT_FIELDS = ["voice_stt_path", "voice_stt_model", "voice_language", "voice_piper_path", "voice_piper_model", "voice_indonesian_model", "voice_kokoro_model", "voice_kokoro_voices", "voice_kokoro_voice", "voice_voicea_python", "voice_voicea_folder", "voice_voicea_speaker", "voice_turn_model"];
-const VOICE_CHECK_FIELDS = ["voice_stt_gpu", "voice_auto_send", "voice_speak_replies", "voice_barge_in", "voice_voicea_gpu", "voice_fast_stt", "voice_smart_turn"];
+const VOICE_TEXT_FIELDS = ["voice_stt_path", "voice_stt_model", "voice_language", "voice_piper_path", "voice_piper_model", "voice_indonesian_model", "voice_kokoro_model", "voice_kokoro_voices", "voice_kokoro_voice", "voice_voicea_python", "voice_voicea_folder", "voice_voicea_speaker", "voice_turn_model", "voice_talkover_model"];
+const VOICE_CHECK_FIELDS = ["voice_stt_gpu", "voice_auto_send", "voice_speak_replies", "voice_barge_in", "voice_voicea_gpu", "voice_fast_stt", "voice_smart_turn", "voice_smart_talkover"];
 
 function fillSystemVoices(selected) {
   const select = $("voice_system_voice");

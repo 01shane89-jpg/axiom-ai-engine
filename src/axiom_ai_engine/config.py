@@ -125,6 +125,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # Conversation mode: answer sooner when a sentence clearly sounds finished (turn.py).
     "voice_smart_turn": False,
     "voice_turn_model": "",
+    "voice_smart_talkover": False,
+    "voice_talkover_model": "",
     # Conversation mode: talking over a spoken answer stops it and listens to you.
     "voice_barge_in": True,
     # ---- assist mode: the small window beside your work (see desktop.py) ----
@@ -151,8 +153,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "computer_keep_out": "",
 }
 
-VOICE_PATH_KEYS = ("voice_stt_path", "voice_stt_model", "voice_piper_path", "voice_piper_model", "voice_indonesian_model", "voice_kokoro_model", "voice_kokoro_voices", "voice_voicea_python", "voice_voicea_folder", "voice_turn_model")
-VOICE_BOOL_KEYS = ("voice_stt_gpu", "voice_speak_replies", "voice_auto_send", "voice_barge_in", "voice_voicea_gpu", "voice_fast_stt", "voice_smart_turn")
+VOICE_PATH_KEYS = ("voice_stt_path", "voice_stt_model", "voice_piper_path", "voice_piper_model", "voice_indonesian_model", "voice_kokoro_model", "voice_kokoro_voices", "voice_voicea_python", "voice_voicea_folder", "voice_turn_model", "voice_talkover_model")
+VOICE_BOOL_KEYS = ("voice_stt_gpu", "voice_speak_replies", "voice_auto_send", "voice_barge_in", "voice_voicea_gpu", "voice_fast_stt", "voice_smart_turn", "voice_smart_talkover")
 TTS_MODES = ("system", "piper", "kokoro", "voicea", "off")
 
 SETTING_LIMITS: dict[str, tuple[int, int]] = {
