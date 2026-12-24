@@ -46,6 +46,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from .agents import VOICE_RULES, DraftStream, Run, voice_note
 from .avatar import CLIPS, SLOTS
+from .closeup import FILES as CLOSEUP
 from .courses import CourseDesk, courses_line, shown_with
 from .face_live import gesture_for
 from .llm import LLMError
@@ -70,6 +71,7 @@ FILES = {
     "/avatar.js": ("avatar.js", "text/javascript; charset=utf-8"),
     "/vad.js": ("vad.js", "text/javascript; charset=utf-8"),
     "/door_talk.js": ("door_talk.js", "text/javascript; charset=utf-8"),
+    "/door_face.js": ("door_face.js", "text/javascript; charset=utf-8"),
     "/door_look.js": ("door_look.js", "text/javascript; charset=utf-8"),
     "/assist_core.js": ("assist_core.js", "text/javascript; charset=utf-8"),
     "/logo.png": ("logo.png", "image/png"),
@@ -184,10 +186,11 @@ class OwnerDesk:
 
     def look(self) -> dict[str, Any]:
         """How the assistant looks on the computer: which clips and pictures there are."""
-        return self.services.avatar.away(str(self.services.settings.load().get("avatar_body_pose") or "stand"))
+        full = self.services.avatar.away(str(self.services.settings.load().get("avatar_body_pose") or "stand"))
+        return {**full, "closeup": self.services.closeup.info()}
 
     def look_file(self, name: str) -> tuple[bytes, str]:
-        return self.services.avatar.away_file(name)
+        return self.services.closeup.file(name) if name in CLOSEUP else self.services.avatar.away_file(name)
 
     def run(self, run_id: str) -> Run:
         run = self.services.runs.get(run_id)
@@ -354,7 +357,7 @@ class MemberDesk:
         return self._speech.speak(text, self._held.get(chat_id))
 
     def look(self) -> dict[str, Any]:
-        return {"clips": [], "still": ""}  # the owner's own pictures
+        return {"clips": [], "still": "", "closeup": None}  # the owner's own pictures
 
     def look_file(self, name: str) -> tuple[bytes, str]:
         raise KeyError("That picture isn't there.")
@@ -515,7 +518,7 @@ ROUTES = [(method, re.compile(f"^{pattern}$"), name) for method, pattern, name i
     ("POST", "/api/chats/(?P<chat>c[0-9a-f]{12})/hear", "hear"),
     ("POST", "/api/chats/(?P<chat>c[0-9a-f]{12})/speak", "speak"),
     ("POST", "/api/talk", "talk"),
-    ("GET", f"/api/look/(?P<look>{'|'.join((*CLIPS, *SLOTS))})", "look"),
+    ("GET", f"/api/look/(?P<look>{'|'.join((*CLIPS, *SLOTS, *CLOSEUP))})", "look"),
     ("GET", "/api/runs/(?P<run>r[0-9a-f]{12})/events", "events"),
     ("POST", "/api/runs/(?P<run>r[0-9a-f]{12})/stop", "stop"),
     ("POST", "/api/runs/(?P<run>r[0-9a-f]{12})/approvals/(?P<approval>a[0-9a-f]{10})", "answer"),

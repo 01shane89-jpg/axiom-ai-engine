@@ -569,12 +569,30 @@ def looks(house):
 
 def test_owner_sees_the_look_chosen_on_the_computer(looks):
     server, services, _, owner, member = looks
-    assert owner.call("GET", "/api/me")[1]["look"] == {"clips": ["idle", "shift", "explain"], "still": "fullbody"}
+    assert owner.call("GET", "/api/me")[1]["look"] == {"clips": ["idle", "shift", "explain"], "still": "fullbody", "closeup": None}
     status, film = owner.call("GET", "/api/look/idle")
     assert (status, film, owner.last["Content-Type"]) == (200, MP4 + b"idle", "video/mp4")
     assert owner.call("GET", "/api/look/fullbody")[1] == PNG + b" all" and owner.last["Content-Type"] == "image/png"
     services.settings.update({"avatar_body_pose": "sit"})
     assert owner.call("GET", "/api/me")[1]["look"]["clips"] == ["sit", "sit-shift"]
+
+
+def test_owner_sees_the_closeup_when_there_is_one(looks):
+    server, services, _, owner, member = looks
+    assert owner.call("GET", "/api/look/closeup-still")[0] == 404
+    folder = services.closeup.folder
+    folder.mkdir()
+    for name, data in (("still.jpg", b"STILL"), ("idle.bin", b"IDLE"), ("closeup.json", b'{"box": [1, 2, 3, 4], "size": [5, 6], "look": "x"}')):
+        (folder / name).write_bytes(data)
+    assert owner.call("GET", "/api/me")[1]["look"]["closeup"] == {"box": [1, 2, 3, 4], "size": [5, 6], "talk": False}
+    assert owner.call("GET", "/api/look/closeup-still")[:2] == (200, b"STILL") and owner.last["Content-Type"] == "image/jpeg"
+    assert owner.call("GET", "/api/look/closeup-idle")[1] == b"IDLE"
+    assert owner.call("GET", "/api/look/closeup-talk")[0] == 404
+    for phone, status in ((member, 404), (Phone(services, OWNER), 401)):
+        assert phone.call("GET", "/api/look/closeup-still")[0] == status
+    assert member.call("GET", "/api/me")[1]["look"]["closeup"] is None
+    (folder / "closeup.json").write_text("not json", encoding="utf-8")
+    assert owner.call("GET", "/api/me")[1]["look"]["closeup"] is None and owner.call("GET", "/api/look/closeup-still")[0] == 404
 
 
 def test_a_kept_clip_still_needs_the_person_signed_in(looks):
@@ -592,8 +610,8 @@ def test_a_kept_clip_still_needs_the_person_signed_in(looks):
 
 def test_members_and_other_names_get_no_pictures(looks, monkeypatch):
     server, services, _, owner, member = looks
-    assert member.call("GET", "/api/me")[1]["look"] == {"clips": [], "still": ""}
-    for name in ("idle", "picture", "fullbody"):
+    assert member.call("GET", "/api/me")[1]["look"] == {"clips": [], "still": "", "closeup": None}
+    for name in ("idle", "picture", "fullbody", "closeup-still", "closeup-idle", "closeup-talk"):
         assert member.call("GET", f"/api/look/{name}")[0] == 404
     for name in ("work", "talk", "mouths", "mouths.json", "..%2fsettings", "../settings.json"):
         assert owner.call("GET", f"/api/look/{name}")[0] == 404, name

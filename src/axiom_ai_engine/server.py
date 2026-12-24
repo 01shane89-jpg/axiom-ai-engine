@@ -28,6 +28,7 @@ from . import APP_NAME, __version__
 from .agents import turn_record, SCREEN_STEPS, AgentTeam, DraftStream, Run, lead_system, memory_block, rules_block, run_turn
 from .brain import FileIndex
 from .audit import AuditLog
+from .closeup import Closeup
 from .commands import CommandRunner
 from .config import SettingsError, SettingsStore
 from .computer import Computer
@@ -171,6 +172,7 @@ class Services:
         self.audit = AuditLog(home)
         self.avatar = AvatarStore(home)
         self.face = LiveFace(home)
+        self.closeup = Closeup(home, self.face, say=lambda text: self.tts.synthesize(text, self.settings.load()), quiet=self._unused, record=self.audit.record)
         self.conversations = ConversationStore(home)
         self.guard = Guard(home)
         self.sealed = SealedBrowser(home, self.settings.load, self.guard.locked, self.audit.record)
@@ -302,6 +304,10 @@ class Services:
 
     def answering(self) -> bool:
         return any(not run.done for run in list(self.runs.values())) or self.door.answering()
+
+    def _unused(self) -> bool:
+        """Nobody is using the assistant, here or from a phone, and no job has the graphics card."""
+        return not self.answering() and not self.arbiter.busy_with() and time.monotonic() - self.last_activity > 60
 
     def member_model(self) -> tuple[Any, dict[str, Any]]:
         """The model for someone the owner added (door.py): the client and the settings it needs."""
