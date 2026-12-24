@@ -322,6 +322,16 @@ def test_the_real_windows_let_clicks_through_and_go_away():
         user32.EnumWindows(callback(each), 0)
         return found
 
+    def focus_kept():
+        now = user32.GetForegroundWindow()
+        if now == before:
+            return True
+        name = ctypes.create_unicode_buffer(80)
+        user32.GetClassNameW(wintypes.HWND(now), name, 80)
+        # A build machine can start with no window in front, and one of its own may come up meanwhile. Ours never may.
+        assert before is None and not name.value.startswith("AxiomAssistOverlay"), f"{name.value!r} took the focus from {before}"
+        return True
+
     under = user32.WindowFromPoint(wintypes.POINT(200, 200))
     overlay = Overlay(lambda: "Sam")
     overlay.point(200, 200, click=True)
@@ -329,7 +339,7 @@ def test_the_real_windows_let_clicks_through_and_go_away():
     assert len(windows) == 5  # four edges and the pointer
     assert all(user32.IsWindowVisible(wintypes.HWND(handle)) for handle in windows)
     assert user32.WindowFromPoint(wintypes.POINT(200, 200)) == under and user32.WindowFromPoint(wintypes.POINT(2, 200)) not in windows
-    assert user32.GetForegroundWindow() == before
+    assert focus_kept()
     overlay.point(260, 240, covered=True)
     overlay.hide()
     for _ in range(100):
@@ -348,7 +358,7 @@ def test_the_real_windows_let_clicks_through_and_go_away():
     overlay.mark((250, 250, 500, 400))
     assert until(lambda: len(ours()) == 11)  # four edges, the pointer, four lines, she and her words
     assert user32.WindowFromPoint(wintypes.POINT(251, 246)) not in ours()
-    assert user32.GetForegroundWindow() == before
+    assert focus_kept()
     overlay.hide()
     assert until(lambda: len(ours()) == 2)
     overlay.leave()
