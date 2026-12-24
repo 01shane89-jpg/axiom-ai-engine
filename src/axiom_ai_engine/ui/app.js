@@ -31,23 +31,26 @@ function el(tag, props = {}, ...children) {
   return node;
 }
 
-// Plain text with ``` code blocks shown as code. Nothing is parsed as HTML.
-function renderText(text) {
+// Plain text with ``` code blocks shown as code. Nothing is parsed as HTML. "links" holds the
+// addresses that may be pressed: only a course file's own, never one an AI wrote.
+function renderText(text, links) {
   const box = el("div", { class: "final" });
   const parts = String(text || "").split(/```[a-zA-Z0-9_+-]*\n?/);
   parts.forEach((part, index) => {
     if (!part.trim()) return;
     if (index % 2 === 1) box.append(el("pre", { text: part.replace(/\n$/, "") }));
-    else part.split(/\n{2,}/).forEach((para) => para.trim() && box.append(inline(para.trim())));
+    else part.split(/\n{2,}/).forEach((para) => para.trim() && box.append(inline(para.trim(), links)));
   });
   return box;
 }
 
 // **bold** and `code` inside a paragraph, built as elements (never HTML).
-function inline(text) {
+function inline(text, links) {
   const p = el("p");
-  for (const piece of text.split(/(\*\*[^*]+\*\*|`[^`]+`)/)) {
+  for (const piece of text.split(/(\*\*[^*]+\*\*|`[^`]+`|\[[^\]\n]+\]\(https:\/\/[^)\s]+\))/)) {
     if (!piece) continue;
+    const link = links?.size && /^\[([^\]]+)\]\((https:\/\/[^)\s]+)\)$/.exec(piece);
+    if (link && links.has(link[2])) { p.append(el("a", { href: link[2], target: "_blank", rel: "noopener noreferrer", text: link[1] })); continue; }
     if (piece.startsWith("**") && piece.endsWith("**") && piece.length > 4) p.append(el("strong", { text: piece.slice(2, -2) }));
     else if (piece.startsWith("`") && piece.endsWith("`") && piece.length > 2) p.append(el("code", { text: piece.slice(1, -1) }));
     else p.append(document.createTextNode(piece));
@@ -622,6 +625,26 @@ function renderConversation(conversation) {
   box.scrollTop = box.scrollHeight;
 }
 
+async function coursePicture({ course, file }) {
+  const response = await fetch(`/api/courses/${course}/pictures/${file}`, { headers: { "X-Axiom-Token": TOKEN } });
+  if (!response.ok) throw new Error("The picture could not be read.");
+  const blob = await response.blob();
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = reject;
+    reader.readAsDataURL(blob);
+  });
+}
+
+// A course step from its first line when it is taller than the chat, else down to its buttons.
+function showStep(view) {
+  const box = $("messages");
+  if (box.lastElementChild !== view.root) return;
+  const top = (view.root.previousElementSibling || view.root).getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop;
+  box.scrollTop = Math.min(top - 12, box.scrollHeight);
+}
+
 // ---- one turn on screen --------------------------------------------------------------
 class TurnView {
   constructor(runId) {
@@ -633,6 +656,7 @@ class TurnView {
     this.summary = el("summary", { text: "Working…" });
     this.details = el("details", { class: "steps", hidden: true }, this.summary, this.steps);
     this.approvals = el("div");
+    this.after = el("div");  // a course step's picture and answer buttons, below the text
     this.thinking = el("div", { class: "thinking", text: "Thinking" });
     // The answer as it is being written. Plain text only; the finished answer replaces it.
     this.live = el("div", { class: "answer live", hidden: true, "aria-live": "off" });
@@ -695,6 +719,24 @@ class TurnView {
         }
         break;
       }
+      case "links":
+        this.links = new Set(event.urls);
+        break;
+      case "picture": {
+        // A course step's picture. The page may only show its own data, so it is read first.
+        const picture = el("img", { class: "course-picture", alt: event.alt || "" });
+        this.after.append(picture);
+        coursePicture(event).then((url) => { picture.onload = () => showStep(this); picture.src = url; }).catch(() => picture.replaceWith(el("p", { class: "hint", text: `Picture missing: ${event.alt || event.file}` })));
+        break;
+      }
+      case "choices":
+        // Answer buttons, only under the newest message.
+        document.querySelectorAll(".choices").forEach((old) => old.remove());
+        this.after.append(el("div", { class: "choices", role: "group", "aria-label": "Answers" }, ...event.choices.map((choice) => el("button", { class: "ghost", type: "button", text: choice, onclick: () => {
+          if (!state.runId) send(choice).catch((error) => { alertInline(error.message); setBusy(false); });
+        } }))));
+        document.dispatchEvent(new Event("course-turn"));
+        break;
       case "draft":
         if (replay) break;
         this.live.hidden = false;
@@ -750,7 +792,9 @@ class TurnView {
   async finish(text, replay = false) {
     this.thinking.remove();
     this.live.remove();
-    if (text) this.root.append(renderText(text));
+    if (text) this.root.append(renderText(text, this.links));
+    this.root.append(this.after);
+    if (this.after.childElementCount) showStep(this);
     if (!this.runId) return;
     try {
       const { changes } = await api("GET", `/api/runs/${this.runId}/changes`);
@@ -781,6 +825,7 @@ async function send(text, { spoken = false } = {}) {
   stopSpeaking();
   const box = $("messages");
   box.querySelector(".empty")?.remove();
+  box.querySelectorAll(".choices").forEach((old) => old.remove());
   box.append(el("div", { class: "user-msg", text }));
   const { run_id } = await api("POST", `/api/conversations/${state.conversationId}/messages`, { text, voice: spoken });
   follow(run_id);

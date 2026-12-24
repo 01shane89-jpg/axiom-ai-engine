@@ -227,10 +227,11 @@ class ConversationStore:
             items.append(item)
         return sorted(items, key=lambda item: item["updated_at"], reverse=True)
 
-    def save_turn(self, conversation_id: str, turn: dict[str, Any], history: list[dict[str, Any]], *, private: bool = False, packets: bool = False) -> None:
+    def save_turn(self, conversation_id: str, turn: dict[str, Any], history: list[dict[str, Any]], *, private: bool = False, packets: bool = False, course: Any = ...) -> None:
         """private: this chat holds something from her own website (agents.PRIVATE_TOOLS). It
         stays private for good; nothing in the page can turn that off.
-        packets: this chat has read recorded network traffic (agents.PACKETS_REFUSAL), also for good."""
+        packets: this chat has read recorded network traffic (agents.PACKETS_REFUSAL), also for good.
+        course: the course this chat is teaching from now on (courses.py), None = none; left out = no change."""
         with self._lock:
             conversation = self.get(conversation_id)
             conversation["turns"].append(turn)
@@ -239,10 +240,19 @@ class ConversationStore:
                 conversation["private"] = True
             if packets:
                 conversation["packets"] = True
+            if course is not ...:
+                conversation["course"] = course
             if not conversation.get("title_set") and conversation.get("title") in ("New chat", "") and turn.get("user"):
                 conversation["title"] = turn["user"].strip().splitlines()[0][:60] or "Chat"
             conversation["updated_at"] = datetime.now(timezone.utc).isoformat()
             atomic_write_json(self._path(conversation_id), conversation)
+
+    def set_course(self, conversation_id: str, course: dict[str, Any], title: str) -> dict[str, Any]:
+        with self._lock:
+            conversation = self.get(conversation_id)
+            conversation.update(course=course, title=clean_name(title[:MAX_TITLE], "chat"), title_set=True)
+            atomic_write_json(self._path(conversation_id), conversation)
+        return conversation
 
     def memory(self, conversation_id: str) -> str:
         return clean_memory(self.get(conversation_id).get("memory"))

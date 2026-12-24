@@ -15,6 +15,7 @@
     <button class="tool" type="button" data-view="chats" aria-pressed="true" aria-label="Chats" data-tip="Chats (Ctrl+B hides the list)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 5h16v11H8l-4 4z"/></svg><span id="rail-unread" class="dot" hidden></span></button>
     <button class="tool" type="button" data-view="folders" aria-pressed="false" aria-label="Folders the AI may use" data-tip="Folders the AI may use"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 7h7l2 2h9v10H3z"/></svg></button>
     <button class="tool" type="button" data-view="jobs" aria-pressed="false" aria-label="Jobs" data-tip="Jobs (pictures, renders)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 6h16M4 12h10M4 18h7"/></svg><span id="rail-jobs" class="dot busy" hidden></span></button>
+    <button class="tool" type="button" data-view="courses" aria-pressed="false" aria-label="Courses" data-tip="Courses Sam teaches"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M2 9l10-5 10 5-10 5zM6 11v5c3 3 9 3 12 0v-5M22 9v6"/></svg></button>
     <button class="tool" type="button" id="open-memory" aria-label="Memory and vault" data-tip="Memory and vault"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 4a6 6 0 0 0-6 6c0 3 2 4 2 7h8c0-3 2-4 2-7a6 6 0 0 0-6-6zM9 21h6"/></svg></button>
     <button class="tool" type="button" id="open-extensions" aria-label="Skills and plugins" data-tip="Skills and plugins"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M5 4h14v16H5zM9 8h6M9 12h6M9 16h3"/></svg></button>
     <button class="tool" type="button" id="open-voices" aria-label="Voices" data-tip="Voices"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 3v12M8 7v5M16 7v5M4 10v2M20 10v2M9 21h6M12 15v6"/></svg></button>
@@ -56,6 +57,21 @@
       <h2 class="pane-title" id="jobs-heading">Jobs</h2>
       <p class="hint">Pictures, video and other long work take turns on the graphics card. Chat pauses while a job holds it.</p>
       <ul id="job-list" class="side-list jobs"></ul>
+    </div>
+    <div class="side-pane" data-pane="courses" hidden>
+      <h2 class="pane-title">Courses</h2>
+      <p class="hint">Sam teaches one person at a time, in short steps, and keeps their place. You can also say "start onboarding with" and a name.</p>
+      <form id="course-form" class="course-form">
+        <label>Course<select id="course-pick"></select></label>
+        <label>Learner's first name<input id="course-learner" type="text" list="course-names" maxlength="40" autocomplete="off" required><datalist id="course-names"></datalist></label>
+        <button class="primary wide" type="submit">Start or continue</button>
+      </form>
+      <p id="courses-error" class="error" role="alert"></p>
+      <p id="courses-empty" class="hint" hidden>No courses yet. Put course files in <span id="courses-folder"></span></p>
+      <div class="side-scroll">
+        <h2 class="side-heading" id="learner-heading" hidden>Learners</h2>
+        <ul id="learner-list" class="learner-list"></ul>
+      </div>
     </div>
   </aside>
   <main class="main">
@@ -495,6 +511,7 @@
 <script src="/app.js"></script>
 <script src="/claude.js"></script>
 <script src="/sealed.js"></script>
+<script src="/courses.js"></script>
 <script src="/people.js"></script>
 </body>
 </html>

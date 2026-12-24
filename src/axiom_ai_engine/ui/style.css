@@ -360,12 +360,32 @@ body.list-closed .tool[aria-pressed="true"] { background: none; color: var(--mut
 
 /* kids' safe mode: locked, the owner's tools are hidden (the server refuses them anyway) */
 .pill.safe { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); font-weight: 600; }
-body.locked .rail [data-view="folders"], body.locked .rail [data-view="jobs"], body.locked #open-memory, body.locked #open-extensions,
+body.locked .rail [data-view="folders"], body.locked .rail [data-view="courses"], body.locked .rail [data-view="jobs"], body.locked #open-memory, body.locked #open-extensions,
 body.locked #open-voices, body.locked #open-assist, body.locked #open-activity, body.locked #model-picker, body.locked #engine-toggle, body.locked #rename-chat,
 body.locked #chat-project, body.locked #add-project, body.locked .project-list, body.locked .chat-meta { display: none !important; }
 .claude-messages { display: flex; flex-direction: column; gap: 14px; max-height: 60vh; overflow: auto; }
 .claude-messages article { display: flex; flex-direction: column; gap: 6px; }
 .claude-messages .user-msg, .claude-messages .final { max-width: 100%; }
+
+/* ---- courses ---- */
+.final a { color: var(--accent); text-underline-offset: 2px; }
+.course-form input, .course-form select { background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; color: var(--text); min-height: 36px; width: 100%; }
+.choices { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 10px; }
+.choices button { min-width: 44px; min-height: 36px; border-color: var(--accent); }
+.course-picture { display: block; max-width: min(100%, 720px); max-height: 60vh; border: 1px solid var(--line); border-radius: 10px; margin: 4px 0 12px; }
+.course-form { display: flex; flex-direction: column; gap: 8px; }
+.course-form label { display: flex; flex-direction: column; gap: 4px; font-size: var(--fs-2); }
+#courses-error { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0 2px; }
+#courses-error:empty { display: none; }
+#courses-folder { overflow-wrap: anywhere; }
+.learner-list, .learner-lessons { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.learner { display: flex; flex-direction: column; gap: 6px; padding: 10px 0; border-top: 1px solid var(--line); }
+.learner:first-child { border-top: 0; }
+.learner > button, .learner-lessons button { align-self: flex-start; }
+.learner-lessons li { display: flex; flex-direction: column; gap: 2px; font-size: var(--fs-2); }
+.learner-words { margin: 6px 0; font-size: var(--fs-2); overflow-wrap: anywhere; }
+.learner-words dt { color: var(--muted); } .learner-words dd { margin: 0 0 8px; white-space: pre-wrap; }
+
 .door-people { list-style: none; margin: 8px 0 0; padding: 0; }
 .door-people li { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 6px 0; border-top: 1px solid var(--line-soft); }
 .door-people .grow { flex: 1; min-width: 240px; }
