@@ -608,13 +608,14 @@ const AxiomSam = (() => {
     document.querySelector(".sam-figure")?.classList.remove("clips");
     for (const v of document.querySelectorAll("video[data-sam-clip]")) {
       v.onended = v.onerror = null;
-      v.pause(); v.classList.remove("on"); v.hidden = true;
+      v.pause(); v.classList.remove("on", "under"); v.hidden = true;
     }
   }
   async function setClips(names, pose) {
     const load = ++loadEpoch;
     stillFigure();
     for (const url of Object.values(view.clips)) URL.revokeObjectURL(url);
+    outline.seen.clear(); outline.now = "";
     view.clips = {}; view.clip = ""; view.file = ""; view.pose = pose === "sit" ? "sit" : "stand"; view.once = "";
     for (const name of names || []) {
       try {
@@ -623,15 +624,16 @@ const AxiomSam = (() => {
         view.clips[name] = URL.createObjectURL(blob);
       } catch (error) { if (load !== loadEpoch) return; }
     }
-    for (const video of document.querySelectorAll("video[data-sam-clip]")) { video.pause(); video.classList.remove("on"); video.hidden = true; video.removeAttribute("src"); }
+    for (const video of document.querySelectorAll("video[data-sam-clip]")) { video.pause(); video.classList.remove("on", "under"); video.hidden = true; video.removeAttribute("src"); }
     await loadMouths();
     pickClip();
   }
   // While she looks something up or works with a tool (and isn't speaking yet), she works
   // at a holographic screen of her own ("work" clips), standing; it ends when she speaks.
-  // Up to four working moves (work, work2..work4): each plays once and the next is picked
-  // at random, not the same one twice in a row when there is a choice.
-  const WORK = ["work", "work2", "work3", "work4"];
+  // Up to three working moves (work, work2, work4): each plays once and the next is picked
+  // at random, not the same one twice in a row when there is a choice. "work3" is left out:
+  // her two raised fists look like paws, not like working.
+  const WORK = ["work", "work2", "work4"];
   let workingNow = () => false;
   function workingWhen(probe) { workingNow = probe; }
   function pickWork() {
@@ -666,14 +668,17 @@ const AxiomSam = (() => {
       if (view.body && (restName() === "work" || view.clips[restName()])) pickClip();
     }
     next.onerror = failed;
+    next.classList.remove("under");
     next.src = url; next.loop = loop; next.hidden = false; next.currentTime = 0;
     next.play().then(() => {
       if (epoch !== clipEpoch || !view.body) return;
+      // The new clip fades in over the old one, which stays solid underneath: fading both at
+      // once let the dark page through and dimmed her for a moment.
       next.classList.add("on");
-      last.classList.remove("on");
+      if (last.classList.contains("on")) last.classList.replace("on", "under");
       figure?.classList.add("clips");
       setTimeout(() => {
-        if (epoch === clipEpoch && !last.classList.contains("on")) { last.pause(); last.hidden = true; }
+        if (epoch === clipEpoch && !last.classList.contains("on")) { last.pause(); last.hidden = true; last.classList.remove("under"); }
       }, 400);
     }).catch(failed);
     return true;
@@ -696,24 +701,86 @@ const AxiomSam = (() => {
     const clip = view.clips[wanted] ? wanted : (wanted === "explain" && view.clips.talk ? "talk" : "");
     if (clip && show(clip, false)) view.once = clip;
   }
-  // While she works: a cluster of ones and zeros turning around her upper body, with a
-  // ripple where her hand taps or swipes through it. A working clip with tap points (in
-  // mouths.json) starts each ripple under her fingertip at that frame, and the cluster sits
-  // where her hands work; without them the ripples come at random. Plain 2D canvas, about
-  // 180 digits at 30 frames a second: a few milliseconds of processor, no graphics memory.
+  // While she works: a cluster of ones and zeros turning around her upper body. It stays
+  // centred on her body in every clip and leans a little toward the hand that is working.
+  // A working clip with tap points (in mouths.json) draws nearby digits to her fingertip just
+  // before each tap and sends a ripple out from it; without them the ripples come at random.
+  // Digits behind her are hidden by her outline, taken from the clip itself. Plain 2D canvas,
+  // about 180 digits at 24 frames a second: a few milliseconds of processor.
   const CLUSTER = Array.from({ length: 180 }, (_, i) => {
     const y = 1 - (2 * (i + 0.5)) / 180, r = Math.sqrt(1 - y * y), a = i * 2.39996;
     return { x: Math.cos(a) * r, y, z: Math.sin(a) * r, d: (i * 7919) % 2 ? "1" : "0", flip: (i * 104729) % 97 };
   });
   let clusterAt = 0, clusterAlpha = 0, ripples = [], nextRipple = 0;
+  // Eased from frame to frame, so a change of clip never makes the cluster jump.
+  const cloud = { stage: null, chin: null, x: 0, y: 0, spot: null, pull: 0, size: 0, bits: null };
+  // The digits, drawn once per size in her blues: behind her, in front, and lit by her touch.
+  function digitSprites(size) {
+    if (cloud.size === size) return cloud.bits;
+    cloud.size = size;
+    cloud.bits = [["#3D8FE6", "#0F5FD0", 0.86], ["#8ADBFF", "#1E9BFF", 1.1], ["#C4F1FF", "#35BEFF", 1.25]].map(([ink, halo, scale]) => ["0", "1"].map((digit) => {
+      const c = document.createElement("canvas"), g = c.getContext("2d");
+      c.width = c.height = Math.ceil(size * 2.4);
+      g.font = `bold ${size * scale}px ui-monospace, Consolas, monospace`;
+      g.textAlign = "center"; g.textBaseline = "middle";
+      g.fillStyle = ink; g.shadowColor = halo; g.shadowBlur = size * 0.45;
+      g.fillText(digit, c.width / 2, c.height / 2);
+      return c;
+    }));
+    return cloud.bits;
+  }
+  // Her outline in the clip on show, small and soft: the clips have a near-black background,
+  // so whatever is lit is her. Read eight times a second of clip and kept (about 5 MB for
+  // three clips), as reading a video back is the slow part; only the part the cluster can reach.
+  const outline = { w: 90, h: 104, part: 0.65, read: null, mask: null, seen: new Map(), now: "" };
+  function bodyOutline(video) {
+    const { w, h, part } = outline;
+    const key = `${video.src} ${Math.floor(video.currentTime * 8)}`, known = outline.seen.get(key);
+    if (outline.now === key) return outline.mask;
+    if (known) { outline.out.putImageData(known, 0, 0); outline.now = key; return outline.mask; }
+    try {
+      if (!outline.read) {
+        for (const name of ["read", "mask"]) { const c = document.createElement("canvas"); c.width = w; c.height = h; outline[name] = c; }
+        outline.pen = outline.read.getContext("2d", { willReadFrequently: true });
+        outline.out = outline.mask.getContext("2d");
+      }
+      outline.pen.drawImage(video, 0, 0, video.videoWidth, video.videoHeight * part, 0, 0, w, h);
+      const image = outline.pen.getImageData(0, 0, w, h), px = image.data;
+      let body = 0;
+      for (let y = 0; y < h; y++) {
+        let edge = -1;  // the last lit column: close small dark gaps (folds, hair) up to it
+        for (let x = 0; x < w; x++) {
+          const at = (y * w + x) * 4, lit = px[at + 1] + Math.max(0, px[at + 2] - 40) * 0.5;
+          const a = Math.max(0, Math.min(255, (lit - 14) * 14));
+          px[at + 3] = a;
+          if (a > 200) {
+            if (edge >= 0 && x - edge > 1 && x - edge <= 6) for (let k = edge + 1; k < x; k++) px[(y * w + k) * 4 + 3] = 255;
+            edge = x; body++;
+          }
+        }
+      }
+      outline.out.putImageData(image, 0, 0);
+      if (body > 200 && outline.seen.size < 400) outline.seen.set(key, image);
+      outline.now = key;
+      return outline.mask;
+    } catch (error) { outline.now = ""; return null; }
+  }
+  // Where the clip on show sits on the cluster canvas (object-fit contain, top aligned).
+  function clipStage(box, ratio) {
+    const video = document.querySelector("video[data-sam-clip].on");
+    if (!video || !video.videoWidth) return null;
+    const shown = video.getBoundingClientRect(), fit = Math.min(shown.width / video.videoWidth, shown.height / video.videoHeight) * ratio;
+    return { video, wide: video.videoWidth * fit, tall: video.videoHeight * fit, left: (shown.left - box.left) * ratio + (shown.width * ratio - video.videoWidth * fit) / 2, top: (shown.top - box.top) * ratio };
+  }
   const tapState = { video: null, file: "", frame: -1 };
   // Her chin on the cluster canvas in the clip on show: a little below her mouth.
   function clipChin(box, ratio) {
     const video = clipShown(), track = video ? mouths?.clips?.[view.file] : null;
     if (!track) return null;
-    const [, my, mw] = track.frames[Math.min(track.frames.length - 1, Math.max(0, Math.floor(video.currentTime * track.fps)))];
+    const [mx, my, mw] = track.frames[Math.min(track.frames.length - 1, Math.max(0, Math.floor(video.currentTime * track.fps)))];
     const shown = video.getBoundingClientRect(), fit = Math.min(shown.width / video.videoWidth, shown.height / video.videoHeight);
-    return { y: (shown.top - box.top + (my + mw * 0.7) * fit) * ratio, fade: mw * fit * ratio };
+    const left = shown.left - box.left + (shown.width - video.videoWidth * fit) / 2;
+    return { x: (left + mx * fit) * ratio, y: (shown.top - box.top + (my + mw * 0.7) * fit) * ratio, fade: mw * fit * ratio };
   }
   // The working clip on show and its tap points, placed on the cluster canvas (object-fit
   // contain, top aligned, as the clips are drawn).
@@ -782,22 +849,30 @@ function makeSortingScene(image,create,gaze){
     }
     pg.putImageData(facial,0,0);
   }
+  // Seconds, how big her moves are, second pinch or not, glance up or not, which hand gets which digit.
+  const ROUNDS=[[5.6,1,1,1,0],[6.6,.7,0,0,1],[5.3,1.06,1,0,0],[7,.55,0,1,1],[5.9,.9,1,0,1],[5.4,1.1,0,1,0]];
+  // Left edge of her hair: the ball of digits and its ring stay clear of it.
+  const HAIR=345;
   function scene(ctx,W,H,t,activity,clock,calm=false){
     const s=min(W/1350,H/1030),ox=(W-1024*s)/2,oy=(H-945*s)/2;
     ctx.save();ctx.setTransform(1,0,0,1,0,0);ctx.fillStyle='#010612';ctx.fillRect(0,0,W,H);ctx.setTransform(s,0,0,s,ox,oy);
-    const A=smooth(activity),time=calm?0:t,p=calm?1.6:clock%5.6;
+    const A=smooth(activity),time=calm?0:t;
+    // Six rounds of different length, size and detail, so it takes about 36 s to repeat.
+    let turn=0,at=clock%ROUNDS.reduce((sum,q)=>sum+q[0],0);
+    while(turn<ROUNDS.length-1&&at>=ROUNDS[turn][0])at-=ROUNDS[turn++][0];
+    const [span,big,again,peek,swap]=ROUNDS[calm?0:turn],p=calm?1.6:at/span*5.6;
     // Anticipation, finger contact, sweep and release followed by a palm roll.
     const key=(u,keys)=>{for(let j=1;j<keys.length;j++){let [l,x]=keys[j-1],[r,y]=keys[j];if(u<=r)return mix(x,y,gate(u,l,r))}return keys[keys.length-1][1]};
-    const reach=key(p,[[0,.12],[.43,.01],[1.03,.46],[1.21,.43],[1.77,.85],[2.13,.79],[2.78,.31],[3.3,.33],[3.7,.09],[4.15,.51],[4.37,.49],[5.05,.075],[5.6,.12]]);
-    const lift=key(p,[[0,.12],[.78,.26],[1.55,.15],[2.2,.82],[2.59,.72],[3.11,.98],[3.6,.33],[4.48,.55],[5.17,.09],[5.6,.12]]);
+    const reach=.12+big*(key(p,[[0,.12],[.43,.01],[1.03,.3],[1.21,.28],[1.77,.46],[2.13,.42],[2.78,.22],[3.3,.24],[3.7,.05],[4.15,.3],[4.37,.28],[5.05,.075],[5.6,.12]])-.12);
+    const lift=.12+big*(key(p,[[0,.12],[.78,.26],[1.55,.15],[2.2,.82],[2.59,.72],[3.11,.98],[3.6,.33],[4.48,.55],[5.17,.09],[5.6,.12]])-.12);
     const breath=sin(time*1.55)*3.2,twist=sin(time*.91)*3.4+A*6*(lift-reach);
     const left=mix(.85+.03*sin(time),reach,A),right=mix(.43+.024*sin(time*1.15),.31-.86*lift,A);
-    const handL=A*(-.11+.23*bell(p-1.04,.135)-.14*bell(p-1.87,.24)+.17*bell(p-4.13,.13));
+    const handL=A*(-.11+.23*bell(p-1.04,.135)-.14*bell(p-1.87,.24)+again*.17*bell(p-4.13,.13));
     const handR=A*(.33*lift-.23*bell(p-3.37,.31));
     function tip(x,y,a,c,d,b,e,f){let v=rotate(x,y,b,e,f);v=rotate(...v,a,c,d);return [v[0]+twist,v[1]+breath]}
-    const l=tip(131,231+11*A*(1-bell(p-1.02,.26)-bell(p-4.12,.22)),left,190,522,handL,115,377),r=tip(908,381,right,741,575,handR,860,438);
+    const l=tip(131,231+11*A*(1-bell(p-1.02,.26)-again*bell(p-4.12,.22)),left,190,522,handL,115,377),r=tip(908,381,right,741,575,handR,860,438);
     r[1]-=42;l[1]-=8;
-    const pulse=bell(p-1.05,.15)+bell(p-4.14,.15);
+    const pulse=bell(p-1.05,.15)+again*bell(p-4.14,.15);
     function glow(x,y,r,a){ctx.globalAlpha=a;ctx.drawImage(flare,x-r,y-r,r*2,r*2);ctx.globalAlpha=1}
     ctx.globalCompositeOperation='lighter';
     for(let j=0;j<82;j++){
@@ -808,15 +883,15 @@ function makeSortingScene(image,create,gaze){
     let dots=[];
     if(A>.001)for(let i=0;i<314;i++){
       let n=i%2,u=(i*.73205080757)%1,v=(i*.141421356)%1,a=i*2.39996+clock*(.61+.19*v),z=sin(a);
-      const spawn=gate(A,0,.32+.68*u),side=n?r:l;
+      const spawn=gate(A,0,.32+.68*u),side=n^swap?r:l,ball=n^swap?r[0]:min(l[0],HAIR-135);
       const phase=p-.38*u,grab=gate(phase,.28,1.01)*(1-gate(phase,1.22,2.22)),sort=gate(phase,1.26,2.32)*(1-gate(phase,4.59,5.19));
       let x=512+cos(a)*(468+152*v),y=473+z*204+cos(2*a+.8)*87+(u-.5)*272;
       const rail=sin(i*11.4+clock*1.6)*22;
       if(i<236){
         let h=grab*(n?.43:.95),f=i*2.39996+clock*2.3;
-        x=mix(x,l[0]+cos(f)*78*v,h);y=mix(y,l[1]+sin(f)*77*v,h);
+        x=mix(x,min(l[0],HAIR-95)+cos(f)*78*v,h);y=mix(y,l[1]+sin(f)*77*v,h);
         const fly=sin(sort*PI);
-        x=mix(x,side[0]+cos(f)*(25+110*Math.sqrt(u)),sort);
+        x=mix(x,ball+cos(f)*(25+110*Math.sqrt(u)),sort);
         y=mix(y,side[1]+sin(f)*(20+86*Math.sqrt(u))+rail,sort)+fly*(n?180:-92);
         z=mix(z,cos(f),sort)
       }
@@ -832,10 +907,10 @@ function makeSortingScene(image,create,gaze){
     ctx.save();ctx.translate(twist,breath);ctx.drawImage(torso,130,236,660,431,130,236,660,431);
     const look=key(p,[[0,-.05],[.45,-.12],[1.42,-.09],[2.12,.102],[3.15,.07],[3.73,-.09],[4.42,-.04],[5.1,.02],[5.6,-.05]]);
     ctx.save();ctx.translate(512,279);ctx.rotate(.019*sin(time*1.5)+A*look);ctx.translate(-512,-279+3*sin(time*2.3));ctx.drawImage(head,270,0,450,310,270,0,450,310);
-    const glance=gate(p,3.18,3.38)*(1-gate(p,3.88,4.04));
+    const glance=peek*gate(p,3.18,3.38)*(1-gate(p,3.88,4.04));
     const direct=max(1-gate(A,.10,.44),glance*A);
-    const smile=max(1-gate(A,0,.27),A*gate(p,3.34,3.63)*(1-gate(p,3.89,4.21)));
-    const raise=A*gate(p,3.14,3.38)*(1-gate(p,3.5,3.81));
+    const smile=max(1-gate(A,0,.27),A*peek*gate(p,3.34,3.63)*(1-gate(p,3.89,4.21)));
+    const raise=A*peek*gate(p,3.14,3.38)*(1-gate(p,3.5,3.81));
     const blink=calm?0:max(bell(time%4.91-2.64,.061),A*bell(p-3.27,.062),A*bell(p-3.97,.06));
     expression(direct,smile,raise,blink,A*(1-direct)*Math.tanh(16*look));
     ctx.globalCompositeOperation="source-over";ctx.drawImage(patch,445,142);ctx.globalCompositeOperation="lighten";ctx.restore();
@@ -845,7 +920,7 @@ function makeSortingScene(image,create,gaze){
       const start=leftSide?0:700;ctx.drawImage(img,start,f-7,300,220,start,f-7,300,220);
       ctx.translate(e,f);ctx.rotate(b);ctx.translate(-e,-f);
       if(leftSide){
-        const flex=1-.19*A*(1-bell(p-1.02,.26)-bell(p-4.12,.22));
+        const flex=1-.19*A*(1-bell(p-1.02,.26)-again*bell(p-4.12,.22));
         ctx.drawImage(img,0,0,234,292,0,292*(1-flex),234,292*flex);
         ctx.drawImage(img,0,290,234,f-281,0,290,234,f-281);
       }else ctx.drawImage(img,700,290,320,f-281,700,290,320,f-281);
@@ -861,9 +936,9 @@ function makeSortingScene(image,create,gaze){
     glow(518+twist,437+breath,98,.23+.22*A+.11*sin(time*3));
     if(A>.001){
       for(const [x,y] of [l,r])glow(x,y,112,A*(.45+.46*pulse));
-      for(const start of [1.03,4.13]){
+      for(const start of again?[1.03,4.13]:[1.03]){
         let k=(p-start)/.7;
-        if(k>=0&&k<1){ctx.strokeStyle='rgba(136,235,255,'+(A*(1-k))+')';ctx.lineWidth=2.7;ctx.beginPath();ctx.arc(...l,12+125*k,0,tau);ctx.stroke()}
+        if(k>=0&&k<1){ctx.strokeStyle='rgba(136,235,255,'+(A*(1-k))+')';ctx.lineWidth=2.7;ctx.beginPath();ctx.arc(...l,12+max(30,min(125,HAIR-12-l[0]))*k,0,tau);ctx.stroke()}
       }
       draw(true)
     }
@@ -945,8 +1020,9 @@ function makeSortingScene(image,create,gaze){
     const on = view.body && workingNow() && !document.body.classList.contains("sam-speaking") && !document.hidden;
     if(drawSeat(now,canvas,on))return;
     clusterAlpha = Math.max(0, Math.min(1, clusterAlpha + (on ? 0.08 : -0.12)));
-    if (clusterAlpha === 0) { if (!canvas.hidden) { canvas.hidden = true; canvas.width = canvas.height = 0; ripples = []; } return; }
-    if (now - clusterAt < 33) return;  // about 30 frames a second is plenty
+    if (clusterAlpha === 0) { if (!canvas.hidden) { canvas.hidden = true; canvas.width = canvas.height = 0; ripples = []; cloud.stage = cloud.chin = cloud.spot = null; cloud.pull = 0; } return; }
+    if (now - clusterAt < 40) return;  // about 24 frames a second is plenty
+    const ease = 1 - Math.exp(-Math.min(100, now - clusterAt) / 130);  // settles in about 0.4 s
     clusterAt = now;
     canvas.hidden = false;
     const box = canvas.getBoundingClientRect(), ratio = window.devicePixelRatio || 1;
@@ -957,19 +1033,26 @@ function makeSortingScene(image,create,gaze){
     ctx.clearRect(0, 0, w, h);
     const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
     const t = calm ? 0 : now / 1000;
-    // Around her chest and hands: a little below a third of the way down the figure.
-    const taps = calm ? null : clipTaps(box, ratio);
-    let cx = w * 0.5, cy = h * 0.36;
-    if (taps) {  // centre the cluster where her hands work in this clip
-      const spots = taps.track.taps.map(taps.place);
-      cx = spots.reduce((sum, spot) => sum + spot.x, 0) / spots.length;
-      cy = spots.reduce((sum, spot) => sum + spot.y, 0) / spots.length;
+    // Around her chest: the same place on her body in every clip.
+    const taps = calm ? null : clipTaps(box, ratio), first = !cloud.stage;
+    const stage = clipStage(box, ratio) || cloud.stage;
+    const video = stage?.video, home = stage ? { x: stage.left + stage.wide / 2, y: stage.top + stage.tall * 0.25 } : { x: w / 2, y: h * 0.3 };
+    // Her fingertip, from just before a tap until just after it.
+    let near = null;
+    if (taps) for (const tap of taps.track.taps) {
+      const wait = tap.frame / taps.track.fps - taps.video.currentTime;
+      if (wait > -0.12 && wait < 0.5) { near = taps.place(tap); break; }
     }
-    const rx = w * 0.42, ry = h * 0.14, size = Math.max(8, Math.round(w / 34));
+    if (near) cloud.spot = cloud.pull > 0.05 && cloud.spot ? { x: cloud.spot.x + (near.x - cloud.spot.x) * ease, y: cloud.spot.y + (near.y - cloud.spot.y) * ease } : near;
+    cloud.pull += ((near ? 1 : 0) - cloud.pull) * ease;
+    const goal = near ? { x: home.x + (near.x - home.x) * 0.2, y: home.y + (near.y - home.y) * 0.2 } : home;
+    if (first) { cloud.x = home.x; cloud.y = home.y; } else { cloud.x += (goal.x - cloud.x) * ease; cloud.y += (goal.y - cloud.y) * ease; }
+    cloud.stage = stage;
+    const size = Math.max(9, Math.round(w / 32)), cx = cloud.x, cy = cloud.y;
+    const rx = Math.max(size, Math.min(w * 0.42, cx - size, w - size - cx)), ry = h * 0.14;  // never past the edge
     // Keep the digits off her face: they fade out above her chin (from the clip's mouth track).
-    const chin = clipChin(box, ratio);
-    ctx.font = `${size}px ui-monospace, Consolas, monospace`;
-    ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    const chin = cloud.chin = clipChin(box, ratio) || cloud.chin;  // the last one while a clip loads
+    const bits = digitSprites(size), half = bits[0][0].width / 2, reach = rx * 0.6;
     const turn = t * 0.5, tilt = 0.35, ct = Math.cos(turn), st = Math.sin(turn), cl = Math.cos(tilt), sl = Math.sin(tilt);
     if (taps) {  // a ripple under her fingertip for each tap point the clip has just passed
       const fresh = tapState.video !== taps.video || tapState.file !== view.file || taps.frame < tapState.frame;
@@ -983,23 +1066,41 @@ function makeSortingScene(image,create,gaze){
       nextRipple = now + 900 + Math.random() * 1400;
     }
     ripples = ripples.filter((r) => now - r.at < 900);
+    const front = [];
+    const put = (d) => {
+      const n = d.digit === "1" ? 1 : 0, x = d.x - half, y = d.y - half;
+      ctx.globalAlpha = clusterAlpha * d.clear * (d.z < 0 ? 0.35 + 0.35 * (d.z + 1) : 0.8 + 0.2 * d.z);
+      ctx.drawImage(bits[d.z < 0 ? 0 : 1][n], x, y);
+      if (d.glow > 0.04) { ctx.globalAlpha = clusterAlpha * d.clear * d.glow; ctx.drawImage(bits[2][n], x, y); }
+    };
     for (const p of CLUSTER) {
       const x = p.x * ct + p.z * st, z0 = -p.x * st + p.z * ct;
       const y = p.y * cl - z0 * sl, z = p.y * sl + z0 * cl;
       let px = cx + x * rx, py = cy + y * ry;
       let glow = 0;
-      for (const r of ripples) {  // digits near a tap brighten and are pushed outward
-        const age = (now - r.at) / 900, dx = px - r.x, dy = py - r.y, dist = Math.hypot(dx, dy) || 1;
-        const ring = Math.exp(-(((dist - age * rx * 0.8) / (rx * 0.12)) ** 2)) * (1 - age);
-        glow = Math.max(glow, ring); px += (dx / dist) * ring * size; py += (dy / dist) * ring * size;
+      if (cloud.spot && cloud.pull > 0.02) {  // digits near her hand gather at her fingertip
+        const dx = cloud.spot.x - px, dy = cloud.spot.y - py, close = Math.max(0, 1 - Math.hypot(dx, dy) / reach);
+        const k = cloud.pull * close * (2 - close) * 0.5;
+        px += dx * k; py += dy * k; glow = Math.min(1, cloud.pull * close * 1.5);
       }
-      const depth = (z + 1) / 2;  // 0 behind her, 1 in front
-      const clear = chin ? Math.max(0, Math.min(1, (py - chin.y) / chin.fade)) : 1;
+      for (const r of ripples) {  // then a tap lights them up and pushes them outward
+        const age = (now - r.at) / 900, dx = px - r.x, dy = py - r.y, dist = Math.hypot(dx, dy) || 1;
+        const ring = Math.exp(-(((dist - age * rx * 0.9) / (rx * 0.17)) ** 2)) * (1 - age);
+        glow = Math.max(glow, Math.min(1, ring * 1.3)); px += (dx / dist) * ring * size * 1.6; py += (dy / dist) * ring * size * 1.6;
+      }
+      px = Math.max(size * 0.6, Math.min(w - size * 0.6, px));
+      const clear = chin ? Math.max(0, Math.min(1, Math.max((py - chin.y) / chin.fade, Math.abs(px - chin.x) / chin.fade - 2.4))) : 1;
       if (clear === 0) continue;
-      ctx.globalAlpha = clusterAlpha * clear * (0.18 + 0.6 * depth + 0.4 * glow);
-      ctx.fillStyle = glow > 0.3 ? "#E6F7FF" : "#7CC3EE";
-      ctx.fillText(Math.floor(t * 3 + p.flip) % 7 === 0 ? (p.d === "1" ? "0" : "1") : p.d, px, py);
+      const d = { x: px, y: py, z, glow, clear, digit: Math.floor(t * 3 + p.flip) % 7 === 0 ? (p.d === "1" ? "0" : "1") : p.d };
+      if (z < 0) put(d); else front.push(d);
     }
+    const body = video && video.videoWidth ? bodyOutline(video) : null;
+    if (body) {  // she stands in front of the digits behind her
+      ctx.globalAlpha = 1; ctx.globalCompositeOperation = "destination-out";
+      ctx.drawImage(body, stage.left, stage.top, stage.wide, stage.tall * outline.part);
+      ctx.globalCompositeOperation = "source-over";
+    }
+    front.forEach(put);
     ctx.globalAlpha = 1;
   }
   (function clusterLoop(now) { drawCluster(now); requestAnimationFrame(clusterLoop); })(performance.now());

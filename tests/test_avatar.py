@@ -216,6 +216,13 @@ def test_working_moves_and_tap_points(app, tmp_path):  # noqa: F811
         assert call(server, "GET", "/api/avatar/mouths")[1]["mouths"] is None
     script = request(server, "GET", "/sam.js", token=False)[1].decode()
     assert "pickWork()" in script and "clipTaps(box, ratio)" in script
+    # The move with two raised fists stays out of the rotation.
+    assert 'const WORK = ["work", "work2", "work4"];' in script
+    # Digits behind her are cut out by her outline before the front ones are drawn.
+    assert script.index('"destination-out"') < script.index("front.forEach(put)")
+    # A clip being replaced stays solid under the new one, so she doesn't dim at the change.
+    style = request(server, "GET", "/style.css", token=False)[1].decode()
+    assert 'classList.replace("on", "under")' in script and ".sam-figure video.under { opacity: 1;" in style
 
 
 def test_mouth_tracks_take_nose_height_and_colour_gain(app):  # noqa: F811
