@@ -357,3 +357,18 @@ def test_speech_route_says_which_gesture(app):  # noqa: F811
     assert status == 200 and headers.get("X-Sam-Gesture") == "question"
     status, _, headers = request(server, "POST", "/api/voice/speak", {"text": "The file is saved."})
     assert status == 200 and headers.get("X-Sam-Gesture") == ""
+
+
+def test_gesture_for_overnight_misfits():
+    """Misfits found in the 23 Dec overnight run on 30 real replies."""
+    from axiom_ai_engine.face_live import gesture_for
+    # Everyday intelligence words are not bad news.
+    assert gesture_for("This reduces the risk of losing the whole archive tonight.") != "concern"
+    assert gesture_for("There are missing details in the threat intelligence report.") != "concern"
+    assert gesture_for("I'm sorry to hear your dog died this morning.") == "concern"
+    # "First" inside a name is not a list; a numbered line is.
+    assert gesture_for("Pack the First Aid Kit before you go out on the trail.") != "count"
+    assert gesture_for("1. Check the port closures in the south first.") == "count"
+    # Thanks back and goodnights are warm.
+    assert gesture_for("You're welcome!") == "warm"
+    assert gesture_for("Goodnight, Shane.") == "warm"

@@ -293,7 +293,7 @@ def test_a_server_that_still_calls_a_tool_gets_asked_with_no_tools(parts, worksp
 def test_steps_left_note_near_the_end_only(parts, workspace):
     registry, *_ = parts
     grant = registry.add(str(workspace), "read")
-    client = ScriptedClient([tool_call("list_folder", call_id=str(i), folder_id=grant.id) for i in range(7)] + [answer("ok")])
+    client = ScriptedClient([tool_call("list_folder", call_id=str(i), folder_id=grant.id, path=f"d{i}") for i in range(7)] + [answer("ok")])
     run = Run("c000000000000")
     history = _finish(make_team(parts, client, max_steps_per_turn=8), run)
     notes = [call["messages"][-1]["content"] for call in client.calls]
@@ -360,3 +360,59 @@ def test_a_tool_call_written_as_text_on_the_last_step_is_not_the_answer(parts, w
     run = Run("c000000000001")
     _finish(make_team(parts, kept, max_steps_per_turn=3), run)
     assert run.final == "Two fixes are left." and len(kept.calls) == 4
+
+
+def test_the_same_call_a_third_time_is_not_run_until_something_changes(parts, workspace):
+    registry, *_ = parts
+    grant = registry.add(str(workspace), "code")
+    read = lambda n: tool_call("read_file", call_id=f"r{n}", folder_id=grant.id, path="notes.txt")  # noqa: E731
+    client = ScriptedClient([
+        read(1), read(2), read(3),  # third identical read is refused
+        tool_call("edit_file", call_id="e1", folder_id=grant.id, path="notes.txt", old_text="hello", new_text="hi"),
+        read(4),  # after a write, reading again works
+        answer("done"),
+    ])
+    run = Run("c000000000000")
+    history = _finish(make_team(parts, client), run)
+    results = {item["tool_call_id"]: item["content"] for item in history if item["role"] == "tool"}
+    assert "twice in this turn" in results["r3"]
+    assert "twice" not in results["r4"] and "hi world" in results["r4"]
+
+
+def test_after_three_blocked_repeats_the_next_step_is_the_last_and_says_where_it_got_stuck(parts, workspace):
+    registry, *_ = parts
+    grant = registry.add(str(workspace), "read")
+    read = lambda n: tool_call("read_file", call_id=f"r{n}", folder_id=grant.id, path="notes.txt")  # noqa: E731
+    client = ScriptedClient([read(n) for n in range(1, 6)] + [answer("I got stuck reading notes.txt; next I would try src/.")])
+    run = Run("c000000000000")
+    reply = _finish(make_team(parts, client), run)[-1]["content"]
+    assert "stuck" in reply
+    assert len(client.calls) == 6  # 2 real reads, 3 refused, then one last step instead of looping on
+    assert "tools are now off" in client.calls[-1]["messages"][-1]["content"]
+
+
+def test_refusals_with_real_steps_between_them_do_not_end_the_turn(parts, workspace):
+    registry, *_ = parts
+    grant = registry.add(str(workspace), "read")
+    read = lambda n, path="notes.txt": tool_call("read_file", call_id=f"r{n}", folder_id=grant.id, path=path)  # noqa: E731
+    client = ScriptedClient([
+        read(1), read(2), read(3),          # third is refused (1 in a row)
+        read(4, "src/app.py"),              # a real step resets the count
+        read(5), read(6, "src/app.py"),     # refused (1 in a row), then src/app.py a 2nd time runs (reset)
+        read(7), read(8, "src/app.py"),     # refused, refused (app.py a 3rd time): only 2 in a row
+        answer("done"),
+    ])
+    run = Run("c000000000000")
+    history = _finish(make_team(parts, client), run)
+    assert history[-1]["content"] == "done"
+    assert not any("tools are now off" in str(call["messages"][-1]["content"]) for call in client.calls)
+
+def test_remembered_facts_are_used_only_when_they_bear_on_the_question():
+    # Found overnight: "My dog died this morning" was kept for every chat, then came back in an unrelated
+    # answer about backups. Passing events stay in the chat, and kept facts are used only when relevant.
+    from axiom_ai_engine.agents import TOOL_SPECS, memory_block
+
+    block = memory_block("- The person's colleague Kelsea: spelled K-E-L-S-E-A.", "")
+    assert "only when it bears on what the person is asking now" in block
+    assert "never bring one up otherwise" in block
+    assert "passing feeling" in TOOL_SPECS["remember"]["description"]

@@ -108,17 +108,19 @@ def test_route_answers_only_when_switched_on(app, ready):  # noqa: F811
 
 WINDOW_CHECK = r"""
 const assert = require("node:assert/strict");
-const { TalkOver, HerVoice, isHoldOn } = require(process.argv[2]);
-for (const text of ["Stop.", "Wait, wait!", "Sam, hold on", "Okay stop please", "Tunggu sebentar.", "That’s enough", "Berhenti"]) assert.ok(isHoldOn(text), text);
+const { TalkOver, HerVoice, isHoldOn, isListening } = require(process.argv[2]);
+for (const text of ["Stop.", "Wait, wait!", "Sam, hold on", "Okay stop please", "Tunggu sebentar.", "That’s enough", "Berhenti", "Wait a second. Wait a second.", "Tunggu sebentar. Tunggu sebentar."]) assert.ok(isHoldOn(text), text);
 for (const text of ["", "Sam", "Yeah.", "Mm-hm", "No.", "Stop the watch at nine", "I can't wait", "Tidak"]) assert.ok(!isHoldOn(text), text);
+for (const text of ["Yeah.", "Mm-hmm.", "Oh begitu.", "Yes, exactly.", "Right. Right. Right. Right. Right. Right."]) assert.ok(isListening(text), text);
+for (const text of ["", "Yes, but wait", "No.", "What time is it?", "Bukan itu"]) assert.ok(!isListening(text), text);
 const rate = 16000, frame = (amp) => new Float32Array(640).fill(amp);  // 40 ms
 const settle = () => new Promise((resolve) => setImmediate(resolve));
-async function scene({ ask = async () => ({ stop: false }), text = "", sounds }) {
+async function scene({ ask = async () => ({ stop: false }), text = "", hear, sounds }) {
   const log = { starts: [], sizes: [], stops: [], heard: 0 };
   let clock = 0;
   const over = new TalkOver({ rate, now: () => clock, downsample: (parts) => Float32Array.from(parts.flatMap((part) => [...part])),
     ask: async (blob, start) => { log.starts.push(start); log.sizes.push(blob.size); return ask(log.starts.length); },
-    hear: async () => { log.heard += 1; return text; },
+    hear: async () => { log.heard += 1; return hear ? hear() : text; },
     stop: (frames, said) => { log.stops.push([frames.length, said]); over.end(); } });
   over.begin();
   for (const [amp, count] of sounds) for (let i = 0; i < count && over.working; i++) { over.push(frame(amp), 0.003); clock += 40; await settle(); }
@@ -130,6 +132,18 @@ async function scene({ ask = async () => ({ stop: false }), text = "", sounds })
   assert.deepEqual([log.starts, log.sizes[0], log.stops, log.over.working], [[true, false, false, false], 3 * 640 * 4, [], true]);
   log = await scene({ ask: async (n) => ({ stop: n === 20 }), sounds: [[0.2, 200]] });   // hands on the last 1.6 s
   assert.deepEqual(log.stops, [[40, undefined]]);
+  // The model mistakes a clear "okay" for an interruption: the word decides, unless it goes on.
+  log = await scene({ ask: async (n) => ({ stop: n === 8 }), text: "Okay.", sounds: [[0.003, 20], [0.2, 10], [0.003, 20]] });
+  assert.deepEqual([log.heard, log.stops], [1, []]);
+  log = await scene({ ask: async (n) => ({ stop: n === 8 }), text: "Not that.", sounds: [[0.003, 20], [0.2, 10], [0.003, 20]] });
+  assert.equal(log.stops.length, 1);
+  log = await scene({ ask: async (n) => ({ stop: n === 8 }), text: "Okay.", sounds: [[0.003, 20], [0.2, 40]] });
+  assert.deepEqual([log.heard, log.stops.length], [0, 1]);
+  // Speech recognition down: a real interruption still gets through.
+  log = await scene({ ask: async (n) => ({ stop: n === 8 }), hear: async () => { throw new Error("no whisper"); }, sounds: [[0.003, 20], [0.2, 10], [0.003, 20]] });
+  assert.equal(log.stops.length, 1);
+  log = await scene({ ask: async (n) => ({ stop: n === 8 }), hear: () => new Promise(() => {}), sounds: [[0.003, 20], [0.2, 10], [0.003, 50]] });
+  assert.equal(log.stops.length, 1);
   log = await scene({ text: "Wait.", sounds: [[0.003, 20], [0.2, 8], [0.003, 10]] });
   assert.deepEqual([log.heard, log.stops], [1, [[0, "Wait."]]]);
   log = await scene({ text: "Yeah.", sounds: [[0.003, 20], [0.2, 8], [0.003, 10]] });
