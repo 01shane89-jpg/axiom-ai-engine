@@ -112,6 +112,23 @@ Set it up once in **Settings > Voice**:
   answer stops it" must be on as well. It runs on the processor and needs `onnxruntime`. It does
   nothing for the Windows voices, and goes back to loudness whenever anything goes wrong.
 
+## Pages, charts and documents beside the chat
+
+Ask for a page, a chart or a document ("make a page that adds up my trip costs", "chart these
+numbers", "write this up as a one-page plan") and it opens beside the chat. Ask for changes in the chat. Every change is a new
+version, the arrows go back, and **Use this version** makes an older one the newest again. **Source**
+shows what was written, and **Save** puts a copy in the "AI drafts" of one of your Draft or Code folders,
+never over another file.
+
+- What is made belongs to its chat, stays on this computer, and goes when the chat is gone for good.
+- A page is code written by a model, so it runs behind a wall: a sandboxed frame on an address of its own,
+  with no reach to the app, your files, the internet, the camera or the microphone. A page that needs
+  something from the internet won't get it. `tests/test_artifact_wall.py` tries the ways out in a real browser.
+- A page forgets what you typed when it is closed or changed. A saved page opens in your browser, outside the
+  app's frame; it still can't load or send anything by itself, but it could take you to another website.
+- A small model manages small pages. For a chart it only gives the numbers, and the app draws it.
+- None of this in kids' safe mode, for members on their own devices, or for the helpers.
+
 ## Courses: let Sam teach
 
 The Courses button in the left strip lets Sam take one person through written lessons, one short step at a
