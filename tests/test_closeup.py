@@ -93,14 +93,14 @@ def test_whoever_talks_with_it_goes_first(keeper):
 def test_a_fresh_start_or_a_reply_about_to_be_spoken_is_not_idle(app, runtime):  # noqa: F811
     server, services, _ = app
     assert not services._unused()  # just opened: she may be about to speak
-    services.opened -= 61
+    # A minute later. Both, because on a computer that has just started the clock itself is under a minute.
+    services.opened = services.last_activity = time.monotonic() - 61
     assert services._unused()
     services.closeup._quiet = lambda: False
     assert call(server, "POST", "/api/settings", {"avatar_face": True, "avatar_face_runtime": str(runtime)})[0] == 200
-    services.opened, services.last_activity = services.opened - 61, 0.0
     assert call(server, "POST", "/api/face/start", {})[0] == 200
     wait_for(lambda: services.face.state == "ready")
-    services.last_activity = 0.0
+    services.last_activity = time.monotonic() - 61
     assert services._unused()
     assert call(server, "POST", "/api/face/begin", {})[0] == 200
     assert not services._unused()
