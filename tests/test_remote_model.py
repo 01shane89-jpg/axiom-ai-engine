@@ -410,6 +410,13 @@ def test_nothing_of_a_private_chat_goes_to_the_other_computer(home, monkeypatch)
                     time.sleep(0.02)
         assert len(seen["here"]) == 3 and all("page words True" in text for text in seen["here"])
         assert len(seen["there"]) == 3 and not any("page words True" in text for text in seen["there"])
+        # Flight records: one per turn of the ordinary chat, none for the private one.
+        records = lambda: [entry for entry in services.audit.tail() if entry["event"] == "turn_record"]
+        deadline = time.time() + 5
+        while len(records()) < 2 and time.time() < deadline:
+            time.sleep(0.02)
+        assert [entry["conversation_id"] for entry in records()] == [chats[False], chats[False]]
+        assert all(entry["outcome"] == "answered" and "page words" not in json.dumps(entry) for entry in records())
     finally:
         server.stop()
         services.remote.stop()

@@ -25,7 +25,7 @@ from typing import Any, Callable
 from urllib.parse import parse_qs, urlsplit
 
 from . import APP_NAME, __version__
-from .agents import SCREEN_STEPS, AgentTeam, DraftStream, Run, lead_system, memory_block, rules_block, run_turn
+from .agents import turn_record, SCREEN_STEPS, AgentTeam, DraftStream, Run, lead_system, memory_block, rules_block, run_turn
 from .brain import FileIndex
 from .audit import AuditLog
 from .commands import CommandRunner
@@ -713,6 +713,10 @@ class Services:
             turn = {"run_id": finished.id, "user": text, "final": finished.final, "events": steps}
             self.conversations.save_turn(conversation_id, turn, _compact_history(history), private=finished.private, packets=finished.packets)
             self.audit.record("turn_finished", run_id=finished.id, conversation_id=conversation_id, stopped=finished.stop.is_set())
+            if not finished.private and not finished.packets and not conversation.get("private"):
+                # Flight record: what Sam did and how it ended, for finding recurring failures. Kept on
+                # this computer in the audit log; no words from the chat or from files. Private chats: none.
+                self.audit.record("turn_record", conversation_id=conversation_id, **turn_record(finished, settings["max_steps_per_turn"]))
 
         language = self.turn_language.pop(conversation_id, None) if voice else None
         if voice:
