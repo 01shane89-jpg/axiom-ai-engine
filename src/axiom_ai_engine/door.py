@@ -18,16 +18,24 @@ Then the person gets a *desk*, and a desk is all they can reach:
   folders, files, commands, memory, the vault, plugins, the screen or the network tools, and
   the model is called without any tools.
 
+Both can talk out loud in their own chats: a recording comes in, words go out, and an answer comes
+back as sound. Recordings are held in memory only. A member's are heard without the owner's
+remembered names, and the owner's own cloned voice never speaks for a member.
+
+The assistant's own pictures and movement clips, chosen on the computer, are shown to the owner only.
+
 Settings, folders, models, safe mode and this list itself have no route here at all.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import sys
 import threading
 import time
+from dataclasses import dataclass
 from http import HTTPStatus
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -36,11 +44,14 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 from urllib.parse import parse_qs, urlsplit
 
-from .agents import DraftStream, Run
+from .agents import VOICE_RULES, DraftStream, Run, voice_note
+from .avatar import CLIPS, SLOTS
 from .courses import CourseDesk, courses_line, shown_with
+from .face_live import gesture_for
 from .llm import LLMError
 from .people import SESSION_SECONDS, People, PeopleError
 from .store import ConversationStore
+from .voice import VoiceError
 
 if TYPE_CHECKING:
     from .server import Services
@@ -49,17 +60,24 @@ DOOR_PORT = 8791
 COOKIE = "__Host-sam"
 MAX_BODY = 256 * 1024
 MAX_MESSAGE = 20_000
+MAX_SOUND = 3 * 1024 * 1024  # about 95 seconds of 16 kHz mono speech
+MAX_SPOKEN = 1000  # one piece; the page sends an answer a sentence or two at a time
+SPEAK_WAIT_SECONDS = 30.0
 FILES = {
     "/": ("door.html", "text/html; charset=utf-8"),
     "/door.js": ("door.js", "text/javascript; charset=utf-8"),
     "/door.css": ("door.css", "text/css; charset=utf-8"),
     "/avatar.js": ("avatar.js", "text/javascript; charset=utf-8"),
+    "/vad.js": ("vad.js", "text/javascript; charset=utf-8"),
+    "/door_talk.js": ("door_talk.js", "text/javascript; charset=utf-8"),
+    "/door_look.js": ("door_look.js", "text/javascript; charset=utf-8"),
+    "/assist_core.js": ("assist_core.js", "text/javascript; charset=utf-8"),
     "/logo.png": ("logo.png", "image/png"),
     "/plex-sans.woff2": ("plex-sans.woff2", "font/woff2"),
     "/plex-mono.woff2": ("plex-mono.woff2", "font/woff2"),
 }
 HEADERS = {
-    "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+    "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
     "Cache-Control": "no-store",
@@ -144,9 +162,32 @@ class OwnerDesk:
         self._chat(chat_id)
         return self.services.conversations.delete(chat_id)
 
-    def send(self, chat_id: str, text: str) -> Run:
+    def send(self, chat_id: str, text: str, voice: bool = False) -> Run:
         self._chat(chat_id)
-        return self.services.start_chat(chat_id, _message(text), away=True)
+        return self.services.start_chat(chat_id, _message(text), voice=voice, away=True)
+
+    def can_talk(self) -> dict[str, bool]:
+        return self.services.speech_ready(owner=True)
+
+    def warm(self) -> None:
+        self.services.warm_away(owner=True)
+
+    def hear(self, chat_id: str, sound: bytes) -> str:
+        self._chat(chat_id)
+        services = self.services
+        hints = "\n".join(part for part in (services.memory.load(), services.conversations.memory(chat_id)) if part)
+        return services.hear_away(sound, chat_id, hints=hints, held=services.spoken_language, turns=services.turn_language)
+
+    def speak(self, chat_id: str, text: str) -> bytes:
+        self._chat(chat_id)
+        return self.services.speak_away(text, self.services.spoken_language.get(chat_id), owner=True)
+
+    def look(self) -> dict[str, Any]:
+        """How the assistant looks on the computer: which clips and pictures there are."""
+        return self.services.avatar.away(str(self.services.settings.load().get("avatar_body_pose") or "stand"))
+
+    def look_file(self, name: str) -> tuple[bytes, str]:
+        return self.services.avatar.away_file(name)
 
     def run(self, run_id: str) -> Run:
         run = self.services.runs.get(run_id)
@@ -169,10 +210,20 @@ class OwnerDesk:
         self.services.audit.record("command_decision", run_id=run_id, approval_id=approval_id, decision=decision, away=True)
 
 
+@dataclass(frozen=True)
+class Speech:
+    """The parts of speech a member's desk may use, and nothing else of the app."""
+
+    ready: Callable[[], dict[str, bool]]
+    warm: Callable[[], None]
+    hear: Callable[..., str]
+    speak: Callable[[str, str | None], bytes]
+
+
 class MemberDesk:
     """One member's own chats. Talks to the model; can do nothing else."""
 
-    def __init__(self, folder: Path, person: dict[str, Any], *, ask: Callable[[], tuple[Any, dict[str, Any]]], record: Callable[..., None], courses: CourseDesk | None = None, assistant: Callable[[], str] = lambda: "Sam") -> None:
+    def __init__(self, folder: Path, person: dict[str, Any], *, ask: Callable[[], tuple[Any, dict[str, Any]]], record: Callable[..., None], courses: CourseDesk | None = None, assistant: Callable[[], str] = lambda: "Sam", speech: Speech | None = None) -> None:
         self.person = {"id": person["id"], "name": person["name"]}
         self.store = ConversationStore(folder)
         self.runs: dict[str, Run] = {}
@@ -181,6 +232,9 @@ class MemberDesk:
         self._record = record
         self._courses = courses  # this person's own desk, never the owner's
         self._assistant = assistant
+        self._speech = speech
+        self._held: dict[str, str] = {}  # the language each of their chats is spoken in
+        self._turns: dict[str, str | None] = {}
         self._lock = threading.Lock()
 
     def _latest(self, chat_id: str) -> Run | None:
@@ -213,7 +267,7 @@ class MemberDesk:
     def answer(self, run_id: str, approval_id: str, decision: str) -> None:
         raise DoorError(403, "Only the owner can allow steps on the computer.")
 
-    def send(self, chat_id: str, text: str) -> Run:
+    def send(self, chat_id: str, text: str, voice: bool = False) -> Run:
         text = _message(text)
         chat = self.store.get(chat_id)
         with self._lock:
@@ -229,8 +283,9 @@ class MemberDesk:
                 self.runs.pop(old, None)
             self.runs[run.id] = run
             self.latest[chat_id] = run.id
+            language = self._turns.pop(chat_id, None) if voice else None
         self._record("turn_started", run_id=run.id, person=self.person["id"], chars=len(text), **({"course": True} if lesson else {}))
-        work, args = (self._teach, (run, lesson, history, text)) if lesson else (self._work, (run, client, settings, history, text))
+        work, args = (self._teach, (run, lesson, history, text)) if lesson else (self._work, (run, client, settings, history, text, voice_note(language) if voice else ""))
         threading.Thread(target=work, args=args, name="member-turn", daemon=True).start()
         return run
 
@@ -279,12 +334,40 @@ class MemberDesk:
             stream.finish(cleared=True)
             return ""
 
-    def _messages(self, settings: dict[str, Any], history: list[dict[str, Any]], text: str) -> list[dict[str, Any]]:
+    def can_talk(self) -> dict[str, bool]:
+        return self._speech.ready() if self._speech else {"hear": False, "speak": False}
+
+    def warm(self) -> None:
+        if self._speech:
+            self._speech.warm()
+
+    def hear(self, chat_id: str, sound: bytes) -> str:
+        self.store.get(chat_id)
+        if self._speech is None:
+            raise VoiceError("No speech here.")
+        return self._speech.hear(sound, chat_id, hints="", held=self._held, turns=self._turns)
+
+    def speak(self, chat_id: str, text: str) -> bytes:
+        self.store.get(chat_id)
+        if self._speech is None:
+            raise VoiceError("No speech here.")
+        return self._speech.speak(text, self._held.get(chat_id))
+
+    def look(self) -> dict[str, Any]:
+        return {"clips": [], "still": ""}  # the owner's own pictures
+
+    def look_file(self, name: str) -> tuple[bytes, str]:
+        raise KeyError("That picture isn't there.")
+
+    def _messages(self, settings: dict[str, Any], history: list[dict[str, Any]], text: str, spoken: str = "") -> list[dict[str, Any]]:
+        """spoken: the note that goes with words said out loud ('' for typed ones)."""
         system = MEMBER_SYSTEM.format(assistant=settings.get("assistant_name") or "the assistant", person=self.person["name"])
         if self._courses is not None:
             system += courses_line(self._courses.load()[0])
+        if spoken:
+            system += VOICE_RULES
         # About 3 characters a token, leaving room for the answer. The oldest go first.
-        room = max(4000, (settings["context_size"] - settings["max_output_tokens"]) * 3 - len(system)) - len(text)
+        room = max(4000, (settings["context_size"] - settings["max_output_tokens"]) * 3 - len(system)) - len(text) - len(spoken)
         kept: list[dict[str, Any]] = []
         for item in reversed(history):
             room -= len(str(item.get("content") or ""))
@@ -293,9 +376,9 @@ class MemberDesk:
             kept.insert(0, {"role": item["role"], "content": str(item.get("content") or "")})
         while kept and kept[0]["role"] != "user":
             kept.pop(0)
-        return [{"role": "system", "content": system}, *kept, {"role": "user", "content": text}]
+        return [{"role": "system", "content": system}, *kept, {"role": "user", "content": text + spoken}]
 
-    def _work(self, run: Run, client: Any, settings: dict[str, Any], history: list[dict[str, Any]], text: str) -> None:
+    def _work(self, run: Run, client: Any, settings: dict[str, Any], history: list[dict[str, Any]], text: str, spoken: str = "") -> None:
         class Stopped(Exception):
             pass
 
@@ -312,7 +395,7 @@ class MemberDesk:
 
         failed = False
         try:
-            run.final = str(client.chat(self._messages(settings, history, text), on_text=on_text).get("content") or "").strip()
+            run.final = str(client.chat(self._messages(settings, history, text, spoken), on_text=on_text).get("content") or "").strip()
         except Stopped:
             run.final = ("".join(said).strip() + "\n\n(Stopped.)").strip()
         except LLMError as error:
@@ -354,6 +437,7 @@ class Door:
         self.problem = ""
         self.httpd: DoorServer | None = None
         self._desks: dict[str, MemberDesk] = {}
+        self._talking: dict[tuple[str, str], threading.Lock] = {}
         self._lock = threading.Lock()
 
     # -- open and shut ------------------------------------------------------------------
@@ -407,8 +491,19 @@ class Door:
         with self._lock:
             if person["id"] not in self._desks:
                 self._desks[person["id"]] = MemberDesk(self.services.home / "people" / person["id"], person, ask=self.services.member_model, record=self.services.audit.record,
-                                                        courses=self.services.courses.for_person(person), assistant=lambda: self.services.settings.load().get("assistant_name") or "Sam")
+                                                        courses=self.services.courses.for_person(person), assistant=lambda: self.services.settings.load().get("assistant_name") or "Sam", speech=self._speech())
             return self._desks[person["id"]]
+
+
+    def _speech(self) -> Speech:
+        services = self.services
+        return Speech(ready=lambda: services.speech_ready(owner=False), warm=lambda: services.warm_away(owner=False),
+                      hear=lambda *args, **more: services.hear_away(*args, **more), speak=lambda text, language: services.speak_away(text, language, owner=False))
+
+    def one_at_a_time(self, person_id: str, what: str) -> threading.Lock:
+        """Speech is heavy work, so each person gets one recording and one spoken piece at a time."""
+        with self._lock:
+            return self._talking.setdefault((person_id, what), threading.Lock())
 
 
 ROUTES = [(method, re.compile(f"^{pattern}$"), name) for method, pattern, name in [
@@ -417,11 +512,17 @@ ROUTES = [(method, re.compile(f"^{pattern}$"), name) for method, pattern, name i
     ("GET", "/api/chats/(?P<chat>c[0-9a-f]{12})", "get"),
     ("DELETE", "/api/chats/(?P<chat>c[0-9a-f]{12})", "delete"),
     ("POST", "/api/chats/(?P<chat>c[0-9a-f]{12})/messages", "send"),
+    ("POST", "/api/chats/(?P<chat>c[0-9a-f]{12})/hear", "hear"),
+    ("POST", "/api/chats/(?P<chat>c[0-9a-f]{12})/speak", "speak"),
+    ("POST", "/api/talk", "talk"),
+    ("GET", f"/api/look/(?P<look>{'|'.join((*CLIPS, *SLOTS))})", "look"),
     ("GET", "/api/runs/(?P<run>r[0-9a-f]{12})/events", "events"),
     ("POST", "/api/runs/(?P<run>r[0-9a-f]{12})/stop", "stop"),
     ("POST", "/api/runs/(?P<run>r[0-9a-f]{12})/approvals/(?P<approval>a[0-9a-f]{10})", "answer"),
     ("GET", "/api/courses/(?P<course>[a-z0-9][a-z0-9-]{0,39})/pictures/(?P<file>[A-Za-z0-9_-]{1,81}[.](?:png|jpg))", "picture"),
 ]]
+
+HEAR_PATH = next(pattern for _, pattern, name in ROUTES if name == "hear")
 
 
 def make_door_handler(door: Door) -> type[BaseHTTPRequestHandler]:
@@ -435,13 +536,13 @@ def make_door_handler(door: Door) -> type[BaseHTTPRequestHandler]:
         def log_message(self, format: str, *args: Any) -> None:
             return
 
-        def _send(self, status: int, payload: bytes, kind: str, cookie: str = "") -> None:
+        def _send(self, status: int, payload: bytes, kind: str, cookie: str = "", more: dict[str, str] | None = None) -> None:
             self.send_response(status)
             self.send_header("Content-Type", kind)
             self.send_header("Content-Length", str(len(payload)))
             if cookie:
                 self.send_header("Set-Cookie", cookie)
-            for name, value in HEADERS.items():
+            for name, value in {**HEADERS, **(more or {})}.items():
                 self.send_header(name, value)
             self.end_headers()
             self.wfile.write(payload)
@@ -470,13 +571,17 @@ def make_door_handler(door: Door) -> type[BaseHTTPRequestHandler]:
                 return ""
             return found.value if found else ""
 
-        def _body(self) -> dict[str, Any]:
+        def _length(self, most: int, too_long: str) -> int:
             try:
                 length = int(self.headers.get("Content-Length") or 0)
             except ValueError as error:
                 raise DoorError(400, "Bad request.") from error
-            if not 0 <= length <= MAX_BODY:
-                raise DoorError(413, "That message is too long.")
+            if not 0 <= length <= most:
+                raise DoorError(413, too_long)
+            return length
+
+        def _body(self) -> dict[str, Any]:
+            length = self._length(MAX_BODY, "That message is too long.")
             if not length:
                 return {}
             try:
@@ -494,14 +599,16 @@ def make_door_handler(door: Door) -> type[BaseHTTPRequestHandler]:
                 name, kind = FILES[parts.path]
                 self._send(HTTPStatus.OK, resources.files("axiom_ai_engine").joinpath("ui", name).read_bytes(), kind)
                 return
-            if method != "GET" and (self._one("Origin") != f"https://{people.address()}" or not self._one("Content-Type").startswith("application/json")):
+            # A recording is the one thing that isn't JSON, and only where a recording belongs.
+            kind = "audio/wav" if method == "POST" and HEAR_PATH.match(parts.path) else "application/json"
+            if method != "GET" and (self._one("Origin") != f"https://{people.address()}" or not self._one("Content-Type").startswith(kind)):
                 raise DoorError(403, "Wrong page.")
             token = self._token()
             signed_in = people.signed_in(person, token)
             if (method, parts.path) == ("GET", "/api/me"):
                 assistant = door.services.settings.load().get("assistant_name") or "Sam"
                 self._json({"assistant": assistant, "name": person["name"], "signed_in": signed_in, "joined": bool(person.get("password")),
-                            "ready": door.services.chat_ready(), **({"role": person["role"]} if signed_in else {})})
+                            "ready": door.services.chat_ready(), **({"role": person["role"], "talk": door.desk(person).can_talk(), "look": door.desk(person).look()} if signed_in else {})})
                 return
             if method == "POST" and parts.path in ("/api/join", "/api/sign-in"):
                 body = self._body()
@@ -525,10 +632,49 @@ def make_door_handler(door: Door) -> type[BaseHTTPRequestHandler]:
                 if match and name == "picture":
                     self._send(HTTPStatus.OK, *door.desk(person).picture(match["course"], match["file"]))
                     return
+                if match and name == "look":
+                    self._look(*door.desk(person).look_file(match["look"]))
+                    return
+                if match and name in ("hear", "speak"):
+                    self._speech(person, name, match["chat"])
+                    return
                 if match:
                     self._json(self._desk_answer(door.desk(person), name, match.groupdict(), parse_qs(parts.query)))
                     return
             raise DoorError(404, "Not found.")
+
+        def _look(self, data: bytes, kind: str) -> None:
+            """A clip or picture. The phone may keep it, but asks (signed in) each time if it still counts."""
+            tag = f'"{hashlib.sha256(data).hexdigest()[:32]}"'
+            more = {"Cache-Control": "private, no-cache", "ETag": tag}
+            if self._one("If-None-Match") == tag:
+                self._send(HTTPStatus.NOT_MODIFIED, b"", kind, more=more)
+            else:
+                self._send(HTTPStatus.OK, data, kind, more=more)
+
+        def _speech(self, person: dict[str, Any], name: str, chat_id: str) -> None:
+            desk = door.desk(person)
+            turn = door.one_at_a_time(person["id"], name)
+            if name == "hear":
+                sound = self.rfile.read(self._length(MAX_SOUND, "That was too long. Keep it under a minute and a half."))
+                text = ""
+            else:
+                sound, text = b"", str(self._body().get("text") or "").strip()
+                if not text or len(text) > MAX_SPOKEN:
+                    raise DoorError(400, "Send one or two sentences at a time.")
+            if not turn.acquire(timeout=0 if name == "hear" else SPEAK_WAIT_SECONDS):
+                raise DoorError(409, "Still working on the last thing you said." if name == "hear" else "Still speaking the last part.")
+            try:
+                if name == "hear":
+                    self._json({"text": desk.hear(chat_id, sound)})
+                    return
+                audio = desk.speak(chat_id, text)
+                self._send(HTTPStatus.OK if audio else HTTPStatus.NO_CONTENT, audio, "audio/wav", more={"X-Move": gesture_for(text)})
+            except VoiceError as error:  # its words can name files on the computer
+                audit.record("door_speech_failed", person=person["id"], what=name, kind=type(error).__name__)
+                raise DoorError(503, "Speech isn't working on the computer right now. Look at Settings > Voice there." if person["role"] == "owner" else "Speech isn't working right now. You can still type.") from error
+            finally:
+                turn.release()
 
         def _desk_answer(self, desk: OwnerDesk | MemberDesk, name: str, ids: dict[str, str], query: dict[str, list[str]]) -> Any:
             if name == "chats":
@@ -540,7 +686,11 @@ def make_door_handler(door: Door) -> type[BaseHTTPRequestHandler]:
             if name == "delete":
                 return {"deleted": desk.delete(ids["chat"])}
             if name == "send":
-                return {"run_id": desk.send(ids["chat"], self._body().get("text")).id}
+                body = self._body()
+                return {"run_id": desk.send(ids["chat"], body.get("text"), voice=body.get("spoken") is True).id}
+            if name == "talk":
+                desk.warm()
+                return {"ok": True}
             if name == "stop":
                 desk.run(ids["run"]).stop.set()
                 return {"stopping": True}

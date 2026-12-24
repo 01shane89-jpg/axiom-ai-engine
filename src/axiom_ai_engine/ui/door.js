@@ -76,6 +76,8 @@ function extras(shown, live) {
 // ---- signing in ------------------------------------------------------------------------
 function gate(title, text, { form = false, code = false, retry = false } = {}) {
   now.run = "";
+  DoorTalk.end();
+  DoorLook.off();
   $("app").hidden = true;
   $("gate").hidden = false;
   $("gate-title").textContent = title;
@@ -105,7 +107,9 @@ async function start() {
   $("list-title").textContent = name();
   $("me").textContent = now.me.name;
   $("text").placeholder = `Message ${name()}`;
-  AxiomAvatar.mount($("chat-swarm"), () => (now.me.ready ? now.mode : "off"));
+  AxiomAvatar.mount($("chat-swarm"), () => (now.me.ready ? DoorTalk.mode() || now.mode : "off"));
+  DoorTalk.offer(now.me.talk);
+  DoorLook.offer(now.me.look, name());
   if (wide.matches) blank(); else show("list");
   loadChats();
 }
@@ -144,6 +148,7 @@ async function loadChats() {
 }
 
 function blank() {
+  DoorTalk.end();
   now.chat = ""; now.run = "";
   $("title").textContent = "New chat";
   $("delete").hidden = true;
@@ -156,6 +161,7 @@ async function open(id) {
   let chat;
   try { chat = await api("GET", `/api/chats/${id}`); }
   catch (error) { problem(error.message); return; }
+  DoorTalk.end();
   now.chat = id; now.run = "";
   $("title").textContent = chat.title;
   $("delete").hidden = false;
@@ -178,6 +184,11 @@ function bottom(force) {
   if (force || box.scrollHeight - box.scrollTop - box.clientHeight < 160) box.scrollTop = box.scrollHeight;
 }
 
+// Whoever is reading the newest words keeps seeing them when the room for the chat changes.
+let low = true;
+$("messages").addEventListener("scroll", () => { const box = $("messages"); low = box.scrollHeight - box.scrollTop - box.clientHeight < 40; });
+new ResizeObserver(() => { if (low) bottom(true); }).observe($("messages"));
+
 // A long step is read from its first line, so it stays on screen when its picture arrives.
 function bottomOf(first) {
   const box = $("messages");
@@ -195,7 +206,7 @@ function working(on) {
 }
 
 $("new").addEventListener("click", () => { blank(); loadChats(); $("text").focus(); });
-$("back").addEventListener("click", () => { now.run = ""; now.chat = ""; show("list"); loadChats(); });
+$("back").addEventListener("click", () => { DoorTalk.end(); now.run = ""; now.chat = ""; show("list"); loadChats(); });
 $("delete").addEventListener("click", async () => {
   if ($("delete").dataset.sure !== now.chat) {
     $("delete").dataset.sure = now.chat;
@@ -203,6 +214,7 @@ $("delete").addEventListener("click", async () => {
     setTimeout(() => { $("delete").dataset.sure = ""; $("delete").textContent = "Delete"; }, 4000);
     return;
   }
+  DoorTalk.end();
   try { await api("DELETE", `/api/chats/${now.chat}`); } catch (error) { problem(error.message); return; }
   if (wide.matches) blank(); else show("list");
   loadChats();
@@ -218,22 +230,30 @@ $("text").addEventListener("keydown", (event) => {
 
 $("composer").addEventListener("submit", (event) => { event.preventDefault(); say($("text").value.trim(), true); });
 
-async function say(text, typed = false) {
+// The chat being talked in, made now if there is none yet.
+async function thisChat() {
+  if (!now.chat) { now.chat = (await api("POST", "/api/chats")).id; now.fresh = now.chat; }
+  return now.chat;
+}
+
+async function say(text, typed = false, spoken = false) {
   if (!text || now.mode === "thinking") return;
+  if (!spoken) DoorTalk.quiet();
   working(true);
   try {
-    const fresh = !now.chat;
-    if (fresh) now.chat = (await api("POST", "/api/chats")).id;
-    const { run_id } = await api("POST", `/api/chats/${now.chat}/messages`, { text });
+    await thisChat();
+    const fresh = now.fresh === now.chat;
+    const { run_id } = await api("POST", `/api/chats/${now.chat}/messages`, { text, spoken });
+    now.fresh = "";
     if (typed) { $("text").value = ""; grow(); }
     document.querySelectorAll(".choices").forEach((old) => old.remove());
     if (fresh) { $("messages").replaceChildren(); $("title").textContent = text.split("\n")[0].slice(0, 60); $("delete").hidden = false; }
     $("messages").append(mine(text));
     bottom(true);
-    follow(run_id);
-  } catch (error) { working(false); problem(error.message); }
+    follow(run_id, DoorTalk.voice(spoken));
+  } catch (error) { working(false); problem(error.message); DoorTalk.again(); }
 }
-$("stop").addEventListener("click", async () => { if (now.run) try { await api("POST", `/api/runs/${now.run}/stop`); } catch (error) { problem(error.message); } });
+$("stop").addEventListener("click", async () => { DoorTalk.quiet(); if (now.run) try { await api("POST", `/api/runs/${now.run}/stop`); } catch (error) { problem(error.message); } });
 
 function askCard(event, runId) {
   const card = el("section", { class: "ask", id: event.approval_id, "aria-label": "Approval" });
@@ -252,7 +272,8 @@ function askCard(event, runId) {
   return card;
 }
 
-async function follow(runId) {
+// voice: what says the answer out loud as it is written, or null (door_talk.js).
+async function follow(runId, voice = null) {
   now.run = runId;
   working(true);
   const doing = el("p", { class: "doing", role: "status", text: "Thinking…" });
@@ -266,7 +287,7 @@ async function follow(runId) {
     catch (error) {
       // A phone that slept or changed networks: the answer goes on without it.
       if (now.run !== runId) return;
-      if (!error.away || (misses += 1) > 20) { doing.remove(); working(false); now.run = ""; problem(error.message); return; }
+      if (!error.away || (misses += 1) > 20) { doing.remove(); working(false); now.run = ""; problem(error.message); voice?.finish(); return; }
       doing.textContent = "Reconnecting…";
       await new Promise((resolve) => setTimeout(resolve, 1500));
       continue;
@@ -275,6 +296,7 @@ async function follow(runId) {
     after = batch.after;
     if (doing.textContent === "Reconnecting…") doing.textContent = "Thinking…";
     for (const event of batch.events) {
+      voice?.hear(event);
       if (event.type === "draft" || event.type === "final" || event.type === "error") {
         const next = event.type === "error" ? el("p", { class: "error", role: "alert", text: event.text }) : answer(event.text, urls(shown));
         if (live) live.replaceWith(next); else doing.before(next);
@@ -287,16 +309,18 @@ async function follow(runId) {
       else if (event.type === "draft_cleared") { live?.remove(); live = null; }
       else if (event.type === "step") doing.textContent = event.summary || "Working…";
       else if (event.type === "note") doing.textContent = event.text;
-      else if (event.type === "approval_needed") { if (!$(event.approval_id)) doing.before(askCard(event, runId)); }
+      else if (event.type === "approval_needed") { if (!$(event.approval_id)) { doing.before(askCard(event, runId)); bottom(true); } }
       else if (event.type === "approval_answered") {
         const row = $(event.approval_id)?.querySelector(".row");
         row?.replaceChildren(el("p", { class: "doing", text: event.decision === "deny" ? "Not allowed." : "Allowed." }));
       }
       bottom();
     }
-    if (batch.done) { doing.remove(); now.run = ""; working(false); loadChats(); return; }
+    if (batch.done) { doing.remove(); now.run = ""; working(false); loadChats(); if (voice) voice.finish(); else DoorTalk.again(); return; }
   }
 }
 
+DoorTalk.wire();
+DoorLook.wire();
 document.addEventListener("visibilitychange", () => { if (!document.hidden && now.me?.signed_in && !now.run && document.body.dataset.view === "list") loadChats(); });
 start();
