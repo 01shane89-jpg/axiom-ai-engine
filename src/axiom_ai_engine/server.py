@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import parse_qs, urlsplit
 
+from .mathtext import plain_maths
 from . import APP_NAME, __version__
 from .agents import turn_record, SCREEN_STEPS, AgentTeam, DraftStream, Run, lead_system, memory_block, rules_block, run_turn
 from .brain import FileIndex
@@ -899,7 +900,7 @@ class Services:
             try:
                 if reply.ask is not None:
                     answer = self._course_answer(run, reply.ask, settings) or reply.fallback
-                run.final = "\n\n".join(part for part in (answer, reply.text) if part)
+                run.final = plain_maths("\n\n".join(part for part in (answer, reply.text) if part))
                 if answer:
                     # The spoken answer follows the drafts, so the last one holds everything.
                     run.emit("draft", agent="lead", text=run.final)
@@ -951,7 +952,7 @@ class Services:
         def work() -> None:
             run.emit("started")
             answer, how = safe_reply(client, history, text, name=(settings.get("assistant_name") or "Sam"), danger_text=self.guard.danger_text())
-            run.final = answer
+            run.final = answer = plain_maths(answer)
             run.emit("final", text=answer)
             turn = {"run_id": run.id, "user": text, "final": answer, "events": [], "safe": how}
             new_history = [*history, {"role": "user", "content": text}, {"role": "assistant", "content": answer}]
