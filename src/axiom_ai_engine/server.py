@@ -335,7 +335,13 @@ class Services:
 
     def make_team(self, client: ChatClient, settings: dict[str, Any], remember: Callable[[str, str], str] | None, *, read_only: bool = False, skills: Any = None, assist: bool = False, screen: bool = True) -> AgentTeam:
         return AgentTeam(client=client, folders=self.folders, files=self.files, commands=self.commands, audit=self.audit, settings=settings, skills=skills or self.skills, plugins=self.plugins, remember=remember, brain=self.brain, read_only=read_only, claude=self.claude, desktop=self.desktop if assist else None, private_client=lambda: self.private_client(settings),
-                         computer=self.desktop if screen and not read_only else None)
+                         computer=self.desktop if screen and not read_only else None, system=self.system_report)
+
+    def system_report(self, view: str, name: str = "") -> dict[str, Any]:
+        """Sam's read-only look at this computer, plus the link to the other computer's model."""
+        if view == "other_computer":
+            return self.remote.diagnose()
+        return self.system_info.report(view, name)
 
     # ---- self-check (see selfcheck.py) ----------------------------------------------------
     def _own_skills(self) -> dict[str, Path]:
@@ -1177,6 +1183,11 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
         services.audit.record("model_key_set", on=services.model_key.is_set())
         services.remote.recheck()
         return {"model_key_set": services.model_key.is_set()}
+
+    @route("POST", "/api/remote-model/check")
+    def check_remote_model(body: dict, query: dict) -> Any:
+        """Check the other computer now, step by step (cable, model server port, model and key)."""
+        return services.remote.diagnose()
 
     @route("POST", "/api/pairing-code")
     def post_pairing_code(body: dict, query: dict) -> Any:

@@ -148,9 +148,12 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
             "load, memory, disks, the biggest memory users. view=processes: programs running, with memory and processor time. "
             "view=services: Windows services. view=ports: which program listens on which network port. filter narrows it to a program, "
             "service or port. Use it when the person asks what is running, what is slow or using memory, whether a program or "
-            "service is on, or what holds a port. Explain what you find with the vault's notes on their computers."
+            "service is on, or what holds a port. view=other_computer: checks now whether the other computer that runs the chat "
+            "model (the Nitro) is connected, step by step: network route, on the cable, model server port, model and key; use it "
+            "whenever the person asks if the Nitro or the other computer is connected, and read its summary to them. "
+            "Explain what you find with the vault's notes on their computers."
         ),
-        "parameters": {"type": "object", "properties": {"view": {"type": "string", "enum": ["overview", "processes", "services", "ports"]},
+        "parameters": {"type": "object", "properties": {"view": {"type": "string", "enum": ["overview", "processes", "services", "ports", "other_computer"]},
                                                         "filter": {"type": "string", "description": "Optional: part of a program or service name, or a port number."}},
                        "required": ["view"]},
     },
