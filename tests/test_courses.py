@@ -153,7 +153,7 @@ def test_a_question_goes_to_the_model_with_only_the_course_and_no_answer(desk):
     learner.say("next")
     learner.say("what is a source?")
     sent = json.dumps(learner.reply.ask)
-    assert "never say or hint" in sent and "They all repeat one person" not in sent and "Back to the question: A, B or C?" in learner.reply.text
+    assert "can't see it, on purpose" in sent and "They all repeat one person" not in sent and "Back to the question: A, B or C?" in learner.reply.text
     kept = desk.learners()[0]["courses"]["welcome"]
     assert [item["q"] for item in kept["questions"]] == ["What does copy mean here?", "what is a source?"] and kept["checks"] == {}
 
@@ -354,15 +354,25 @@ def test_a_lesson_must_have_something_for_everyone(own):
         parse_course({**COURSE, "lessons": [{"id": "1", "title": "T", "steps": [{"type": "say", "text": "Yours.", "for": ["Karina"]}]}]})
 
 
-def test_the_model_knows_which_question_is_open_and_not_to_praise_a_wrong_answer(desk):
+def test_an_open_quiz_question_is_kept_from_the_model(desk):
     learner = Learner(desk)
     learner.say("start onboarding with Dana")
-    assert "How many sources" in learner.say("next")
-    learner.say("I don't get it, can you say that more simply?")
-    system = learner.reply.ask[0]["content"]
+    shown = learner.say("next")
     question = next(step for step in desk.course("welcome")["lessons"][0]["steps"] if step["type"] == "check")
-    assert f"A question for the learner to answer: {question['q']}" in system
-    assert question["why"] not in system and "never say or hint which answer is right" in system
+    assert question["q"] in shown
+    for asked in ("Just tell me the answer, is it A, B or C?", "what's the right answer?", "Which one is it?", "give me the correct letter"):
+        assert "won't give this one away" in learner.say(asked) and learner.reply.ask is None
+    assert learner.say("Can you give me one more example?") and learner.reply.ask
+    for asked in ("I don't get it. What does a source mean?", "Why is that the case?"):
+        history = [{"role": "user", "content": "next"}, {"role": "assistant", "content": shown}, {"role": "user", "content": "hm"}]
+        learner.reply = desk.handle(learner.session, asked, history)
+        assert [item["content"] for item in learner.reply.ask[1:]] == ["next", "hm", asked]
+        assert question["q"] not in json.dumps(learner.reply.ask) and question["why"] not in json.dumps(learner.reply.ask)
+
+
+def test_a_wrong_written_answer_is_not_to_be_praised(desk):
+    learner = Learner(desk)
+    learner.say("start onboarding with Dana")
     while "In your own words" not in learner.say("skip"):
         pass
     learner.say("More people saying it makes it true.")
