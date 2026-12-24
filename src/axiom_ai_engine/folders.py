@@ -15,6 +15,8 @@ Rules that hold for every tool:
 from __future__ import annotations
 
 import fnmatch
+import functools
+import inspect
 import io
 import json
 import os
@@ -63,7 +65,9 @@ class FolderGrant:
 
 
 VAULT_ID = "vault"
+CHANGE_ID = re.compile(r"c\d{1,20}[0-9a-f]{6}")
 COMPUTER_ID = "computer"  # the whole computer, when the person switched that on (computer.py)
+OTHER_ID = "other-computer"  # another computer of the person's, while it is connected (other_computer.py)
 NAME_SEARCH_SECONDS = 8.0
 # Windows marks files that are only in the cloud (OneDrive): offline, recall on open, recall on data access.
 ONLINE_ONLY = 0x1000 | 0x40000 | 0x400000
@@ -75,8 +79,9 @@ SEARCH_FIRST = ("documents", "desktop", "onedrive", "downloads", "pictures", "vi
 
 
 class FolderRegistry:
-    def __init__(self, home: Path, vault: Callable[[], str] | None = None, computer: Any = None) -> None:
+    def __init__(self, home: Path, vault: Callable[[], str] | None = None, computer: Any = None, other: Any = None) -> None:
         self.computer = computer
+        self.other = other
         self.path = home / "folders.json"
         self._lock = threading.Lock()
         # The memory vault (an Obsidian vault, Settings > Memory). The AI may read it
@@ -96,9 +101,9 @@ class FolderRegistry:
 
     def for_agents(self) -> list[FolderGrant]:
         """The folders the AI may use: the approved folders, the memory vault and, when the
-        person switched it on, the whole computer."""
+        person switched it on, the whole computer and another one that is connected."""
         grants = self.list()
-        more = (self.vault_grant(grants), self.computer.grant() if self.computer else None)
+        more = (self.vault_grant(grants), self.computer.grant() if self.computer else None, self.other.grant() if self.other else None)
         return grants + [grant for grant in more if grant]
 
     def _load(self) -> list[FolderGrant]:
@@ -205,6 +210,26 @@ def _looks_binary(sample: bytes) -> bool:
     return b"\x00" in sample[:8192]
 
 
+def _there_too(tool: Callable[..., dict[str, Any]]) -> Callable[..., dict[str, Any]]:
+    """For the other computer, hand the step to the helper there: it applies these same rules on its side."""
+    signature = inspect.signature(tool)
+
+    @functools.wraps(tool)
+    def step(self: "FileTools", folder_id: str, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        if folder_id != OTHER_ID or self.registry.other is None:
+            return tool(self, folder_id, *args, **kwargs)
+        given = dict(signature.bind(self, folder_id, *args, **kwargs).arguments)
+        for name in ("self", "folder_id"):
+            given.pop(name)
+        run_id, approver = given.pop("run_id", ""), given.pop("approver", None)
+        result = self.registry.other.file_tool(tool.__name__, given, approver)
+        if "change_id" in result:
+            self._note_change_there(run_id, result)
+        return result
+
+    return step
+
+
 class FileTools:
     """The tools the AI calls. Each returns (result_for_model, summary_for_person, meta)."""
 
@@ -215,6 +240,8 @@ class FileTools:
     # ---- helpers -------------------------------------------------------------------
     def _grant(self, folder_id: str, *, need: str = "read") -> tuple[FolderGrant, Path]:
         grant = self.registry.get(folder_id)
+        if grant.id == OTHER_ID:
+            raise FolderError(f"That doesn't work on {grant.label}. Use the file tools or run_command there.")
         root = Path(grant.path)
         if not root.is_dir():
             raise FolderError(f"The folder '{grant.label}' is no longer there.")
@@ -249,6 +276,7 @@ class FileTools:
                 raise FolderError("The person did not allow this change. Don't retry it or look for another way.")
 
     # ---- read tools ----------------------------------------------------------------
+    @_there_too
     def list_folder(self, folder_id: str, path: str = ".") -> dict[str, Any]:
         grant, root = self._grant(folder_id)
         target = self._open(grant, root, path)
@@ -273,6 +301,7 @@ class FileTools:
             entries.append(entry)
         return {"folder": grant.label, "path": _display(root, target), "entries": entries, "truncated": truncated}
 
+    @_there_too
     def read_file(self, folder_id: str, path: str, offset: int = 0, max_bytes: int = MAX_READ_BYTES, start_line: int | None = None,
                   page: int | None = None) -> dict[str, Any]:
         """Read part of a text file: from a byte offset, or from a line number (1 = first line).
@@ -353,6 +382,7 @@ class FileTools:
                 result["next_line"] = last_line + 1
         return result
 
+    @_there_too
     def search_files(self, folder_id: str, query: str, path: str = ".", glob: str = "*", regex: bool = False) -> dict[str, Any]:
         grant, root = self._grant(folder_id)
         whole = grant.id == COMPUTER_ID
@@ -444,6 +474,7 @@ class FileTools:
             found["note"] = "Not every file was looked at (names first, then the newest files). To be sure, search again with the path of one folder."
         return found
 
+    @_there_too
     def file_info(self, folder_id: str, path: str) -> dict[str, Any]:
         grant, root = self._grant(folder_id)
         target = self._open(grant, root, path)
@@ -459,6 +490,7 @@ class FileTools:
         }
 
     # ---- draft tool ----------------------------------------------------------------
+    @_there_too
     def write_draft(self, folder_id: str, name: str, content: str) -> dict[str, Any]:
         grant, root = self._grant(folder_id, need="draft")
         if grant.id == COMPUTER_ID:
@@ -519,6 +551,7 @@ class FileTools:
         atomic_write_json(store / "change.json", record)
         return record
 
+    @_there_too
     def write_file(self, folder_id: str, path: str, content: str, *, run_id: str = "", approver: Callable[[Any], str] | None = None) -> dict[str, Any]:
         grant, root = self._grant(folder_id, need="code")
         target = self._check_code_target(root, path)
@@ -540,6 +573,7 @@ class FileTools:
         atomic_write_bytes(target, data)
         return {"folder": grant.label, "path": record["path"], "created": not record["existed"], "bytes_written": len(data), "change_id": record["change_id"]}
 
+    @_there_too
     def edit_file(self, folder_id: str, path: str, old_text: str, new_text: str, replace_all: bool = False, *, run_id: str = "", approver: Callable[[Any], str] | None = None) -> dict[str, Any]:
         grant, root = self._grant(folder_id, need="code")
         target = self._check_code_target(root, path)
@@ -577,6 +611,17 @@ class FileTools:
             result["note"] = note
         return result
 
+    def _note_change_there(self, run_id: str, result: dict[str, Any]) -> None:
+        """The backup is on the other computer. Here, only a line, so Undo can ask for it."""
+        change_id = str(result["change_id"])
+        if not CHANGE_ID.fullmatch(change_id):
+            raise FolderError("The other computer sent something unexpected. The file was changed; its backup is there.")
+        record = {"change_id": change_id, "run_id": run_id, "folder_id": OTHER_ID, "path": str(result.get("path") or ""),
+                  "existed": not result.get("created"), "time": datetime.now(timezone.utc).isoformat()}
+        store = self.backups_home / change_id
+        store.mkdir(parents=True, exist_ok=True)
+        atomic_write_json(store / "change.json", record)
+
     def list_changes(self, run_id: str | None = None) -> list[dict[str, Any]]:
         if not self.backups_home.exists():
             return []
@@ -594,7 +639,7 @@ class FileTools:
         return sorted(changes, key=lambda item: item.get("change_id", ""))
 
     def undo_change(self, change_id: str) -> dict[str, Any]:
-        if not re.fullmatch(r"c\d+[0-9a-f]{6}", change_id or ""):
+        if not CHANGE_ID.fullmatch(change_id or ""):
             raise FolderError("Unknown change.")
         store = self.backups_home / change_id
         record_path = store / "change.json"
@@ -603,6 +648,13 @@ class FileTools:
         record = json.loads(record_path.read_text(encoding="utf-8"))
         if record.get("undone"):
             raise FolderError("That change was already undone.")
+        if record["folder_id"] == OTHER_ID:
+            if self.registry.other is None:
+                raise FolderError("Unknown change.")
+            result = self.registry.other.file_tool("undo_change", {"change_id": change_id})
+            record["undone"] = datetime.now(timezone.utc).isoformat()
+            atomic_write_json(record_path, record)
+            return result
         if record["folder_id"] == COMPUTER_ID and self.registry.computer:
             grant = self.registry.computer.anyway()
             root = Path(grant.path).resolve()

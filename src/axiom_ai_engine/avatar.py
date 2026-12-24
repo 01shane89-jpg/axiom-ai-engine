@@ -25,6 +25,7 @@ SLOTS = ("picture", "fullbody")
 # short gesture per kind of sentence (see face_live.GESTURES).
 CLIPS = ("idle", "shift", "work", "work2", "work3", "work4", "sit", "sit-shift", "talk", "explain", "emphasis", "question", "concern", "warm", "count")
 MAX_CLIP_BYTES = 64 * 1024 * 1024
+MAX_AWAY_CLIP_BYTES = 12 * 1024 * 1024  # a phone takes the whole clip before it plays
 MAX_MOUTHS_BYTES = 4 * 1024 * 1024
 
 
@@ -110,6 +111,26 @@ class AvatarStore:
             return None
         data = path.read_bytes()
         return data if _is_mp4(data) else None
+
+    # ---- shown on a phone (door.py) -------------------------------------------------
+    def away(self, pose: str) -> dict[str, object]:
+        """What the owner's phone may show: the resting loop, its posture shuffle and, standing,
+        the gestures. The working clips need the window's own drawing over them, so they stay."""
+        wanted = ("sit", "sit-shift") if pose == "sit" else ("idle", "shift", *(name for name in CLIPS if name not in ("idle", "shift", "sit", "sit-shift") and not name.startswith("work")))
+        clips = [name for name in wanted if (path := self._clip_path(name)).is_file() and path.stat().st_size <= MAX_AWAY_CLIP_BYTES]
+        return {"clips": clips if wanted[0] in clips else [], "still": next((slot for slot in ("fullbody", "picture") if self._current(slot)), "")}
+
+    def away_file(self, name: str) -> tuple[bytes, str]:
+        if name in SLOTS:
+            path = self._current(name)
+            data = path.read_bytes() if path is not None and path.stat().st_size <= MAX_PICTURE_BYTES else b""
+            kind = KINDS.get(_kind(data) or "", "")
+        else:
+            data = b"" if name.startswith("work") else self.clip(name) or b""
+            kind = "video/mp4" if 0 < len(data) <= MAX_AWAY_CLIP_BYTES else ""
+        if not kind:
+            raise KeyError("That picture isn't there.")
+        return data, kind
 
     def set_clip(self, name: str, source: str) -> None:
         target = self._clip_path(name)

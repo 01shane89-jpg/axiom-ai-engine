@@ -35,7 +35,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from .fileio import atomic_write_json
+from .fileio import atomic_write_json, read_text_shared
 
 PIN_PATTERN = re.compile(r"^\d{4,12}$")
 PBKDF2_ROUNDS = 200_000
@@ -100,7 +100,7 @@ class Guard:
     # -- stored switch and PIN ------------------------------------------------------
     def _load(self) -> dict[str, Any]:
         try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
+            data = json.loads(read_text_shared(self.path))
             return data if isinstance(data, dict) else {}
         except (OSError, json.JSONDecodeError):
             return {}

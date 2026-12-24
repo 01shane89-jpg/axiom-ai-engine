@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Sam">
+<meta name="robots" content="noindex">
+<title>Sam</title>
+<link rel="icon" href="/logo.png">
+<link rel="apple-touch-icon" href="/logo.png">
+<link rel="stylesheet" href="/door.css">
+</head>
+<body data-view="wait">
+<main id="gate" class="gate" hidden>
+  <canvas id="gate-swarm" class="swarm" role="img"></canvas>
+  <h1 id="gate-title"></h1>
+  <p id="gate-text"></p>
+  <form id="gate-form" hidden>
+    <label id="code-row" hidden>One-time code<input id="code" type="text" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false"></label>
+    <input type="text" id="who" autocomplete="username" hidden>
+    <label><span id="password-label">Password</span><input id="password" type="password" minlength="10" maxlength="200" required></label>
+    <button class="primary" id="gate-go">Sign in</button>
+  </form>
+  <button id="gate-retry" hidden>Try again</button>
+  <p id="gate-error" class="error" role="alert"></p>
+</main>
+
+<div id="app" class="app" hidden>
+  <nav id="list" class="list" aria-label="Chats">
+    <header><h1 id="list-title"></h1><button class="primary" id="new">New chat</button></header>
+    <ul id="chats"></ul>
+    <footer><span id="me"></span><button id="sign-out" class="plain">Sign out</button></footer>
+  </nav>
+  <main class="chat">
+    <header>
+      <button id="back" class="plain" aria-label="Back to chats">‹ Chats</button>
+      <button id="see" class="plain see" aria-pressed="false" disabled><canvas id="chat-swarm" class="swarm small" role="img"></canvas></button>
+      <h2 id="title"></h2>
+      <button id="aloud" class="plain icon" aria-pressed="false" aria-label="Read answers out loud" title="Read answers out loud" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z"/><path class="on" d="M15 9.2a4 4 0 0 1 0 5.6M17.6 6.6a7.6 7.6 0 0 1 0 10.8"/><path class="off" d="M15.5 9.5l5 5m0-5l-5 5"/></svg></button>
+      <button id="delete" class="plain" hidden>Delete</button>
+    </header>
+    <section id="stage" class="stage" hidden>
+      <canvas id="stage-face" hidden></canvas>
+      <img id="stage-still" alt="" hidden>
+      <video muted playsinline disablepictureinpicture tabindex="-1"></video>
+      <video muted playsinline disablepictureinpicture tabindex="-1"></video>
+      <button id="stage-hide" type="button">Hide</button>
+    </section>
+    <div id="messages" class="messages" aria-live="polite"></div>
+    <div id="talk-bar" class="talk-bar" hidden>
+      <span id="talk-says" role="status"></span>
+      <button id="talk-act" type="button" hidden></button>
+      <button id="talk-end" type="button">End</button>
+    </div>
+    <form id="composer">
+      <button id="talk" type="button" class="icon" aria-label="Talk" title="Talk" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3.5" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/></svg></button>
+      <textarea id="text" rows="1" maxlength="20000" aria-label="Message"></textarea>
+      <button id="send" class="primary">Send</button>
+      <button id="stop" type="button" hidden>Stop</button>
+    </form>
+  </main>
+</div>
+<script src="/avatar.js"></script>
+<script src="/vad.js"></script>
+<script src="/assist_core.js"></script>
+<script src="/door_face.js"></script>
+<script src="/door_look.js"></script>
+<script src="/door_talk.js"></script>
+<script src="/door.js"></script>
+</body>
+</html>

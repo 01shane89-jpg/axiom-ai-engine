@@ -19,8 +19,8 @@ voice = ["kokoro-onnx>=0.4"]
 assist = ["uiautomation>=2.0.29,<3; sys_platform == 'win32'"]
 # pypdf (BSD-3): the file brain reads PDFs (a writing library, reports); Word .docx needs nothing extra.
 documents = ["pypdf>=4"]
-# numpy: the stand-in face runtime in the tests (the real runtime brings its own).
-dev = ["pytest>=8.0", "numpy", "pypdf>=4", "uiautomation>=2.0.29,<3; sys_platform == 'win32'"]
+# numpy and pillow: the stand-in face runtime in the tests (the real runtime brings its own).
+dev = ["pytest>=8.0", "numpy", "pillow", "pypdf>=4", "uiautomation>=2.0.29,<3; sys_platform == 'win32'"]
 
 [project.scripts]
 axiom-ai-engine = "axiom_ai_engine.app:main"

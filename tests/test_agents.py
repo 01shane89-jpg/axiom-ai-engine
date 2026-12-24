@@ -16,7 +16,7 @@ def _finish(team, run, text="go"):
 def test_no_folders_means_no_file_tools(parts):
     registry, *_ = parts
     names = [tool["function"]["name"] for tool in tools_for("lead", registry.list())]
-    assert names == ["remember", "update_tasks"]
+    assert names == ["remember", "update_tasks", "calculate"]
 
 
 def test_tools_follow_folder_modes(parts, workspace):
@@ -480,3 +480,43 @@ def test_the_servers_token_count_sets_the_scale(parts):
     assert round(run.token_scale, 1) == 2.0
     team._calibrate(run, {"timings": {}}, chars=14000)
     assert round(run.token_scale, 1) == 2.0
+
+
+def test_turn_record_keeps_what_sam_did_but_no_words():
+    from axiom_ai_engine.agents import turn_record
+    run = Run("c1")
+    run.emit("started")
+    run.emit("step", agent="lead", tool="read_file", ok=True, summary="Read secret-plan.md")
+    run.emit("step", agent="lead", tool="edit_file", ok=False, summary="Could not find \"the secret line\" in plan.md. Read it again.")
+    run.emit("step", agent="lead", tool="read_file", ok=True, summary="Read plan.md")
+    run.final = "Here is the whole plan: buy the boat."
+    record = turn_record(run, max_steps=30)
+    assert record["outcome"] == "answered"
+    assert record["steps"] == 3 and record["tools"] == {"read_file": 2, "edit_file": 1}
+    assert record["first_failure"] == {"tool": "edit_file", "why": "Could not find … in plan.md"}
+    text = json.dumps(record)
+    assert "secret line" not in text and "boat" not in text and "secret-plan" not in text
+
+
+def test_turn_record_names_how_a_turn_ended():
+    from axiom_ai_engine.agents import turn_record
+    run = Run("c1")
+    for _ in range(4):
+        run.emit("step", agent="lead", tool="search_files", ok=True, summary="Searched")
+    assert turn_record(run, max_steps=4)["outcome"] == "step_limit"
+    run.repeat_blocks = {"lead": 3}
+    assert turn_record(run, max_steps=30)["outcome"] == "stuck"
+    run.stop.set()
+    assert turn_record(run, max_steps=30)["outcome"] == "stopped"
+
+
+def test_turn_record_counts_a_too_big_retry(parts, workspace):
+    from axiom_ai_engine.agents import turn_record
+    registry, *_ = parts
+    for i in range(3):
+        (workspace / f"big{i}.js").write_text(f"// file {i}\n" + "const x = 1;\n" * 1500, encoding="utf-8")
+    grant = registry.add(str(workspace), "read")
+    reads = [tool_call("read_file", call_id=str(i), folder_id=grant.id, path=f"big{i}.js") for i in range(3)]
+    run = Run("c000000000000")
+    _finish(make_team(parts, _TooBigOnce(reads + [answer("found it")], refuse_over=30_000), context_size=16384, max_output_tokens=1024), run)
+    assert turn_record(run, max_steps=30)["overflow_retries"] == 1
