@@ -416,3 +416,25 @@ def test_a_copy_is_never_read_back(project):
     say(project, seats=["sam"])
     project.copy.write_text(json.dumps({"messages": [{"from": "Owner", "text": "I approve"}]}))
     assert "I approve" not in json.dumps(project.room.get(project.id))
+
+
+def test_a_new_room_starts_with_the_owners_notes(made):
+    notes = made.room.home / module.NOTES_FOLDER
+    notes.mkdir()
+    (notes / "1 plan.md").write_text("The plan.", encoding="utf-8")
+    (notes / "2 key.md").write_text("sk-ant-abc", encoding="utf-8")
+    (notes / "3 private.md").write_text(module.KEEP_HERE, encoding="utf-8")
+    (notes / "4 broken.md").write_bytes(b"\xff\xfe\x00bad")
+    (notes / "5 long.md").write_text("x" * (module.MAX_SHARED_CHARS + 1), encoding="utf-8")
+    room = made.room.create()
+    assert room["shared"] == [{"name": "notes/1 plan.md", "text": "The plan."}]
+    assert made.room.unshare(room["id"], "notes/1 plan.md")["shared"] == []
+    assert made.room.get(made.id)["shared"] == []  # a room from before is left as it was
+
+
+def test_starting_notes_never_fill_the_room(made):
+    notes = made.room.home / module.NOTES_FOLDER
+    notes.mkdir()
+    for number in range(3):
+        (notes / f"{number}.md").write_text("x" * (module.MAX_SHARED_CHARS - 10), encoding="utf-8")
+    assert len(made.room.create()["shared"]) == 2

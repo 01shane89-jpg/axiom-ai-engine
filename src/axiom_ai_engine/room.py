@@ -405,9 +405,24 @@ class Room:
     def create(self) -> dict[str, Any]:
         if len(self.list()) >= MAX_ROOMS:
             raise RoomError("There are too many rooms. Delete one first.")
-        room = {"id": f"m{uuid4().hex[:12]}", "title": "New room", "created": _now(), "shared": [], "messages": []}
+        room = {"id": f"m{uuid4().hex[:12]}", "title": "New room", "created": _now(), "shared": self._starting_notes(), "messages": []}
         self._save(room)
         return room
+
+    def _starting_notes(self) -> list[dict[str, str]]:
+        """The owner's room notes, so nobody answers without the plan because sharing it was
+        forgotten. One that can't be shared is left out: sharing it by hand says why."""
+        notes: list[dict[str, str]] = []
+        for name, path in self._files().items():
+            if not name.startswith("notes/"):
+                continue
+            try:
+                note = {"name": name, "text": self._shareable_text(name, path)}
+                self._fits({"shared": [*notes, note], "messages": []})
+            except (RoomError, OSError):
+                continue
+            notes.append(note)
+        return notes
 
     def delete(self, room_id: str) -> None:
         with self._lock:
@@ -496,11 +511,10 @@ class Room:
         rows = [f"{row.get('started')}: score {row.get('score')}, checks {row.get('checks')}, grade {row.get('grade')}, {row.get('count')} tests, model {row.get('model')}" for row in self._scores()[:20]]
         return "Test runs, newest first (scores are 0 to 1, grades 1 to 5):\n" + "\n".join(rows)
 
-    def share(self, room_id: str, name: str) -> dict[str, Any]:
+    def _shareable_text(self, name: str, path: Path | None) -> str:
         if name == "test scores":
             text = self._score_text()
         else:
-            path = self._files().get(name)
             if path is None:
                 raise RoomError("That can't be shared here.")
             try:
@@ -509,7 +523,10 @@ class Room:
                 raise RoomError("That file can't be read as text.") from error
         if len(text) > MAX_SHARED_CHARS:
             raise RoomError(f"{name} is too long to share whole ({len(text):,} characters, the limit is {MAX_SHARED_CHARS:,}). Paste the part that matters.")
-        self._allow(text)
+        return self._allow(text)
+
+    def share(self, room_id: str, name: str) -> dict[str, Any]:
+        text = self._shareable_text(name, self._files().get(name))
         with self._lock:
             room = self.get(room_id)
             room["shared"] = [item for item in room["shared"] if item["name"] != name] + [{"name": name, "text": text}]
