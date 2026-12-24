@@ -84,6 +84,20 @@ button:disabled { opacity: .5; cursor: default; }
 .project-list .side-list .hint { padding: 4px 8px; }
 .engine { display: flex; gap: 8px; align-items: center; flex-shrink: 0; }
 .engine button, .engine .pill { white-space: nowrap; }
+/* The computers in the top bar. They fill the free space beside the chat's name. */
+.machines { list-style: none; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px 8px; margin: 0 0 0 auto; padding: 0; min-width: 0; font-size: var(--fs-1); }
+.machines[hidden] { display: none; }
+.machine { display: flex; align-items: center; gap: 7px; padding: 3px 10px; border: 1px solid var(--line); border-radius: 999px; background: var(--panel-2); white-space: nowrap; }
+.machine-name { font-weight: 600; }
+.machine.on .machine-light { color: var(--ok); }
+.machine.off { color: var(--muted); border-style: dashed; }
+.machine-load { min-width: 4.6em; }
+@media (max-width: 1400px) { body.sam-on .machine-memory { display: none; } }
+.machine-memory { color: var(--muted); }
+.meter { width: 54px; height: 7px; border-radius: 4px; background: var(--line); overflow: hidden; }
+.meter > span { display: block; height: 100%; background: var(--accent); transition: width .4s; }
+.meter.busy > span { background: var(--warn); }
+@media (prefers-reduced-motion: reduce) { .meter > span { transition: none; } }
 .link-result { position: absolute; top: 100%; right: 12px; z-index: 30; width: min(440px, calc(100% - 24px)); margin-top: 6px; padding: 12px 14px; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 8px 28px rgb(0 0 0 / .28); }
 .link-result p { margin: 0 0 8px; }
 .link-result ul { margin: 0 0 10px; padding-left: 18px; }
@@ -358,7 +372,7 @@ body.list-closed .tool[aria-pressed="true"] { background: none; color: var(--mut
    name and status shorten with "…", and the column clips anything that still won't fit. */
 .main { overflow: hidden; }
 .topbar { flex-wrap: wrap; row-gap: 8px; }
-.engine { flex-shrink: 1; flex-wrap: wrap; justify-content: flex-end; min-width: 0; max-width: 100%; }
+.engine { margin-left: auto; flex-shrink: 1; flex-wrap: wrap; justify-content: flex-end; min-width: 0; max-width: 100%; }
 .engine .model-picker { min-width: 0; max-width: min(230px, 100%); text-overflow: ellipsis; }
 .engine .pill { max-width: 15em; overflow: hidden; text-overflow: ellipsis; }
 

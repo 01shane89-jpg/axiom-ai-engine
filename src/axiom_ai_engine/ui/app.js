@@ -247,6 +247,48 @@ function renderEngine() {
   if (engine.state === "starting") setTimeout(refresh, 1500);
 }
 
+// ---- the computers in the top bar: connected or not, and how busy each graphics card is ----
+const METER_MS = 5000;
+let meterTimer = 0;
+
+function machineChip(machine) {
+  const other = "state" in machine;
+  const on = !other || machine.state === "up";
+  const gpu = machine.gpu;
+  const load = gpu && Number.isFinite(gpu.load_percent) ? gpu.load_percent : null;
+  const memory = gpu && Number.isFinite(gpu.memory_used_mb) && gpu.memory_total_mb ? `${(gpu.memory_used_mb / 1024).toFixed(1)} of ${Math.round(gpu.memory_total_mb / 1024)} GB` : "";
+  const words = { up: "connected", down: "not connected", checking: "checking…" };
+  const chip = el("li", { class: `machine ${on ? "on" : "off"}` });
+  if (other) chip.append(el("span", { class: "machine-light", "aria-hidden": "true", text: on ? "●" : "○" }));
+  chip.append(el("span", { class: "machine-name", text: other ? `${machine.name} ${words[machine.state] || "not connected"}` : machine.name }));
+  if (on && load !== null) {
+    const bar = el("span", { class: `meter${load >= 90 ? " busy" : ""}`, "aria-hidden": "true" }, el("span", {}));
+    bar.firstChild.style.width = `${Math.min(100, Math.max(0, load))}%`;
+    chip.append(bar, el("span", { class: "machine-load", text: `GPU ${load}%` }));
+    if (memory) chip.append(el("span", { class: "machine-memory", text: memory }));
+  } else if (on) chip.append(el("span", { class: "machine-load", text: "GPU: no reading" }));
+  const heat = gpu && Number.isFinite(gpu.temperature_c) ? `, ${gpu.temperature_c} °C` : "";
+  chip.title = on && gpu ? `${gpu.name}: ${load === null ? "load not reported" : `${load}% busy`}${memory ? `, ${memory} of graphics memory used` : ""}${heat}` : machine.note || "";
+  return chip;
+}
+
+async function updateMeters() {
+  clearTimeout(meterTimer);
+  if (document.hidden) return; // nothing is read while the window is out of sight
+  const list = $("machines");
+  try {
+    const { machines } = await api("GET", "/api/meters");
+    list.replaceChildren(...machines.map(machineChip));
+    list.hidden = false;
+    const other = machines.find((machine) => "state" in machine);
+    if (other && state.data && state.data.remote_model && other.state !== state.data.remote_model.state) await refresh();
+  } catch { list.hidden = true; } // locked, or the app is closing: no old numbers left standing
+  clearTimeout(meterTimer);
+  meterTimer = setTimeout(updateMeters, METER_MS);
+}
+document.addEventListener("visibilitychange", updateMeters);
+updateMeters();
+
 $("engine-toggle").addEventListener("click", async () => {
   const running = ["ready", "starting"].includes(state.data.engine.state);
   try { await api("POST", running ? "/api/engine/stop" : "/api/engine/start"); } catch (error) { alertInline(error.message); }
@@ -1096,13 +1138,14 @@ function renderShareStatus() {
   }
   $("share-status").textContent = text;
 }
-async function checkRemoteNow(where, list) {
+async function checkRemoteNow(where, list, wake) {
   where.textContent = "Checking the other computer…";
   list.hidden = true;
   try {
     const result = await api("POST", "/api/remote-model/check");
     list.replaceChildren(...(result.steps || []).map((step) => { const item = document.createElement("li"); item.textContent = `${step.ok ? "OK" : "Problem"}: ${step.detail}`; return item; }));
     list.hidden = !(result.steps || []).length;
+    if (wake) wake.hidden = !result.can_wake;
     await refresh();
     where.textContent = result.summary;
   } catch (error) { where.textContent = error.message; }
@@ -1112,8 +1155,21 @@ async function checkRemoteNow(where, list) {
 $("remote-check").addEventListener("click", async (event) => {
   const button = event.currentTarget;
   $("link-result").hidden = false;
+  $("link-wake").hidden = true;
   button.disabled = true;
-  try { await checkRemoteNow($("link-summary"), $("link-steps")); } finally { button.disabled = false; }
+  try { await checkRemoteNow($("link-summary"), $("link-steps"), $("link-wake")); } finally { button.disabled = false; }
+});
+$("link-wake").addEventListener("click", async (event) => {
+  const button = event.currentTarget;
+  button.disabled = true;
+  $("link-steps").hidden = true;
+  $("link-summary").textContent = "Waking the other computer… This can take up to a minute.";
+  try {
+    const result = await api("POST", "/api/remote-model/wake");
+    button.hidden = result.awake;
+    await refresh();
+    $("link-summary").textContent = result.summary;
+  } catch (error) { $("link-summary").textContent = error.message; } finally { button.disabled = false; }
 });
 $("link-close").addEventListener("click", () => { $("link-result").hidden = true; $("remote-check").focus(); });
 $("link-result").addEventListener("keydown", (event) => { if (event.key === "Escape") $("link-close").click(); });

@@ -86,6 +86,7 @@
           <select id="chat-project" class="chat-project" title="Move this chat into a project" hidden></select>
         </div>
       </div>
+      <ul id="machines" class="machines" aria-label="Your computers" hidden></ul>
       <div class="engine">
         <button id="sam-show" class="ghost" type="button" hidden title="Start Sam's face again (about half a minute)">Turn Sam on</button>
         <div class="theme-seg" role="group" aria-label="Theme"><button type="button" data-theme-pick="light">Light</button><button type="button" data-theme-pick="gray">Gray</button><button type="button" data-theme-pick="dark">Dark</button></div>
@@ -99,6 +100,7 @@
         <div id="link-result" class="link-result" role="status" hidden>
           <p id="link-summary"></p>
           <ul id="link-steps"></ul>
+          <button id="link-wake" class="primary" type="button" hidden>Wake it</button>
           <button id="link-close" class="ghost" type="button">Close</button>
         </div>
         <button id="engine-toggle" class="primary" type="button">Start engine</button>
