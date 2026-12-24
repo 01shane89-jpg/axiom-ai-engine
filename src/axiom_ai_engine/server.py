@@ -43,6 +43,7 @@ from .people import People
 from .remote import FallbackClient, ModelKey, RemoteModel
 from .other_computer import OtherComputer, PairingCode
 from .prefsync import PrefSync
+from .gpustat import local_gpus, remote_gpus, report_url
 from .sealed_net import NetError
 from .sealed_vm import SealedBrowser, SealedError
 from .sysinfo import SystemInfo
@@ -335,13 +336,28 @@ class Services:
 
     def make_team(self, client: ChatClient, settings: dict[str, Any], remember: Callable[[str, str], str] | None, *, read_only: bool = False, skills: Any = None, assist: bool = False, screen: bool = True) -> AgentTeam:
         return AgentTeam(client=client, folders=self.folders, files=self.files, commands=self.commands, audit=self.audit, settings=settings, skills=skills or self.skills, plugins=self.plugins, remember=remember, brain=self.brain, read_only=read_only, claude=self.claude, desktop=self.desktop if assist else None, private_client=lambda: self.private_client(settings),
-                         computer=self.desktop if screen and not read_only else None, system=self.system_report)
+                         computer=self.desktop if screen and not read_only else None, system=self.system_report, gpu=self.gpu_report)
 
     def system_report(self, view: str, name: str = "") -> dict[str, Any]:
         """Sam's read-only look at this computer, plus the link to the other computer's model."""
         if view == "other_computer":
             return self.remote.diagnose()
         return self.system_info.report(view, name)
+
+    def gpu_report(self) -> dict[str, Any]:
+        """Read-only: load, memory and temperature here and on the other computer."""
+        settings = self.settings.load()
+        here = local_gpus()
+        here["computer"] = "this computer"
+        url = report_url(settings.get("remote_model_url") or "", int(settings.get("remote_gpu_port") or 0))
+        if settings.get("remote_model_url") and not url:
+            other = {"gpus": [], "note": "The other computer's graphics report is switched off (port 0)."}
+        else:
+            other = remote_gpus(url, self.model_key.get())
+        remote = self.remote.status()
+        return {"this_computer": here, "other_computer": other,
+                "chat_model_on": "the other computer" if remote.get("state") == "up" else "this computer",
+                "this_computers_model_unloaded_for_the_other": bool(self.parked_for_remote)}
 
     # ---- self-check (see selfcheck.py) ----------------------------------------------------
     def _own_skills(self) -> dict[str, Path]:

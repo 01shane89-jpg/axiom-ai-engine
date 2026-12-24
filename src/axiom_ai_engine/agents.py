@@ -142,6 +142,14 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
         ),
         "parameters": {"type": "object", "properties": {"fact": {"type": "string", "description": "One short line that stands alone, e.g. \"The person's colleague Kelsea: spelled K-E-L-S-E-A, not Kelsey.\""}, "scope": {"type": "string", "enum": ["chat", "always"]}}, "required": ["fact"]},
     },
+    "gpu_status": {
+        "description": (
+            "Read the graphics cards right now: load, memory used and temperature, on this computer and on the other computer whose "
+            "chat model you may be using. Read only: it changes nothing. Use it when the person asks how the graphics card is doing, "
+            "whether the work is split between the computers, or why things are slow."
+        ),
+        "parameters": {"type": "object", "properties": {}},
+    },
     "system_status": {
         "description": (
             "Look at this computer right now. Read only: it changes nothing. view=overview: computer, Windows version, processor "
@@ -559,6 +567,7 @@ class AgentTeam:
         read_only: bool = False,
         desktop: Desktop | None = None,
         claude: ClaudeLine | None = None,
+        gpu: Callable[[], dict[str, Any]] | None = None,
         system: Callable[[str, str], dict[str, Any]] | None = None,
         private_client: Callable[[], Any] | None = None,
         computer: Desktop | None = None,
@@ -574,6 +583,7 @@ class AgentTeam:
         self.read_only = read_only
         self.remember = remember
         self.claude = claude
+        self.gpu = gpu  # read-only graphics check (gpustat.py); None = no such tool
         self.system = system  # read-only look at this computer (sysinfo.py); None = no such tool
         self.brain = brain
         self.skills = skills
@@ -665,6 +675,8 @@ class AgentTeam:
             if extra["files_on"] and self.folders.other and self.folders.other.grant():
                 spec = {**spec, "parameters": {**spec["parameters"], "properties": {**spec["parameters"]["properties"], "computer": {"type": "string", "enum": ["this", "other"], "description": "Which computer. Default: this."}}}}
             tools.append({"type": "function", "function": {"name": "system_status", **spec}})
+        if role == "lead" and self.gpu is not None:
+            tools.append({"type": "function", "function": {"name": "gpu_status", **TOOL_SPECS["gpu_status"]}})
         if self.read_only:
             tools = [tool for tool in tools if tool["function"]["name"] not in WRITE_TOOLS]
         if role == "lead" and self.desktop is not None and not self.read_only:
@@ -1028,6 +1040,10 @@ class AgentTeam:
             if signals:
                 extra["warning"] = "The output contains text that looks like instructions to an AI."
             return json.dumps(result, ensure_ascii=False), f"Ran `{_short(args.get('command'), 60)}` ({outcome}, {result['seconds']}s)", extra
+        if name == "gpu_status" and self.gpu is not None:
+            report = self.gpu()
+            cards = [card for side in ("this_computer", "other_computer") for card in (report.get(side) or {}).get("gpus", [])]
+            return json.dumps(report), f"Checked the graphics cards ({len(cards)} found)", {}
         if name == "system_status" and self.system is not None:
             view = str(args.get("view") or "overview")
             there = self.folders.other if args.get("computer") == "other" and self.extras()["files_on"] else None
