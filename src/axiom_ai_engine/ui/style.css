@@ -366,3 +366,10 @@ body.locked #chat-project, body.locked #add-project, body.locked .project-list, 
 .claude-messages { display: flex; flex-direction: column; gap: 14px; max-height: 60vh; overflow: auto; }
 .claude-messages article { display: flex; flex-direction: column; gap: 6px; }
 .claude-messages .user-msg, .claude-messages .final { max-width: 100%; }
+.door-people { list-style: none; margin: 8px 0 0; padding: 0; }
+.door-people li { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 6px 0; border-top: 1px solid var(--line-soft); }
+.door-people .grow { flex: 1; min-width: 240px; }
+.door-code { font-family: "IBM Plex Mono", monospace; background: var(--accent-soft); border-radius: 8px; padding: 10px 12px; user-select: all; }
+.door-new { display: grid; grid-template-columns: 1fr 1.4fr 1fr auto; gap: 0 10px; align-items: end; }
+.door-new button { margin: 10px 0; }
+@media (max-width: 640px) { .door-new { grid-template-columns: 1fr; } }

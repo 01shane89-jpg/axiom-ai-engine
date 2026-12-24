@@ -1,0 +1,520 @@
+"""The door: the assistant on your phone, and for people you add, over Tailscale.
+
+A second, much smaller web server than the app window's own (server.py), which stays on this
+computer and is never reachable from here. The door listens only on 127.0.0.1 as well;
+``tailscale serve`` carries it to your own devices, encrypted, and says who is calling. It is
+off until the owner turns it on.
+
+Every request must pass, in this order:
+1. it came through ``tailscale serve`` to this computer's own Tailscale name. Requests from
+   the open internet (Tailscale Funnel) carry no person and are refused;
+2. the person Tailscale names is on the list (people.py);
+3. for anything but signing in, that same person's own session cookie.
+
+Then the person gets a *desk*, and a desk is all they can reach:
+- OwnerDesk: the owner's chats, with the usual tools and the usual approvals.
+- MemberDesk: that member's own chats with the model and nothing else. It holds no reference to
+  folders, files, commands, memory, the vault, plugins, the screen or the network tools, and
+  the model is called without any tools.
+
+Settings, folders, models, safe mode and this list itself have no route here at all.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import sys
+import threading
+import time
+from http import HTTPStatus
+from http.cookies import CookieError, SimpleCookie
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from importlib import resources
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Callable
+from urllib.parse import parse_qs, urlsplit
+
+from .agents import Run
+from .llm import LLMError
+from .people import SESSION_SECONDS, People, PeopleError
+from .store import ConversationStore
+
+if TYPE_CHECKING:
+    from .server import Services
+
+DOOR_PORT = 8791
+COOKIE = "__Host-sam"
+MAX_BODY = 256 * 1024
+MAX_MESSAGE = 20_000
+FILES = {
+    "/": ("door.html", "text/html; charset=utf-8"),
+    "/door.js": ("door.js", "text/javascript; charset=utf-8"),
+    "/door.css": ("door.css", "text/css; charset=utf-8"),
+    "/avatar.js": ("avatar.js", "text/javascript; charset=utf-8"),
+    "/logo.png": ("logo.png", "image/png"),
+    "/plex-sans.woff2": ("plex-sans.woff2", "font/woff2"),
+    "/plex-mono.woff2": ("plex-mono.woff2", "font/woff2"),
+}
+HEADERS = {
+    "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "Cache-Control": "no-store",
+}
+
+MEMBER_SYSTEM = """You are {assistant}, a helpful assistant. You are talking with {person}.
+
+- Answer plainly and directly, and say so when you are not sure.
+- In this chat you can only talk. You have no files, web, email, commands or tools here, and you can't see other people's chats. If asked for something that needs those, say you can't do it here and offer what you can do instead. Never pretend you did it.
+- You don't know private things about the owner of this computer or anyone else who uses you. Say so if asked."""
+
+
+class DoorError(Exception):
+    def __init__(self, status: int, message: str) -> None:
+        super().__init__(message)
+        self.status = status
+        self.message = message
+
+
+def _message(text: Any) -> str:
+    text = str(text or "").strip()
+    if not text:
+        raise DoorError(400, "Type a message first.")
+    if len(text) > MAX_MESSAGE:
+        raise DoorError(400, "That message is too long.")
+    return text
+
+
+def _row(chat: dict[str, Any], working: bool) -> dict[str, Any]:
+    return {"id": chat["id"], "title": chat["title"], "updated_at": chat["updated_at"], "working": working}
+
+
+def _page(chat: dict[str, Any], run: Run | None) -> dict[str, Any]:
+    active = run is not None and not run.done
+    return {"id": chat["id"], "title": chat["title"], "turns": [{"user": turn.get("user") or "", "final": turn.get("final") or ""} for turn in chat["turns"]],
+            "active_run": run.id if active else None, "asking": run.asked if active else ""}
+
+
+class OwnerDesk:
+    """The owner's chats. Leaves out chats that must stay on this computer (its own signed-in
+    website, recorded network traffic) and chats started in kids' safe mode."""
+
+    def __init__(self, services: "Services") -> None:
+        self.services = services
+
+    @staticmethod
+    def _shown(chat: dict[str, Any]) -> bool:
+        return not (chat.get("safe") or chat.get("private") or chat.get("packets"))
+
+    def _chat(self, chat_id: str) -> dict[str, Any]:
+        chat = self.services.conversations.get(chat_id)
+        if not self._shown(chat):
+            raise KeyError("That chat stays on the computer. Open it there.")
+        return chat
+
+    def _latest(self, chat_id: str) -> Run | None:
+        return self.services.runs.get(self.services.active_by_conversation.get(chat_id, ""))
+
+    def chats(self) -> list[dict[str, Any]]:
+        rows = []
+        for item in self.services.conversations.list():
+            if item.get("archived"):
+                continue
+            try:
+                self._chat(item["id"])
+            except (KeyError, ValueError):
+                continue
+            run = self._latest(item["id"])
+            rows.append(_row(item, run is not None and not run.done))
+        return rows
+
+    def create(self) -> dict[str, Any]:
+        return {"id": self.services.conversations.create()["id"]}
+
+    def get(self, chat_id: str) -> dict[str, Any]:
+        return _page(self._chat(chat_id), self._latest(chat_id))
+
+    def delete(self, chat_id: str) -> bool:
+        self._chat(chat_id)
+        return self.services.conversations.delete(chat_id)
+
+    def send(self, chat_id: str, text: str) -> Run:
+        self._chat(chat_id)
+        return self.services.start_chat(chat_id, _message(text), away=True)
+
+    def run(self, run_id: str) -> Run:
+        run = self.services.runs.get(run_id)
+        if run is None or run.private or run.packets:
+            raise KeyError("Unknown run.")
+        self._chat(run.conversation_id)
+        return run
+
+    def answer(self, run_id: str, approval_id: str, decision: str) -> None:
+        run = self.run(run_id)
+        if not run.away:
+            raise DoorError(409, "This was asked on the computer. Answer it there.")
+        if decision not in ("allow", "deny"):  # from away, each step is allowed one at a time
+            raise DoorError(400, "Allow it or don't.")
+        if not run.answer(approval_id, decision):
+            raise DoorError(400, "That request was already answered or has expired.")
+        self.services.audit.record("command_decision", run_id=run_id, approval_id=approval_id, decision=decision, away=True)
+
+
+class MemberDesk:
+    """One member's own chats. Talks to the model; can do nothing else."""
+
+    def __init__(self, folder: Path, person: dict[str, Any], *, ask: Callable[[], tuple[Any, dict[str, Any]]], record: Callable[..., None]) -> None:
+        self.person = {"id": person["id"], "name": person["name"]}
+        self.store = ConversationStore(folder)
+        self.runs: dict[str, Run] = {}
+        self.latest: dict[str, str] = {}
+        self._ask = ask
+        self._record = record
+        self._lock = threading.Lock()
+
+    def _latest(self, chat_id: str) -> Run | None:
+        return self.runs.get(self.latest.get(chat_id, ""))
+
+    def answering(self) -> bool:
+        return any(not run.done for run in list(self.runs.values()))
+
+    def chats(self) -> list[dict[str, Any]]:
+        return [_row(item, (run := self._latest(item["id"])) is not None and not run.done) for item in self.store.list()]
+
+    def create(self) -> dict[str, Any]:
+        return {"id": self.store.create()["id"]}
+
+    def get(self, chat_id: str) -> dict[str, Any]:
+        return _page(self.store.get(chat_id), self._latest(chat_id))
+
+    def delete(self, chat_id: str) -> bool:
+        self.store.get(chat_id)
+        run = self._latest(chat_id)
+        if run is not None and not run.done:
+            raise DoorError(409, "This chat is still working. Wait for it or press Stop.")
+        return self.store.delete(chat_id)
+
+    def run(self, run_id: str) -> Run:
+        if run_id not in self.runs:
+            raise KeyError("Unknown run.")
+        return self.runs[run_id]
+
+    def answer(self, run_id: str, approval_id: str, decision: str) -> None:
+        raise DoorError(403, "Only the owner can allow steps on the computer.")
+
+    def send(self, chat_id: str, text: str) -> Run:
+        text = _message(text)
+        chat = self.store.get(chat_id)
+        with self._lock:
+            if self.answering():
+                raise DoorError(409, "Still working on your last message. Wait for it or press Stop.")
+            client, settings = self._ask()
+            run = Run(chat_id)
+            run.asked = text
+            for old in [key for key, item in self.runs.items() if item.done][:-20]:
+                self.runs.pop(old, None)
+            self.runs[run.id] = run
+            self.latest[chat_id] = run.id
+        history = [item for item in chat.get("history") or [] if item.get("role") in ("user", "assistant")]
+        self._record("turn_started", run_id=run.id, person=self.person["id"], chars=len(text))
+        threading.Thread(target=self._work, args=(run, client, settings, history, text), name="member-turn", daemon=True).start()
+        return run
+
+    def _messages(self, settings: dict[str, Any], history: list[dict[str, Any]], text: str) -> list[dict[str, Any]]:
+        system = MEMBER_SYSTEM.format(assistant=settings.get("assistant_name") or "the assistant", person=self.person["name"])
+        # About 3 characters a token, leaving room for the answer. The oldest go first.
+        room = max(4000, (settings["context_size"] - settings["max_output_tokens"]) * 3 - len(system)) - len(text)
+        kept: list[dict[str, Any]] = []
+        for item in reversed(history):
+            room -= len(str(item.get("content") or ""))
+            if room < 0:
+                break
+            kept.insert(0, {"role": item["role"], "content": str(item.get("content") or "")})
+        while kept and kept[0]["role"] != "user":
+            kept.pop(0)
+        return [{"role": "system", "content": system}, *kept, {"role": "user", "content": text}]
+
+    def _work(self, run: Run, client: Any, settings: dict[str, Any], history: list[dict[str, Any]], text: str) -> None:
+        class Stopped(Exception):
+            pass
+
+        said: list[str] = []
+        shown = [0.0]
+
+        def on_text(piece: str) -> None:
+            if run.stop.is_set():
+                raise Stopped
+            said.append(piece)
+            if time.monotonic() - shown[0] > 0.2:
+                shown[0] = time.monotonic()
+                run.emit("draft", text="".join(said))
+
+        failed = False
+        try:
+            run.final = str(client.chat(self._messages(settings, history, text), on_text=on_text).get("content") or "").strip()
+        except Stopped:
+            run.final = ("".join(said).strip() + "\n\n(Stopped.)").strip()
+        except LLMError as error:
+            failed, run.final = True, f"I couldn't reach the model: {error}"
+        except Exception as error:  # noqa: BLE001  - the turn must always end cleanly
+            failed, run.final = True, f"Something went wrong inside the app ({type(error).__name__})."
+        run.emit("error" if failed else "final", text=run.final)
+        try:
+            # A failed turn is shown but not told to the model next time.
+            told = history if failed else [*history, {"role": "user", "content": text}, {"role": "assistant", "content": run.final}]
+            self.store.save_turn(run.conversation_id, {"run_id": run.id, "user": text, "final": run.final, "events": []}, told[-200:])
+            self._record("turn_finished", run_id=run.id, person=self.person["id"], stopped=run.stop.is_set())
+        finally:
+            with run._cond:
+                run.done = True
+                run._cond.notify_all()
+
+
+# What a run may show away from the computer: never the inside of a tool step.
+EVENT_KEYS = {
+    "draft": ("text",), "draft_cleared": (), "final": ("text",), "error": ("text",), "note": ("text",),
+    "step": ("summary", "ok"), "approval_answered": ("approval_id", "decision"),
+    "approval_needed": ("approval_id", "command", "folder", "cwd", "request_kind", "warnings"),
+}
+
+
+class DoorServer(ThreadingHTTPServer):
+    daemon_threads = True
+    # On Windows "reuse" would let another program take over the same port.
+    allow_reuse_address = sys.platform != "win32"
+
+
+class Door:
+    def __init__(self, services: "Services", *, port: int = DOOR_PORT) -> None:
+        self.services = services
+        self.people: People = services.people
+        self.port = port
+        self.problem = ""
+        self.httpd: DoorServer | None = None
+        self._desks: dict[str, MemberDesk] = {}
+        self._lock = threading.Lock()
+
+    # -- open and shut ------------------------------------------------------------------
+    def apply(self) -> None:
+        """Open or shut the door to match the switch."""
+        with self._lock:
+            wanted = self.people.on()
+            if wanted and self.httpd is None:
+                try:
+                    self.httpd = DoorServer(("127.0.0.1", self.port), make_door_handler(self))
+                except OSError as error:
+                    self.problem = f"Port {self.port} is already in use on this computer ({type(error).__name__})."
+                    return
+                self.port = int(self.httpd.server_address[1])
+                self.problem = ""
+                threading.Thread(target=self.httpd.serve_forever, name="door", daemon=True).start()
+            elif not wanted:
+                self._shut()
+
+    def _shut(self) -> None:
+        if self.httpd is not None:
+            self.httpd.shutdown()
+            self.httpd.server_close()
+            self.httpd = None
+
+    def close(self) -> None:
+        with self._lock:
+            self._shut()
+        self.stop_answers()
+
+    def stop_answers(self, person_id: str = "") -> None:
+        for key, desk in list(self._desks.items()):
+            if not person_id or key == person_id:
+                for run in list(desk.runs.values()):
+                    run.stop.set()
+
+    def forget(self, person_id: str) -> None:
+        self.stop_answers(person_id)
+        self._desks.pop(person_id, None)
+
+    def answering(self) -> bool:
+        return any(desk.answering() for desk in list(self._desks.values()))
+
+    def status(self) -> dict[str, Any]:
+        return {"on": self.people.on(), "open": self.httpd is not None, "problem": self.problem, "address": self.people.address(), "port": self.port, "people": self.people.list()}
+
+    # -- desks ----------------------------------------------------------------------------
+    def desk(self, person: dict[str, Any]) -> OwnerDesk | MemberDesk:
+        if person["role"] == "owner":
+            return OwnerDesk(self.services)
+        with self._lock:
+            if person["id"] not in self._desks:
+                self._desks[person["id"]] = MemberDesk(self.services.home / "people" / person["id"], person, ask=self.services.member_model, record=self.services.audit.record)
+            return self._desks[person["id"]]
+
+
+ROUTES = [(method, re.compile(f"^{pattern}$"), name) for method, pattern, name in [
+    ("GET", "/api/chats", "chats"),
+    ("POST", "/api/chats", "create"),
+    ("GET", "/api/chats/(?P<chat>c[0-9a-f]{12})", "get"),
+    ("DELETE", "/api/chats/(?P<chat>c[0-9a-f]{12})", "delete"),
+    ("POST", "/api/chats/(?P<chat>c[0-9a-f]{12})/messages", "send"),
+    ("GET", "/api/runs/(?P<run>r[0-9a-f]{12})/events", "events"),
+    ("POST", "/api/runs/(?P<run>r[0-9a-f]{12})/stop", "stop"),
+    ("POST", "/api/runs/(?P<run>r[0-9a-f]{12})/approvals/(?P<approval>a[0-9a-f]{10})", "answer"),
+]]
+
+
+def make_door_handler(door: Door) -> type[BaseHTTPRequestHandler]:
+    people, audit = door.people, door.services.audit
+
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "Sam"
+        sys_version = ""
+        timeout = 60  # a connection that says nothing is dropped
+
+        def log_message(self, format: str, *args: Any) -> None:
+            return
+
+        def _send(self, status: int, payload: bytes, kind: str, cookie: str = "") -> None:
+            self.send_response(status)
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(len(payload)))
+            if cookie:
+                self.send_header("Set-Cookie", cookie)
+            for name, value in HEADERS.items():
+                self.send_header(name, value)
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def _json(self, value: Any, status: int = HTTPStatus.OK, cookie: str = "") -> None:
+            self._send(status, json.dumps(value, ensure_ascii=False, default=str).encode("utf-8"), "application/json; charset=utf-8", cookie)
+
+        def _one(self, name: str) -> str:
+            """A header that is there exactly once, else ''."""
+            values = self.headers.get_all(name) or []
+            return values[0].strip() if len(values) == 1 else ""
+
+        def _caller(self) -> dict[str, Any]:
+            address = people.address()
+            if not people.on() or not address or self._one("Host").lower() not in (address, address if ":" in address else f"{address}:443") or self.headers.get("Tailscale-Funnel-Request"):
+                raise DoorError(403, "This only opens over your own Tailscale network.")
+            person = people.by_login(self._one("Tailscale-User-Login"))
+            if person is None:
+                raise DoorError(403, "You're not on the list. Ask the owner to add you.")
+            return person
+
+        def _token(self) -> str:
+            try:
+                found = SimpleCookie(self._one("Cookie")).get(COOKIE)
+            except CookieError:
+                return ""
+            return found.value if found else ""
+
+        def _body(self) -> dict[str, Any]:
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError as error:
+                raise DoorError(400, "Bad request.") from error
+            if not 0 <= length <= MAX_BODY:
+                raise DoorError(413, "That message is too long.")
+            if not length:
+                return {}
+            try:
+                body = json.loads(self.rfile.read(length).decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as error:
+                raise DoorError(400, "Body is not valid JSON.") from error
+            if not isinstance(body, dict):
+                raise DoorError(400, "Body must be a JSON object.")
+            return body
+
+        def _handle(self, method: str) -> None:
+            parts = urlsplit(self.path)
+            person = self._caller()
+            if method == "GET" and parts.path in FILES:
+                name, kind = FILES[parts.path]
+                self._send(HTTPStatus.OK, resources.files("axiom_ai_engine").joinpath("ui", name).read_bytes(), kind)
+                return
+            if method != "GET" and (self._one("Origin") != f"https://{people.address()}" or not self._one("Content-Type").startswith("application/json")):
+                raise DoorError(403, "Wrong page.")
+            token = self._token()
+            signed_in = people.signed_in(person, token)
+            if (method, parts.path) == ("GET", "/api/me"):
+                assistant = door.services.settings.load().get("assistant_name") or "Sam"
+                self._json({"assistant": assistant, "name": person["name"], "signed_in": signed_in, "joined": bool(person.get("password")),
+                            "ready": door.services.chat_ready(), **({"role": person["role"]} if signed_in else {})})
+                return
+            if method == "POST" and parts.path in ("/api/join", "/api/sign-in"):
+                body = self._body()
+                try:
+                    token = people.join(person["id"], body.get("code"), body.get("password")) if parts.path == "/api/join" else people.sign_in(person["id"], body.get("password"))
+                except PeopleError as error:
+                    audit.record("door_sign_in_failed", person=person["id"])
+                    raise DoorError(403, str(error)) from error
+                audit.record("door_signed_in", person=person["id"])
+                self._json({"ok": True}, cookie=f"{COOKIE}={token}; Path=/; Max-Age={SESSION_SECONDS}; Secure; HttpOnly; SameSite=Strict")
+                return
+            if not signed_in:
+                raise DoorError(401, "Sign in first.")
+            if (method, parts.path) == ("POST", "/api/sign-out"):
+                people.sign_out(person["id"], token)
+                audit.record("door_signed_out", person=person["id"])
+                self._json({"ok": True}, cookie=f"{COOKIE}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Strict")
+                return
+            for route_method, pattern, name in ROUTES:
+                match = pattern.match(parts.path) if route_method == method else None
+                if match:
+                    self._json(self._desk_answer(door.desk(person), name, match.groupdict(), parse_qs(parts.query)))
+                    return
+            raise DoorError(404, "Not found.")
+
+        def _desk_answer(self, desk: OwnerDesk | MemberDesk, name: str, ids: dict[str, str], query: dict[str, list[str]]) -> Any:
+            if name == "chats":
+                return {"chats": desk.chats()}
+            if name == "create":
+                return desk.create()
+            if name == "get":
+                return desk.get(ids["chat"])
+            if name == "delete":
+                return {"deleted": desk.delete(ids["chat"])}
+            if name == "send":
+                return {"run_id": desk.send(ids["chat"], self._body().get("text")).id}
+            if name == "stop":
+                desk.run(ids["run"]).stop.set()
+                return {"stopping": True}
+            if name == "answer":
+                desk.answer(ids["run"], ids["approval"], str(self._body().get("decision") or ""))
+                return {"ok": True}
+            run = desk.run(ids["run"])
+            after = (query.get("after") or ["0"])[0]
+            events = run.events_after(int(after) if after.isdigit() else 0, 20.0)
+            desk.run(ids["run"])  # it may have become a chat that stays on the computer
+            seen = events[-1]["seq"] if events else (int(after) if after.isdigit() else 0)
+            # A draft holds the whole answer so far, so only the newest one is worth sending.
+            newest = max((event["seq"] for event in events if event["type"] == "draft"), default=0)
+            shown = [{"type": event["type"], **{key: event.get(key) for key in EVENT_KEYS[event["type"]]}} for event in events if event["type"] in EVENT_KEYS and (event["type"] != "draft" or event["seq"] == newest)]
+            return {"events": shown, "after": seen, "done": run.done}
+
+        def _dispatch(self, method: str) -> None:
+            from .server import ApiError
+
+            try:
+                self._handle(method)
+            except (DoorError, ApiError) as error:
+                self._json({"error": error.message}, error.status)
+            except KeyError as error:
+                self._json({"error": str(error).strip("'\"")}, HTTPStatus.NOT_FOUND)
+            except ValueError as error:
+                self._json({"error": str(error)}, HTTPStatus.BAD_REQUEST)
+            except (ConnectionError, TimeoutError):
+                pass  # the phone went away
+            except Exception as error:  # noqa: BLE001  - say nothing about the inside
+                audit.record("door_error", kind=type(error).__name__)
+                self._json({"error": "Something went wrong inside the app."}, HTTPStatus.INTERNAL_SERVER_ERROR)
+
+        def do_GET(self) -> None:
+            self._dispatch("GET")
+
+        def do_POST(self) -> None:
+            self._dispatch("POST")
+
+        def do_DELETE(self) -> None:
+            self._dispatch("DELETE")
+
+    return Handler
