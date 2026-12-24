@@ -442,7 +442,6 @@ class Run:
         self.private = False  # holds something from her own website: see PRIVATE_TOOLS
         self.away = False  # the person is not at this computer (a phone): the other computer stays out of reach
         self.packets = False  # this chat has read recorded network traffic: see PACKETS_REFUSAL
-        self.away = False  # started by the owner from another device: see door.py
         self.claude_used: set[str] = set()  # which Claude tools really worked this turn
         self._lock = threading.Lock()
 
