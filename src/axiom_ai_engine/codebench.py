@@ -109,6 +109,12 @@ def attempt(task: dict[str, Any], repo: Path, make_team: Any, max_seconds: int) 
         calls = [entry for entry in team.audit.tail(5000) if entry.get("run_id") == run.id]
         record["prompt_tokens"] = [(entry.get("prompt_tokens") or 0) + (entry.get("cached_tokens") or 0) for entry in calls if entry.get("event") == "model_call"]
         record["overflow_retries"] = sum(1 for entry in calls if entry.get("event") == "context_overflow_retry")
+        # Which file each step touched and which command it ran: without these a failed task can't
+        # be sorted into "never opened the right file", "never ran the test" and the rest.
+        record["trail"] = [{"tool": entry.get("tool"), "ok": entry.get("ok"),
+                            **({"path": str(entry["path"])[:200]} if entry.get("path") else {}),
+                            **({"command": str(entry["command"])[:200]} if entry.get("command") else {})}
+                           for entry in calls if entry.get("event") == "tool"][:120]
         record["answer"] = run.final[:1500]
         record["test_file_edited"] = bool(git(tree, "diff", "--name-only", "--", task["test"]).strip())
         git(tree, "checkout", task["fix"], "--", task["test"])  # editing the test can't pass

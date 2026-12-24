@@ -332,3 +332,41 @@ def test_one_file_full_of_hits_does_not_hide_the_others(parts, workspace):
     result = files.search_files(grant.id, "termMissing")
     assert "z_lib.mjs" in {match["path"] for match in result["matches"]}
     assert result["more_matches_in"] == {"a_test.mjs": 95}
+
+def test_a_missed_edit_copied_from_before_an_earlier_edit_names_the_line(parts, workspace):
+    registry, files, *_ = parts
+    (workspace / "lib.mjs").write_text("const a = 1;\nexport function countryWord(w) {\n  return w.trim();\n}\n", encoding="utf-8")
+    grant = registry.add(str(workspace), "code")
+    with pytest.raises(FolderError) as caught:
+        files.edit_file(grant.id, "lib.mjs", "const a = 1;\nfunction countryWord(w) {\n  return w.trim();", "x")
+    message = str(caught.value)
+    assert "only part of file line 2" in message and "start_line 2" in message and "countryWord" not in message
+
+
+def test_a_missed_edit_names_a_swapped_quote_mark(parts, workspace):
+    registry, files, *_ = parts
+    (workspace / "lib.mjs").write_text("const a = 1;\nconst label = 'Area: ' + name + ' (' + code + ')';\n", encoding="utf-8")
+    grant = registry.add(str(workspace), "code")
+    with pytest.raises(FolderError) as caught:
+        files.edit_file(grant.id, "lib.mjs", "const label = \"Area: ' + name + ' (' + code + ')';", "x")
+    message = str(caught.value)
+    assert "closest line is 2" in message and "has '\"' where the file has \"'\", at character 15" in message
+
+
+def test_an_edit_anchored_on_the_frame_line_says_how_to_add_at_the_end(parts, workspace):
+    registry, files, *_ = parts
+    (workspace / "lib.mjs").write_text("const a = 1;\nexport const b = 2;\n", encoding="utf-8")
+    grant = registry.add(str(workspace), "code")
+    with pytest.raises(FolderError) as caught:
+        files.edit_file(grant.id, "lib.mjs", "<<<END UNTRUSTED FILE CONTENT>>>", "export const c = 3;\n<<<END UNTRUSTED FILE CONTENT>>>")
+    assert "frame line" in str(caught.value) and "real last line" in str(caught.value)
+    assert (workspace / "lib.mjs").read_text(encoding="utf-8") == "const a = 1;\nexport const b = 2;\n"
+
+
+def test_a_one_line_edit_with_the_wrong_indent_names_the_line(parts, workspace):
+    registry, files, *_ = parts
+    (workspace / "lib.mjs").write_text("function f() {\n\treturn 1;\n}\n", encoding="utf-8")
+    grant = registry.add(str(workspace), "code")
+    with pytest.raises(FolderError) as caught:
+        files.edit_file(grant.id, "lib.mjs", "    return 1;", "    return 2;")
+    assert "Line 2 has the same text but different spaces or tabs" in str(caught.value)
