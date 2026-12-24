@@ -873,7 +873,9 @@ function makeSortingScene(image,create,gaze){
     // looking at you, 4.5 px higher and 10% narrower looking down at her hands.
     const down=1-direct;
     const lip=rotate(522,252.5+2*down+3*sin(time*2.3),angle,512,279);
-    return [ox+s*(lip[0]+twist),oy+s*(lip[1]+breath),50*s*(1-.1*down),angle*180/PI-4];
+    // Fifth number: her nose is 0.19 mouth widths above her mouth looking at you, 0.29 looking
+    // down, so the lip patch stops short of it (see reachUp).
+    return [ox+s*(lip[0]+twist),oy+s*(lip[1]+breath),50*s*(1-.1*down),angle*180/PI-4,.19+.1*down];
   }
   return scene
 }
