@@ -438,3 +438,69 @@ def test_starting_notes_never_fill_the_room(made):
     for number in range(3):
         (notes / f"{number}.md").write_text("x" * (module.MAX_SHARED_CHARS - 10), encoding="utf-8")
     assert len(made.room.create()["shared"]) == 2
+
+
+def test_a_document_is_read_by_everyone(made):
+    on(made)
+    made.room.add_document(made.id, "report.txt", b"The bridge opens in May.\r\n")
+    say(made)
+    want = [{"name": "documents/report.txt", "text": "The bridge opens in May.\n"}]
+    assert made.seats["claude"].heard[0]["shared"] == want
+    assert json.loads(made.sam[0][1]["content"])["shared"] == want
+    made.room.add_document(made.id, "report.txt", b"New text")  # the same name takes its place
+    assert [item["text"] for item in made.room.get(made.id)["shared"]] == ["New text"]
+
+
+def test_documents_pass_the_same_checks(made):
+    made.tests = [SimpleNamespace(task="Work out which of the three harbours the vessel reached first.", ideal="")]
+    for name, data in (("a.txt", b"key sk-ant-abc"), ("b.txt", module.KEEP_HERE.encode()), ("c.txt", b"work out which of the three  harbours the vessel reached first."),
+                       ("d.txt", b"x" * (module.MAX_SHARED_CHARS + 1)), ("e.png", b"\x89PNG"), ("f.bin", b"\x00\x01"), ("g.txt", b"")):
+        with pytest.raises(ValueError):
+            made.room.add_document(made.id, name, data)
+    assert made.room.get(made.id)["shared"] == []
+
+
+def test_a_long_talk_does_not_push_out_the_notes(made):
+    room = {"shared": [{"name": "plan", "text": "PLAN " * 100}, {"name": "long", "text": "x" * 50_000}],
+            "messages": [{"from": "Owner", "text": "old " * 2000}, {"from": "Owner", "text": "newest question"}]}
+    text, cut = Room.conversation(room, 5000)
+    got = json.loads(text)
+    assert cut and got["shared"][0]["text"] == "PLAN " * 100
+    assert got["shared"][1]["text"].startswith("xxx") and "left out" in got["shared"][1]["text"]
+    assert got["messages"][-1]["text"] == "newest question"
+    assert sum(len(json.dumps(item["text"])) for item in [*got["shared"], *got["messages"]]) <= 5000
+    whole, cut = Room.conversation(room, 200_000)
+    assert not cut and json.loads(whole)["shared"][1]["text"] == "x" * 50_000
+
+
+def test_the_window_says_how_much_the_small_model_reads(made):
+    made.room.add_document(made.id, "short.txt", b"short")
+    made.room.add_document(made.id, "long.txt", b"y" * 20_000)
+    reads = {item["name"]: item["sam_reads"] for item in made.room.view(made.room.get(made.id))["shared"]}
+    assert reads["documents/short.txt"] == 100 and 10 < reads["documents/long.txt"] < 40
+    assert "sam_reads" not in json.dumps(made.room.get(made.id))
+
+
+def test_document_route(app):  # noqa: F811
+    import http.client
+    from urllib.parse import quote
+    server, services, _ = app
+    made = json.loads(request(server, "POST", "/api/room/new", {})[1])
+
+    def add(name, data, token=True, room=made["id"]):
+        connection = http.client.HTTPConnection("127.0.0.1", server.port, timeout=30)
+        headers = {"Host": f"127.0.0.1:{server.port}", "Content-Type": "application/octet-stream", **({"X-Axiom-Token": server.token} if token else {})}
+        connection.request("POST", f"/api/room/document?room={room}&name={quote(name)}", body=data, headers=headers)
+        response = connection.getresponse()
+        body = json.loads(response.read())
+        connection.close()
+        return response.status, body
+
+    status, body = add("../../Harbour plan.txt", b"Text of the plan")
+    assert status == 200 and body["shared"] == [{"name": "documents/Harbour plan.txt", "text": "Text of the plan", "sam_reads": 100}]
+    assert "Harbour" not in services.audit.path.read_text(encoding="utf-8")
+    assert add("a.txt", b"x", token=False)[0] == 403
+    assert add("My passwords.txt", b"x")[0] == 400 and add("a.txt", b"x", room="../settings")[0] == 400
+    services.guard.turn_on("48215739")
+    services.guard.lock()
+    assert add("a.txt", b"x")[0] == 423

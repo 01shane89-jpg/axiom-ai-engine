@@ -536,9 +536,13 @@
       <p id="room-leaves" class="room-leaves"></p>
       <div id="room-messages" class="room-messages" aria-live="polite"></div>
       <form id="room-form" class="room-form">
+        <p id="room-docs-hint" class="hint"></p>
+        <ul id="room-shared" class="attach-list" aria-label="What everyone in this room can read"></ul>
         <label for="room-input" class="sr-only">Message to the room</label>
         <textarea id="room-input" rows="3" maxlength="8000" placeholder="What should they work out? Enter sends, Shift+Enter for a new line."></textarea>
         <div class="room-send">
+          <input id="room-doc-input" type="file" multiple hidden>
+          <button id="room-doc" class="ghost" type="button" title="Add documents for everyone here to read: PDF, Word, text, CSV or code. You can also drop them on this window or paste them.">Add documents</button>
           <fieldset id="room-who" class="room-who"><legend class="sr-only">Who answers</legend></fieldset>
           <label class="room-rounds">Rounds <select id="room-rounds"><option value="1">1, each answers once</option><option value="2">2, they reply to each other</option><option value="3">3, then they stop</option></select></label>
           <button id="room-stop" class="danger" type="button" hidden>Stop</button>
@@ -550,11 +554,10 @@
     <aside class="room-side" aria-label="Who is here and what they can read">
       <h3 class="side-heading">Who is here</h3>
       <div id="room-seats"></div>
-      <h3 class="side-heading">Shared in this room</h3>
-      <ul id="room-shared" class="room-shared"></ul>
-      <label class="room-pick">Add notes, scores or Sam's code<select id="room-share-pick"></select></label>
+      <h3 class="side-heading">Sam's notes and code</h3>
+      <label class="room-pick">Pick notes, scores or code<select id="room-share-pick"></select></label>
       <button id="room-share" class="ghost wide" type="button">Share in this room</button>
-      <p class="hint">Your chats, memory, vault and files stay out. Notes in the room-notes folder beside Sam's data are shared in every new room; remove any you don't want there.</p>
+      <p class="hint">Your chats, memory, vault and other files stay out. Notes in the room-notes folder beside Sam's data are shared in every new room; remove any you don't want there.</p>
     </aside>
   </div>
 </dialog>

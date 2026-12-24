@@ -118,8 +118,10 @@ class RawResponse:
 # otherwise safe mode would never lock again on its own.
 BACKGROUND_ROUTES = {"/api/claude-line/messages", "/api/room/progress"}
 
-RAW_UPLOAD_ROUTES = {"/api/voice/transcribe": ("audio/wav", MAX_AUDIO_BYTES), "/api/voice/turn": ("audio/wav", MAX_TURN_BYTES), "/api/voice/talkover": ("application/octet-stream", MAX_TALK_BYTES), "/api/attachments": ("application/octet-stream", MAX_UPLOAD_BYTES), "/api/avatar/companion": ("application/octet-stream", MAX_UPLOAD)}
+RAW_UPLOAD_ROUTES = {"/api/voice/transcribe": ("audio/wav", MAX_AUDIO_BYTES), "/api/voice/turn": ("audio/wav", MAX_TURN_BYTES), "/api/voice/talkover": ("application/octet-stream", MAX_TALK_BYTES), "/api/attachments": ("application/octet-stream", MAX_UPLOAD_BYTES), "/api/room/document": ("application/octet-stream", MAX_UPLOAD_BYTES), "/api/avatar/companion": ("application/octet-stream", MAX_UPLOAD)}
 
+
+DOCUMENT_ROUTES = {"/api/attachments", "/api/room/document"}  # of those, the ones that take a file and not a recording
 
 PRIVATE_KEEP_SECONDS = 15 * 60
 
@@ -1466,7 +1468,7 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
 
     @route("GET", "/api/room/progress")
     def room_progress(body: dict, query: dict) -> Any:
-        return {**services.room.status(), "room": services.room.get((query.get("id") or [""])[0])}
+        return {**services.room.status(), "room": services.room.view(services.room.get((query.get("id") or [""])[0]))}
 
     @route("POST", "/api/room/seat")
     def room_seat(body: dict, query: dict) -> Any:
@@ -1480,7 +1482,16 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
 
     @route("POST", "/api/room/new")
     def room_new(body: dict, query: dict) -> Any:
-        return services.room.create()
+        return services.room.view(services.room.create())
+
+    @route("POST", "/api/room/document")
+    def room_document(body: dict, query: dict) -> Any:
+        """A document for one room. Nothing leaves this computer until the owner presses Send."""
+        name = clean_file_name((query.get("name") or [""])[0])
+        refused = services.folders.computer.secret_name(name)
+        if refused:
+            raise ApiError(400, f"{name}: {refused}")
+        return services.room.view(services.room.add_document((query.get("room") or [""])[0], name, body.get("file") or b""))
 
     @route("DELETE", "/api/room/(?P<room_id>m[0-9a-f]{12})")
     def room_delete(body: dict, query: dict, room_id: str) -> Any:
@@ -1490,7 +1501,7 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
     @route("POST", "/api/room/(?P<room_id>m[0-9a-f]{12})/share")
     def room_share(body: dict, query: dict, room_id: str) -> Any:
         name = str(body.get("name") or "")
-        return services.room.unshare(room_id, name) if body.get("remove") is True else services.room.share(room_id, name)
+        return services.room.view(services.room.unshare(room_id, name) if body.get("remove") is True else services.room.share(room_id, name))
 
     @route("POST", "/api/room/(?P<room_id>m[0-9a-f]{12})/messages")
     def room_send(body: dict, query: dict, room_id: str) -> Any:
@@ -1498,7 +1509,7 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
         if not isinstance(seats, list) or not isinstance(rounds, int) or isinstance(rounds, bool):
             raise ApiError(400, "Pick who should answer, and how many rounds.")
         services.last_activity = time.monotonic()
-        return services.room.send(room_id, str(body.get("text") or ""), [str(seat) for seat in seats], rounds)
+        return services.room.view(services.room.send(room_id, str(body.get("text") or ""), [str(seat) for seat in seats], rounds))
 
     # Phones and other people (door.py). Not in LOCKED_ROUTES, and the door has no such routes:
     # the list changes only here, in the owner's own window, while it is unlocked.
@@ -2132,12 +2143,12 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
                 kind, limit = raw
                 length = int(self.headers.get("Content-Length") or 0)
                 if length > limit:
-                    self._json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "That file is too big." if parts.path == "/api/attachments" else "That recording is too long."})
+                    self._json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "That file is too big." if parts.path in DOCUMENT_ROUTES else "That recording is too long."})
                     return
                 if not self.headers.get("Content-Type", "").startswith(kind):
                     self._json(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, {"error": f"Send {kind}."})
                     return
-                body = {"file" if parts.path == "/api/attachments" else "audio": self.rfile.read(length) if length else b""}
+                body = {"file" if parts.path in DOCUMENT_ROUTES else "audio": self.rfile.read(length) if length else b""}
             elif method in ("POST", "DELETE"):
                 length = int(self.headers.get("Content-Length") or 0)
                 if length > MAX_BODY_BYTES:
