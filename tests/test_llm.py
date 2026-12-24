@@ -37,6 +37,11 @@ def test_client_sends_tools_and_parses_tool_calls():
         assert reply["tool_calls"] == [{"id": "call_9", "name": "list_folder", "arguments": "{\"folder_id\": \"f1\"}"}]
         assert reply["content"] == ""
         assert FakeModelServer.seen[0]["tools"] == tools and FakeModelServer.seen[0]["stream"] is False
+        # A call that may use tools can carry a whole file, so its cap is higher; one that may not keeps the setting.
+        assert FakeModelServer.seen[0]["max_tokens"] == 4096
+        client.chat([{"role": "user", "content": "hi"}], tools, no_calls=True)
+        client.chat([{"role": "user", "content": "hi"}])
+        assert [body["max_tokens"] for body in FakeModelServer.seen[1:3]] == [2048, 2048]
     finally:
         server.shutdown()
 
@@ -81,3 +86,15 @@ def test_thinking_is_off_by_default_and_an_empty_cut_off_answer_is_an_error():
         assert CutOffModel.seen[1]["chat_template_kwargs"] == {"enable_thinking": True}
     finally:
         server.shutdown()
+
+
+def test_stream_keeps_llama_server_timings():
+    from axiom_ai_engine.llm import _read_stream
+    lines = [
+        b'data: {"choices": [{"delta": {"content": "Hi."}}]}\n',
+        b'data: {"choices": [{"delta": {}, "finish_reason": "stop"}], "timings": {"prompt_n": 12, "prompt_ms": 30.5}}\n',
+        b"data: [DONE]\n",
+    ]
+    got = []
+    reply = _read_stream(iter(lines), got.append)
+    assert reply["content"] == "Hi." and reply["timings"] == {"prompt_n": 12, "prompt_ms": 30.5}

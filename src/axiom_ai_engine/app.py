@@ -135,6 +135,48 @@ def allow_own_microphone(window, own_url: str) -> bool:
     return True
 
 
+ASSIST_WIDTH, ASSIST_HEIGHT, ASSIST_FOLDED_HEIGHT, ASSIST_MARGIN = 350, 580, 62, 12
+
+
+def assist_place(work: tuple[int, int, int, int], scale: float, side: str, folded: bool) -> tuple[int, int, int, int]:
+    """Where the assist window goes: (x, y, width, height) at the bottom of the chosen side
+    of the usable screen (work = left, top, right, bottom without the taskbar)."""
+    left, top, right, bottom = work
+    margin = round(ASSIST_MARGIN * scale)
+    width = min(round(ASSIST_WIDTH * scale), right - left - 2 * margin)
+    height = min(round((ASSIST_FOLDED_HEIGHT if folded else ASSIST_HEIGHT) * scale), bottom - top - 2 * margin)
+    x = left + margin if side == "left" else right - margin - width
+    return x, bottom - margin - height, width, height
+
+
+def dock_window(window, side: str, folded: bool) -> bool:
+    """Put the assist window at the side of the screen it is on, above other windows (Windows only)."""
+    if sys.platform != "win32":
+        return False
+    import ctypes
+    from ctypes import wintypes
+
+    class MonitorInfo(ctypes.Structure):
+        _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT), ("rcWork", wintypes.RECT), ("dwFlags", wintypes.DWORD)]
+
+    try:
+        user32 = ctypes.WinDLL("user32")
+        user32.MonitorFromWindow.restype = wintypes.HANDLE
+        user32.MonitorFromWindow.argtypes = (wintypes.HWND, wintypes.DWORD)
+        user32.GetMonitorInfoW.argtypes = (wintypes.HANDLE, ctypes.POINTER(MonitorInfo))
+        user32.GetDpiForWindow.argtypes = (wintypes.HWND,)
+        user32.SetWindowPos.argtypes = (wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.UINT)
+        hwnd = int(window.native.Handle.ToInt64())
+        info = MonitorInfo(cbSize=ctypes.sizeof(MonitorInfo))
+        if not user32.GetMonitorInfoW(user32.MonitorFromWindow(hwnd, 2), ctypes.byref(info)):
+            return False
+        area = info.rcWork
+        place = assist_place((area.left, area.top, area.right, area.bottom), (user32.GetDpiForWindow(hwnd) or 96) / 96, side, folded)
+        return bool(user32.SetWindowPos(hwnd, -1, *place, 0x0010 | 0x0040))  # topmost; don't take the focus; show
+    except (AttributeError, OSError):
+        return False
+
+
 class WindowApi:
     """Folder and file pickers for the page, through the native window."""
 
@@ -145,6 +187,72 @@ class WindowApi:
         self._url = ""
         self._title = ""
         self._windows: list = []
+        self._assist = None
+        self._terminal = None
+        self._terminal_closed = False  # the person closed it: it doesn't come back by itself
+
+    def open_terminal(self) -> bool:
+        """The assistant's terminal: her commands and their output, live. Only to watch."""
+        import webview
+
+        if not self._url:
+            return False
+        self._terminal_closed = False
+        if self._terminal is not None:
+            self._terminal.restore()
+            self._terminal.show()  # to the front
+            return True
+        window = webview.create_window(f"{self._title} terminal", f"{self._url}terminal.html", width=820, height=460, min_size=(420, 220), background_color="#10151B")
+        self._terminal = window
+        window.events.closed += self._terminal_gone
+        return True
+
+    def _close_terminal(self) -> None:
+        if self._terminal is not None:
+            self._terminal.destroy()  # it must not keep the app running on its own
+
+    def _terminal_gone(self) -> None:
+        self._terminal = None
+        self._terminal_closed = True
+
+    def _command_started(self) -> None:
+        if self._terminal is None and not self._terminal_closed:
+            self.open_terminal()
+
+    def open_assist(self, side: str = "right") -> bool:
+        """Assist mode: a small window that stays on top at the side of the screen. The full
+        window is put away meanwhile and comes back when assist mode ends."""
+        import webview
+
+        if not self._url:
+            return False
+        side = "left" if side == "left" else "right"
+        if self._assist is None:
+            window = webview.create_window(f"{self._title} assist", f"{self._url}assist.html", width=ASSIST_WIDTH, height=ASSIST_HEIGHT, min_size=(200, 50), frameless=True, easy_drag=False, on_top=True, js_api=self)
+            self._assist = window
+            allow_own_microphone(window, f"{self._url}assist.html")
+            window.events.shown += lambda: dock_window(window, side, False)
+            window.events.closed += self._assist_closed
+        if self._window:
+            self._window.minimize()
+        return True
+
+    def _assist_closed(self) -> None:
+        self._assist = None
+        if self._window:
+            try:
+                self._window.restore()
+            except Exception:  # noqa: BLE001  - the full window was closed too
+                pass
+
+    def assist_layout(self, side: str = "right", folded: bool = False) -> bool:
+        return self._assist is not None and dock_window(self._assist, "left" if side == "left" else "right", folded is True)
+
+    def close_assist(self) -> bool:
+        if self._assist is None:
+            return False
+        self._assist.destroy()
+        return True
 
     def open_chat_window(self, conversation_id: str) -> bool:
         """Open one chat in a second window of the app (same server, same sign-in)."""
@@ -182,6 +290,7 @@ def main(argv: list[str] | None = None) -> int:
     services.brain.start()  # the file brain indexes approved folders in the background
     services.prefsync.start()  # same voice and answers on all your computers (via the vault)
     autostart_engine(services)
+    services.door.apply()  # phones and other people, only if switched on
     try:
         if not args.no_window:
             try:
@@ -194,8 +303,11 @@ def main(argv: list[str] | None = None) -> int:
                 use_own_taskbar_identity()
                 api = WindowApi()
                 api._url, api._title = server.url, title
+                # Not over kids' safe mode, when the owner starts one from a phone.
+                services.commands.terminal.on_start = lambda: None if services.guard.locked() else api._command_started()
                 api._window = webview.create_window(title, server.url, width=1320, height=860, min_size=(900, 600), js_api=api)
                 allow_own_microphone(api._window, server.url)
+                api._window.events.closed += api._close_terminal
                 webview.start(lambda: set_window_icon(title, settings.get("app_icon") or ""), private_mode=True)
                 return 0
         print(f"{APP_NAME} is running at {server.url} (press Ctrl+C to quit)")
@@ -205,6 +317,7 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         return 0
     finally:
+        services.stop_work()
         services.jobs.stop()
         services.brain.stop()
         services.plugins.stop_all()

@@ -15,9 +15,12 @@
     <button class="tool" type="button" data-view="chats" aria-pressed="true" aria-label="Chats" data-tip="Chats (Ctrl+B hides the list)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 5h16v11H8l-4 4z"/></svg><span id="rail-unread" class="dot" hidden></span></button>
     <button class="tool" type="button" data-view="folders" aria-pressed="false" aria-label="Folders the AI may use" data-tip="Folders the AI may use"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 7h7l2 2h9v10H3z"/></svg></button>
     <button class="tool" type="button" data-view="jobs" aria-pressed="false" aria-label="Jobs" data-tip="Jobs (pictures, renders)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 6h16M4 12h10M4 18h7"/></svg><span id="rail-jobs" class="dot busy" hidden></span></button>
+    <button class="tool" type="button" data-view="courses" aria-pressed="false" aria-label="Courses" data-tip="Courses Sam teaches"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M2 9l10-5 10 5-10 5zM6 11v5c3 3 9 3 12 0v-5M22 9v6"/></svg></button>
     <button class="tool" type="button" id="open-memory" aria-label="Memory and vault" data-tip="Memory and vault"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 4a6 6 0 0 0-6 6c0 3 2 4 2 7h8c0-3 2-4 2-7a6 6 0 0 0-6-6zM9 21h6"/></svg></button>
     <button class="tool" type="button" id="open-extensions" aria-label="Skills and plugins" data-tip="Skills and plugins"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M5 4h14v16H5zM9 8h6M9 12h6M9 16h3"/></svg></button>
     <button class="tool" type="button" id="open-voices" aria-label="Voices" data-tip="Voices"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 3v12M8 7v5M16 7v5M4 10v2M20 10v2M9 21h6M12 15v6"/></svg></button>
+    <button class="tool" type="button" id="open-assist" aria-label="Assist mode" data-tip="Assist mode: a small window beside your work"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 5h18v14H3zM15 5v14M17.5 9h1M17.5 12h1"/></svg></button>
+    <button class="tool" type="button" id="open-terminal" aria-label="Terminal" data-tip="Terminal: watch the commands you allowed"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 5h18v14H3zM7 9l3 3-3 3M12 15h5"/></svg></button>
     <span class="grow"></span>
     <button class="tool" type="button" id="open-activity" aria-label="Activity log" data-tip="Activity log"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 12h4l2-6 4 12 2-6h4"/></svg></button>
     <button class="tool" type="button" id="open-settings" aria-label="Settings" data-tip="Settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M5 19l2-2M17 7l2-2"/></svg></button>
@@ -55,6 +58,21 @@
       <p class="hint">Pictures, video and other long work take turns on the graphics card. Chat pauses while a job holds it.</p>
       <ul id="job-list" class="side-list jobs"></ul>
     </div>
+    <div class="side-pane" data-pane="courses" hidden>
+      <h2 class="pane-title">Courses</h2>
+      <p class="hint">Sam teaches one person at a time, in short steps, and keeps their place. You can also say "start onboarding with" and a name.</p>
+      <form id="course-form" class="course-form">
+        <label>Course<select id="course-pick"></select></label>
+        <label>Learner's first name<input id="course-learner" type="text" list="course-names" maxlength="40" autocomplete="off" required><datalist id="course-names"></datalist></label>
+        <button class="primary wide" type="submit">Start or continue</button>
+      </form>
+      <p id="courses-error" class="error" role="alert"></p>
+      <p id="courses-empty" class="hint" hidden>No courses yet. Put course files in <span id="courses-folder"></span></p>
+      <div class="side-scroll">
+        <h2 class="side-heading" id="learner-heading" hidden>Learners</h2>
+        <ul id="learner-list" class="learner-list"></ul>
+      </div>
+    </div>
   </aside>
   <main class="main">
     <header class="topbar">
@@ -68,7 +86,7 @@
         </div>
       </div>
       <div class="engine">
-        <button id="sam-show" class="ghost" type="button" hidden title="Show Sam's face again">Show Sam</button>
+        <button id="sam-show" class="ghost" type="button" hidden title="Start Sam's face again (about half a minute)">Turn Sam on</button>
         <div class="theme-seg" role="group" aria-label="Theme"><button type="button" data-theme-pick="light">Light</button><button type="button" data-theme-pick="gray">Gray</button><button type="button" data-theme-pick="dark">Dark</button></div>
         <button id="speak-toggle" class="ghost" type="button" aria-pressed="false" title="Read answers out loud">Voice replies off</button>
         <label for="model-picker" class="sr-only">Model</label>
@@ -76,6 +94,7 @@
         <span id="safe-pill" class="pill safe" hidden title="Sam is in kids' safe mode">Safe mode</span>
         <button id="guard-toggle" class="ghost" type="button" hidden>Unlock</button>
         <span id="engine-status" class="pill" role="status">Engine stopped</span>
+        <button id="remote-check" class="ghost" type="button" hidden title="Check the other computer now: cable, model server, model and key">Check Nitro link</button>
         <button id="engine-toggle" class="primary" type="button">Start engine</button>
       </div>
     </header>
@@ -107,6 +126,8 @@
   </main>
   <aside class="sam-panel" aria-label="Sam">
     <div class="sam-face"><canvas data-sam-face role="img" aria-label="Sam's face"></canvas></div>
+    <div class="sam-figure" hidden><img data-sam-figure alt="Sam, full body"><video data-sam-clip="a" muted playsinline aria-hidden="true" hidden></video><video data-sam-clip="b" muted playsinline aria-hidden="true" hidden></video><canvas class="sam-mouth" data-sam-mouth aria-hidden="true" hidden></canvas><canvas class="sam-work" data-sam-work aria-hidden="true" hidden></canvas></div>
+    <canvas class="sam-rain" data-sam-rain aria-hidden="true" hidden></canvas>
     <div class="sam-cap" hidden>
       <span class="sam-label">Now saying</span><p data-sam-now></p>
       <span class="sam-label">Next</span><p class="sam-next" data-sam-next></p>
@@ -115,7 +136,8 @@
       <div class="sam-who"><strong id="sam-name">Sam</strong> <span class="sam-state" data-sam-state>Face off</span><span class="sam-wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span></div>
       <div class="sam-actions">
         <button id="sam-stop" class="ghost" type="button">Stop talking</button>
-        <button id="sam-hide" class="ghost" type="button">Hide face</button>
+        <button id="sam-body" class="ghost" type="button" aria-pressed="false" title="Show all of Sam, or just her face and shoulders" hidden>Full body</button>
+        <button id="sam-hide" class="ghost" type="button" title="Stops her face and frees its graphics memory. Chat and voice keep working.">Turn face off</button>
         <button id="sam-talk" class="primary" type="button">Talk</button>
       </div>
     </div>
@@ -205,12 +227,38 @@
       </label>
       <label class="check"><input id="remote_frees_gpu" type="checkbox"> While it answers, unload this computer's chat model to free the graphics card (it reloads by itself when the other computer is away)</label>
       <p id="remote-status" class="hint" role="status"></p>
+      <p><button id="remote-check-settings" type="button" class="ghost">Check the link now</button></p>
+      <ul id="remote-steps" class="hint" hidden></ul>
     </section>
     <section class="card" id="share-card">
       <h3>Same on all your computers</h3>
       <label class="check"><input id="share_preferences" type="checkbox"> Keep Sam's voice, name and how she answers the same on every computer that runs her</label>
       <p class="hint">Uses a small file in your memory vault, which OneDrive copies between computers. The newest change wins. It never holds the model key, addresses, model files, graphics-card or face settings, or folders.</p>
       <p id="share-status" class="hint" role="status"></p>
+    </section>
+    <section class="card" id="door-card">
+      <h3>Phones and other people</h3>
+      <p class="hint">Use Sam from your phone, or let someone you trust talk with her, over your own Tailscale network. Never over the open internet. Each person signs in as themselves with their own password.</p>
+      <p class="hint"><b>You</b> get your chats, and Sam still asks before risky steps; she leaves the screen, network scans and recordings alone. <b>Members</b> get only their own chats with her: no files, memory, commands, settings or anything of yours. Everyone's chats are kept on this computer.</p>
+      <label>This computer's Tailscale name and port<input id="door-address" type="text" autocomplete="off" placeholder="sam.your-network.ts.net:8444"></label>
+      <span class="row"><button id="door-switch" type="button" class="ghost">Turn on</button><span id="door-status" class="hint" role="status"></span></span>
+      <ul id="door-people" class="door-people"></ul>
+      <p id="door-code" class="door-code" role="status" hidden></p>
+      <div class="door-new">
+        <label>Name<input id="door-name" type="text" autocomplete="off" maxlength="60"></label>
+        <label>Their Tailscale sign-in (email)<input id="door-login" type="text" autocomplete="off" inputmode="email"></label>
+        <label>Who<select id="door-role"><option value="owner">You (the owner)</option><option value="member">Member</option></select></label>
+        <button id="door-add" type="button" class="ghost">Add</button>
+      </div>
+      <p id="door-error" class="error" role="alert"></p>
+    </section>
+    <section class="card" id="sealed-card">
+      <h3>Sealed browser for high-risk websites</h3>
+      <p class="hint">A small separate machine in VirtualBox. Nothing is shared with Windows, it can't reach your home network, and it has internet only while your VPN is on. Closing it throws away everything from the visit. Websites on the high-risk list open here and nowhere else.</p>
+      <label>VPN adapter name<input id="sealed_vpn" type="text" autocomplete="off" placeholder="ProtonVPN"></label>
+      <label id="sealed-url-row" hidden>Website<input id="sealed-url" type="text" autocomplete="off" placeholder="https://…"></label>
+      <span class="row" id="sealed-buttons"></span>
+      <p id="sealed-status" class="hint" role="status"></p>
     </section>
     <section class="card" id="claude-card">
       <h3>Messages to Claude</h3>
@@ -242,10 +290,37 @@
       <label class="check"><input id="auto_context" type="checkbox"> File brain: add the best passages from your folders to each question</label>
     </section>
     <section class="card grid">
+      <h3>Network scanning</h3>
+      <p class="hint">Lets Sam check whether your network is safe and run nmap scans. She shows you the exact command and waits for your Allow before anything runs. Scans that try passwords, probe for weaknesses or can crash a device pause and explain the risk, and ask every time. Use it only on networks and devices you own or have permission to test. Results stay on this computer. nmap is a free tool from nmap.org; Sam never installs it herself.</p>
+      <label class="check"><input id="network_scan" type="checkbox"> Let Sam check the network and run nmap scans</label>
+    </section>
+    <section class="card grid">
+      <h3>Wireshark</h3>
+      <p class="hint">Lets Sam record this computer's own network traffic for up to 10 minutes and read capture files, to see what it talks to or why a connection is slow. She shows you the exact command and waits for your Allow before every recording. Recordings stay on this computer. In a chat where she has read one, messages to Claude and plugins are off. Use it only on networks you own or have permission to test. Wireshark is a free program from wireshark.org; Sam never installs it herself.</p>
+      <label class="check"><input id="wireshark" type="checkbox"> Let Sam record and read network traffic with Wireshark</label>
+    </section>
+    <section class="card grid">
       <h3>Assistant</h3>
       <label>Name<input id="assistant_name" type="text" maxlength="40" placeholder="Sam"></label>
       <label>Full name<input id="assistant_full_name" type="text" maxlength="80" placeholder="Axiom Synthetic Analyst Module"></label>
       <label>App icon (.ico, Windows; applies at next start)<span class="row"><input id="app_icon" type="text" placeholder="Full path to a .ico file"><button id="app-icon-browse" type="button" class="ghost">Browse…</button></span></label>
+    </section>
+    <section class="card">
+      <h3>This computer</h3>
+      <label class="check"><input id="whole_computer" type="checkbox"> Let the assistant use all files on this computer</label>
+      <p class="hint">Reading, and changing notes and documents, goes ahead, with an Undo for every change. Commands, programs, scripts and replacing a whole file ask you first. Always off limits: places for passwords, keys and sign-ins, Windows' own files and this app itself.</p>
+      <label>Also keep out of (parts of folder or file names)<textarea id="computer_keep_out" rows="3" placeholder="For example: Taxes, Medical"></textarea></label>
+    </section>
+    <section class="card" id="other-card">
+      <h3>Another computer</h3>
+      <label class="check"><input id="other_computer" type="checkbox"> Let the assistant use another computer of yours while it is connected</label>
+      <p class="hint">Its files, commands and terminal, under the same rules as here: risky steps and every command ask you first, on this screen. The helper has to run on that computer. Close the helper's window there, or untick this, and it is off. Never used while Sam is locked, or in a chat that stays on this computer.</p>
+      <label>Its address and port on your home network or cable<input id="other_computer_address" type="text" autocomplete="off" placeholder="192.168.50.2:8095"></label>
+      <label>What to call it<input id="other_computer_name" type="text" autocomplete="off" maxlength="40" placeholder="For example: Second laptop"></label>
+      <label>Pairing code (the helper shows it once)
+        <span class="row"><input id="pairing-code" type="password" autocomplete="off" placeholder="Not set"><button id="pairing-save" type="button" class="ghost">Save and connect</button><button id="pairing-clear" type="button" class="ghost">Forget code</button></span>
+      </label>
+      <p id="other-status" class="hint" role="status"></p>
     </section>
     <section class="card" id="training-card">
       <h3>Rules and tests</h3>
@@ -283,7 +358,15 @@
         <label class="check"><input id="voice_barge_in" type="checkbox"> In conversation mode, talking over an answer stops it</label>
         <label class="check"><input id="voice_fast_stt" type="checkbox"> Faster speech recognition for short sentences (turn off if words come out wrong)</label>
         <label>In conversation mode, a pause this long means I've finished (seconds)<input id="voice_conversation_pause" type="number" min="0.4" max="4" step="0.1"></label>
+        <label class="check"><input id="voice_smart_talkover" type="checkbox"> When I talk over an answer, tell a real interruption from a "yeah" (needs the talk-over file below)</label>
+        <label class="check"><input id="voice_smart_turn" type="checkbox"> Answer sooner when I clearly sound finished (Smart Turn; needs its file below)</label>
       </div>
+      <label>Smart Turn model (smart-turn-v3.2-cpu.onnx)
+        <span class="row"><input id="voice_turn_model" type="text"><button type="button" class="ghost" data-pick="voice_turn_model">Browse…</button></span>
+      </label>
+      <label>Talk-over model (euphon-vad-r-int8.onnx)
+        <span class="row"><input id="voice_talkover_model" type="text"><button type="button" class="ghost" data-pick="voice_talkover_model">Browse…</button></span>
+      </label>
       <label>Voice for answers
         <select id="voice_tts">
           <option value="system">Windows voices (no setup)</option>
@@ -320,11 +403,20 @@
     </section>
     <section class="card" id="avatar-card">
       <h3>Avatar</h3>
-      <p class="hint">A picture of a face looking straight ahead. It stays on this computer. Without one, the engine shows the signal ring.</p>
+      <p class="hint">A picture of a face looking straight ahead. It stays on this computer. Without one, the engine shows the particle swarm.</p>
       <label>Picture (PNG, JPEG or WebP)
         <span class="row"><input id="avatar-path" type="text" placeholder="C:\Users\you\Pictures\avatar.png"><button type="button" class="ghost" data-pick="avatar-path">Browse…</button></span>
       </label>
-      <span class="row end"><button id="avatar-remove" type="button" class="ghost">Use the signal ring</button><button id="avatar-use" type="button" class="ghost">Use this picture</button></span>
+      <span class="row end"><button id="avatar-remove" type="button" class="ghost">Use the particle swarm</button><button id="avatar-use" type="button" class="ghost">Use this picture</button></span>
+      <label>Full-body picture (shown when her panel is switched to full body)
+        <span class="row"><input id="avatar-body-path" type="text" placeholder="C:\Users\you\Pictures\full-body.png"><button type="button" class="ghost" data-pick="avatar-body-path">Browse…</button></span>
+      </label>
+      <label>Full-body clip (MP4, made on this computer)
+        <span class="row"><select id="avatar-clip-name" aria-label="Which clip"><option value="idle">Standing (loops)</option><option value="shift">Standing, shifting posture</option><option value="work">Working at her screen (while she looks things up)</option><option value="work2">Working, another move</option><option value="work3">Working, a third move</option><option value="work4">Working, a fourth move</option><option value="sit">Sitting (loops)</option><option value="sit-shift">Sitting, shifting posture</option><option value="explain">Gesture: explaining</option><option value="emphasis">Gesture: stressing a point</option><option value="question">Gesture: asking</option><option value="concern">Gesture: worried</option><option value="warm">Gesture: greeting or pleased</option><option value="count">Gesture: listing points</option><option value="talk">Talking (used for explaining if there is no explaining clip)</option></select><input id="avatar-clip-path" type="text" placeholder="C:\AXIOM\avatar-fullbody\clips-v2\sam-idle.mp4"><button type="button" class="ghost" data-pick="avatar-clip-path">Browse…</button></span>
+      </label>
+      <span class="row end"><span id="avatar-clips" class="hint"></span><button id="avatar-clip-remove" type="button" class="ghost">Remove this clip</button><button id="avatar-clip-use" type="button" class="ghost">Use this clip</button></span>
+      <label>In full body she<select id="avatar_body_pose"><option value="stand">stands, and gestures when what she says calls for it</option><option value="sit">sits</option></select></label>
+      <span class="row end"><button id="avatar-body-remove" type="button" class="ghost">Remove full-body picture</button><button id="avatar-body-use" type="button" class="ghost">Use this full-body picture</button></span>
       <p id="avatar-error" class="error" role="alert"></p>
       <h3>Live face</h3>
       <p class="hint">Sam's face moves with her voice, made on this computer by the face runtime (a folder with Ditto, its model files and her picture). It uses about 1.3 GB of graphics memory, and makes the chat a little slower while she talks.</p>
@@ -332,6 +424,11 @@
       <label>Face runtime folder
         <span class="row"><input id="avatar_face_runtime" type="text" placeholder="C:\AXIOM\avatar-ditto"><button type="button" class="ghost" data-pick="avatar_face_runtime" data-pick-folder="1">Browse…</button></span>
       </label>
+      <label>Her expressions<select id="avatar_face_moods">
+        <option value="0">Calm: the same gentle face throughout</option>
+        <option value="0.5">Light: a smile for good news, a worried brow for bad, brows up on questions</option>
+        <option value="1">Strong: the same, more visible</option>
+      </select></label>
       <span class="row end"><span id="face-status" class="hint"></span><button id="face-save" type="button" class="ghost">Save live face</button></span>
       <p id="face-error" class="error" role="alert"></p>
     </section>
@@ -416,5 +513,8 @@
 <script src="/sam.js"></script>
 <script src="/app.js"></script>
 <script src="/claude.js"></script>
+<script src="/sealed.js"></script>
+<script src="/courses.js"></script>
+<script src="/people.js"></script>
 </body>
 </html>

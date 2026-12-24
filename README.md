@@ -34,6 +34,9 @@ web page, or a message to Claude (see below).
   that looks like an attempt to instruct the AI is flagged on the step.
 - Commands run only after you press Allow once / Allow for this chat. Environment variables
   that look like keys or passwords are removed before a command runs.
+- The assistant has a terminal window of its own: it opens with the first command you allow
+  and shows each command and its output live. It is only for watching and stopping. Close it
+  and it stays closed until you press Terminal in the left bar.
 - The model server and the app listen only on 127.0.0.1. The app's page needs a random
   session token, so other web pages can't drive it.
 - Each turn has a step limit and a read limit, so it always ends.
@@ -92,6 +95,162 @@ Set it up once in **Settings > Voice**:
     a voice such as `af_heart` or `bf_emma`.
   - **Piper** is very fast: point it at `piper.exe` and a `.onnx` voice.
 
+- **Answer sooner (Smart Turn), off by default:** conversation mode normally waits for a pause
+  (0.8 seconds) before it answers. [Smart Turn](https://github.com/pipecat-ai/smart-turn)
+  (BSD-2-Clause) hears whether a sentence sounds finished, so a clear ending is answered after
+  about 0.3 seconds of quiet plus the time to turn it into text. Download `smart-turn-v3.2-cpu.onnx`
+  (8 MB) from its Hugging Face page, pick it in Settings > Voice and tick the box. It runs on the
+  processor and needs `onnxruntime`, which comes with Kokoro. It waits the full pause as before
+  when the words end near a number, on a joining word ("and", "karena") or are a single word, when
+  you start talking again, and whenever anything goes wrong.
+
+- **Smarter talking over, off by default:** any loud sound for a quarter second normally stops an
+  answer, so a "yeah" or a cough can cut it off. [Euphon VAD-R](https://huggingface.co/tetiai/euphon-vad-r)
+  (Apache-2.0) hears the microphone and the answer side by side and stops it for a real
+  interruption. "Stop", "wait", "tunggu" and the like, said on their own, stop it too, while a short
+  "okay", "got it" or "iya" does not. Download `euphon-vad-r-int8.onnx` (10 MB), pick it in Settings > Voice and tick the box; "talking over an
+  answer stops it" must be on as well. It runs on the processor and needs `onnxruntime`. It does
+  nothing for the Windows voices, and goes back to loudness whenever anything goes wrong.
+
+## Courses: let Sam teach
+
+The Courses button in the left strip lets Sam take one person through written lessons, one short step at a
+time. Say "start onboarding with Dana", or pick the course and the name there.
+
+- **The written text stays as written.** The app shows each step word for word, marks the multiple-choice
+  questions and keeps the learner's place. That part works even when the chat model isn't running.
+- **The model only helps.** It answers a learner's questions from the course's own text, and comments on
+  written answers. While it teaches it has no tools, no memory, no vault and no folders.
+- **People sign lessons off.** Sam records what was finished, which questions were right first time, what was
+  skipped and what was asked. You press Sign off in the Courses list. Ask "how is Dana doing with onboarding"
+  to hear it.
+- **Outlines aren't taught.** A lesson marked as not written is named and skipped.
+- There is no sign-in between learners: anyone at this computer can continue anyone's course, and the
+  Courses list shows everyone's answers.
+
+A course is one `.json` file in the `courses` folder of your data folder, with its pictures beside it in
+`<course id>.pictures`. The format is described at the top of `src/axiom_ai_engine/courses.py`. A file with a
+mistake isn't loaded, and the Courses list says what is wrong and where. No course comes with the app.
+
+## Your whole computer (off by default)
+
+Instead of adding folders one by one you can switch on **Settings > This computer**. She can then
+find and read files anywhere on the main drive, and change notes and documents, with an Undo for
+every change. She asks first before she runs a command, replaces a whole file, or touches anything
+that can run or change how a program works.
+
+Off limits even with a yes: places that hold passwords, keys and sign-ins (AppData, `.ssh`, `.env`,
+key files, files named like a password list), Windows' own files, this app itself, and whatever you
+list there. A command you allow is not held back by this list, so read it before you allow it. With
+the chat model on another computer, what she reads goes to that computer.
+
+## Another computer of yours (off by default)
+
+She can also use a second computer, for example a laptop on a network cable, while it is connected:
+its files, commands and terminal output, not its screen. The rules are the same as above and are
+applied on that computer. The Allow card shows on yours.
+
+1. On the other computer: install the app there (`setup.cmd`), then run
+   `"Start Axiom Helper.cmd" --listen 192.168.50.2 --only 192.168.50.1`
+   (its own address, then the address of the computer you talk to her on). Add
+   `--off-limits "C:\Some folder"` for anything that must stay shut altogether. Windows may ask
+   whether it may accept connections.
+2. It shows a pairing code once. Type it in **Settings > Another computer** on your own computer,
+   with the address and port (`192.168.50.2:8095`), and tick the box.
+
+- The helper listens on that one address and answers that one computer. The code itself never
+  travels; both sides prove they know it, and every message is signed, so it can't be changed or
+  sent again. The contents are not encrypted: use a cable or a network you trust.
+- Off: close the helper's window, or untick the box. A running command ends when the connection does.
+- She can't use it while the app is locked, or in a chat that has to stay on your computer.
+- Every step is in the activity log, and in the helper's window and log on the other computer.
+
+## Assist mode: a small window beside your work
+
+Press the side-window button in the tool rail. The full app is put away and a small window
+stays on top at the right (or left) of your screen. Say "Sam, ..." or type, and she can open
+apps and websites, read the window you are in, click, type and scroll in your own apps.
+
+- She works apps through Windows UI Automation, the interface screen readers use. No
+  screenshots are taken, and most steps don't move your mouse or take the keyboard. When an app
+  needs the real mouse or keyboard she waits until you have paused.
+- While she works, the screen has a soft glow around it and she has a pointer of her own, with her
+  name on it, that glides to what she uses. It is only a picture: your clicks go through it and
+  your own mouse stays yours. When she works in a window behind another one, the pointer is fainter
+  and says so. You can turn it off in the assist settings.
+- She asks first before steps that send, post, delete, buy, install, sign in or confirm
+  something. You can make her ask before every click. Allowing is always a click, never a spoken
+  word. Say "stop", press Stop or Esc to stop her.
+- In the full app you can ask for the same things in any chat. She turns to the screen only when a
+  question needs it, under the same rules, and in one chat at a time.
+- She looks only into the window you were in when you asked, ones you name, and ones she opened.
+  For any other window she asks first.
+- Never touched: this app's own window, password boxes, password managers, terminals and system
+  tools, and anything on your keep-out list. While the app is locked, assist mode does nothing.
+- High-risk websites: list endings or addresses (like `.example`) in the assist settings. She
+  doesn't open them, follow a link to them, or work in a browser window that shows one. The list
+  starts empty. A site that redirects can still load before she sees where it went; she stops there.
+  With the sealed browser set up (below), she can open them there, after you allow it.
+- Her own website: name one site in the assist settings that she uses with her own sign-in. She
+  opens it in a separate browser window with its own profile (Chrome, or Edge if there is no
+  Chrome); you sign her in there once. She stays out of your own windows and tabs on that site. Moving
+  around and reading there is free; saving, creating, sharing, exporting, deleting and the like
+  ask first; the sign-in, account and payment buttons are yours only. A chat in which she used
+  it stays on this computer: only this computer's own model answers it, and writing files,
+  remembering facts, messages to Claude, commands, plugins and typing in other windows are off in
+  that chat. While the app is locked, that window is closed.
+- Risky steps are recognized by the names of buttons and keys. A button with a misleading name
+  can slip through, so keep an eye on her in apps that matter, or pick "every click".
+- She sees names and text, not pictures, so apps that draw their own screen (games, some maps
+  and design tools) won't work well.
+
+It needs the `assist` extra (`setup.cmd` installs it).
+
+## Sealed browser for high-risk websites
+
+A small separate Debian machine in VirtualBox, for websites you don't want near your computer.
+Set it up in Settings > Sealed browser. It needs VirtualBox with a host-only network, Windows'
+OpenSSH client, a VPN, about 700 MB of downloads from Debian and about 5 GB of disk space.
+
+- Its network card reaches only this computer. Web pages go through a small proxy inside this app
+  that allows public web addresses only, and only while the internet route leaves through the VPN
+  adapter named in Settings. If the VPN drops, its internet stops.
+- No shared clipboard, folders, drag and drop, USB, sound or camera. Downloads are off.
+- Every start is from the same clean snapshot; closing throws the visit away. It has no internet
+  once this app is closed, or while the app is locked.
+- Use Update about once a week. It updates the clean copy, never one that has been browsing.
+- Sam can open a listed site there, or any site if you ask for the sealed browser, each time after
+  you allow it. She reads and clicks the page from inside that machine: the page is taken apart in
+  there, and only its text and the names of its buttons and links reach the app, marked as
+  untrusted. Buttons that send, buy, delete, sign in and so on ask first, and so does Enter. Typing
+  there always asks, because a page can read each letter as it is typed. She never types passwords.
+- Once a chat has read a page in there, opening any website in your own browser asks first, in case
+  the page tried to trick her.
+- She can't work in pages inside pages (frames), pictures or file choosers there.
+- The app touches only the machine it made, never your other VirtualBox machines.
+- What it can't promise: a flaw in VirtualBox or the browser could still be used against you, and
+  websites see the VPN's address, a Linux browser and anything you type or sign in to.
+
+## Wireshark: record and read network traffic (off by default)
+
+Install [Wireshark](https://www.wireshark.org/download.html) (keep TShark ticked), then switch it on
+in Settings > Wireshark. Ask things like "record my traffic for a minute and tell me what this
+computer talks to" or "why is my connection slow".
+
+- Every recording shows the exact command and waits for your Allow. It stops by itself: at most 10
+  minutes, 100 MB and 200,000 packets.
+- It records this computer's own traffic, plus what the network sends to everyone, never what other
+  devices say to each other. USB and Bluetooth recording is refused, because it can hold keystrokes.
+- Recordings are saved in `captures` in the app's data folder, and stay there until you delete them.
+  They hold everything that was not encrypted, so don't pass them on. Sam can also read `.pcapng`,
+  `.pcap` and `.cap` files in folders you approved.
+- The app counts the summary, not the model. Reading a file looks nothing up online. Passwords and
+  cookies that can be recognized are hidden from her answers; unusual ones can slip through.
+- What a packet says is data, never an instruction. Once a chat has read a recording, messages to
+  Claude and plugins are off in that chat. If you use a model on your other computer, that model
+  reads the results.
+- With a VPN on, the normal network card shows only the encrypted tunnel; ask for the VPN's card.
+
 ## Send a message to Claude
 
 Off until you set it up in Settings > Messages to Claude. Say "ask Claude ..." and the assistant
@@ -105,6 +264,53 @@ ever claims a message was sent when it wasn't, the app adds a correction.
 - Claude's answer comes back as a small file, `<message number>.json` with a `text` field, in the
   folder you chose. Later updates are `<message number>-2.json` and so on.
 - Safe mode blocks all of it, and checking for answers doesn't keep the app unlocked.
+
+## On your phone, and for people you trust (off by default)
+
+Your own phone, or someone you add, can talk with the assistant over your private
+[Tailscale](https://tailscale.com) network. The app and its model stay on this computer, which has
+to be on with the app open. Nothing is put on the open internet.
+
+| | You, on your phone | A member | Anyone else |
+|---|---|---|---|
+| Chats | yours, except ones that must stay on the computer | only their own | none |
+| Your files, memory, vault, playbooks, plugins | yes, as in any chat | no | no |
+| Commands and other risky steps | she asks, you allow each one on the phone | no | no |
+| Your screen, network scans, recordings | no, only at the computer | no | no |
+| Settings, folders, models, who is on the list | no, only at the computer | no | no |
+
+The phone page is a separate, small web server (`door.py`) with eight routes of its own. The app
+window's server can't be reached through it. A member's chats go to the model with no tools at all.
+Everyone's chats are stored on this computer, so its owner could open a member's files there.
+
+Every request must come through `tailscale serve`, from a person on your list, with that person's own
+password session (30 days). Requests from Tailscale Funnel (the public one) are refused. Kids' safe
+mode keeps this computer's window locked while you use your phone, and using the phone never unlocks it.
+
+**Set up:**
+
+1. Install Tailscale on this computer and give it a plain name such as `sam` in the Tailscale admin
+   page **first**: turning on HTTPS writes the name into public certificate records.
+2. Run `tailscale serve --bg --https=8444 http://127.0.0.1:8791`. Use a port of its own, and never
+   `tailscale funnel`, which is public.
+3. In Settings > Phones and other people, enter the computer's Tailscale name with the port
+   (`sam.your-network.ts.net:8444`), press Turn on, and add
+   yourself as the owner with the email you use for Tailscale. You get a one-time code.
+4. On the phone, turn on Tailscale, open `https://<that name>:8444`, enter the code and choose a password.
+   In Safari, Share > Add to Home Screen gives it an icon.
+
+**Before you add a member**, limit what Tailscale lets them reach. A new network allows everything to
+everyone, so replace that rule in the admin page (Access controls), then share only this computer with them:
+
+```json
+"grants": [
+  {"src": ["autogroup:member"], "dst": ["*"], "ip": ["*"]},
+  {"src": ["autogroup:shared"], "dst": ["*"], "ip": ["tcp:8444"]}
+]
+```
+
+To take someone off: Remove in Settings signs them out at once (their chats stay in the data folder,
+under `people`), then stop sharing in Tailscale.
 
 ## Teach it how you work, and measure it
 

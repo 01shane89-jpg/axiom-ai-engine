@@ -1,0 +1,188 @@
+"""Coding bench: measure how well Sam fixes real bugs, using her own agents and tools.
+
+Each task is a real bug that was fixed in a git repository, with a unit test that failed
+before the fix and passes after it:
+
+    {"id": "pic", "fix": "<fix commit>", "test": "tests/x.test.mjs",
+     "report": "What the person saw, in their words."}
+
+For each task the bench makes a throwaway git worktree at the commit BEFORE the fix, adds
+the fixed test (so it fails, as a bug report with a failing check would), and gives Sam the
+report and the failing output. She works there exactly as in a real chat with a folder in
+Code mode: search, read, edit, and run the test. The only commands allowed are the test
+runner, ``git diff`` and ``git status``; anything else is refused. Afterwards the bench
+puts the test file back as the fix had it (so editing the test can't pass) and runs it.
+
+Score = share of tasks whose test passes. Also kept: seconds, steps, files changed. The
+worktrees are deleted afterwards; the repository itself is never changed. Results go to
+``<out>/codebench-<time>.json``. Nothing leaves the computer except the model calls.
+
+    python -m axiom_ai_engine.codebench --repo C:\\path\\to\\repo --tasks tasks.json
+        --model-url http://192.168.1.50:8080 --key-file <model_key> [--only id,id]
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import shutil
+import subprocess
+import tempfile
+import threading
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+ALLOWED = re.compile(r"^(node --test( [\w./-]+)*|npm test|git (diff|status)( [\w./ -]*)?)$")
+MAX_OUTPUT = 3000
+
+
+def git(repo: Path, *args: str, check: bool = True) -> str:
+    result = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if check and result.returncode != 0:
+        raise RuntimeError(f"git {' '.join(args)}: {result.stderr.strip()[:300]}")
+    return result.stdout
+
+
+def run_test(folder: Path, test: str, timeout: int = 180) -> tuple[bool, str]:
+    try:
+        result = subprocess.run(["node", "--test", test], cwd=folder, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return False, "The test timed out."
+    return result.returncode == 0, (result.stdout + result.stderr)
+
+
+def trim(text: str, limit: int = MAX_OUTPUT) -> str:
+    """Keep the failing part: node's test output puts the failures last."""
+    return text if len(text) <= limit else "…\n" + text[-limit:]
+
+
+def prompt(task: dict[str, Any], output: str) -> str:
+    return (
+        f"Bug report: {task['report']}\n\n"
+        f"The check that shows it is `node --test {task['test']}` in the folder you have in Code mode. It fails now:\n\n"
+        f"```\n{trim(output)}\n```\n\n"
+        "Read the test file first: it shows what the fixed code must do, including any function or name it expects the code to provide. "
+        "Then find the cause in the code and fix it. Do not change the test file. Run the test to confirm it passes, "
+        "then say in two or three sentences what was wrong and what you changed."
+    )
+
+
+def approver(request: Any) -> str:
+    return "allow" if ALLOWED.match(str(getattr(request, "command", "")).strip()) else "deny"
+
+
+def attempt(task: dict[str, Any], repo: Path, make_team: Any, max_seconds: int) -> dict[str, Any]:
+    from .agents import Run, run_turn
+
+    base = Path(tempfile.mkdtemp(prefix=f"bench-{task['id']}-"))
+    tree = base / "repo"
+    record: dict[str, Any] = {"id": task["id"], "fix": task["fix"], "test": task["test"]}
+    try:
+        git(repo, "worktree", "add", "--detach", str(tree), f"{task['fix']}^")
+        git(tree, "checkout", task["fix"], "--", task["test"])
+        already_passes, output = run_test(tree, task["test"])
+        if already_passes:
+            record.update(skipped=True, why="The test already passes before the fix.")
+            return record
+        team, grant = make_team(tree)
+        run = Run("bench")
+        run.request_approval = lambda request, agent: approver(request)  # type: ignore[method-assign]
+        started = time.monotonic()
+        worker = threading.Thread(target=run_turn, args=(team, run, [], prompt(task, output), lambda finished, history: None), daemon=True)
+        worker.start()
+        while worker.is_alive():
+            if time.monotonic() - started > max_seconds:
+                run.stop.set()
+                record["timed_out"] = True
+            worker.join(0.5)
+        record["seconds"] = round(time.monotonic() - started, 1)
+        steps = [event for event in run.events if event.get("type") == "step"]
+        record["steps"] = len(steps)
+        record["tools"] = [event.get("tool") for event in steps]
+        record["commands_refused"] = sum(1 for event in steps if event.get("tool") == "run_command" and "not allowed" in str(event.get("summary", "")))
+        record["answer"] = run.final[:1500]
+        record["test_file_edited"] = bool(git(tree, "diff", "--name-only", "--", task["test"]).strip())
+        git(tree, "checkout", task["fix"], "--", task["test"])  # editing the test can't pass
+        record["files_changed"] = [name for name in git(tree, "diff", "--name-only").split() if name]
+        record["diff"] = git(tree, "diff")[:6000]
+        passed, after = run_test(tree, task["test"])
+        record["passed"] = passed
+        if not passed:
+            record["test_output"] = trim(after, 1500)
+        return record
+    except Exception as error:  # one broken task must not stop the bench
+        record["error"] = f"{type(error).__name__}: {str(error)[:300]}"
+        return record
+    finally:
+        git(repo, "worktree", "remove", "--force", str(tree), check=False)
+        shutil.rmtree(base, ignore_errors=True)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m axiom_ai_engine.codebench", description="Measure Sam fixing real bugs.")
+    parser.add_argument("--repo", required=True)
+    parser.add_argument("--tasks", required=True)
+    parser.add_argument("--model-url", required=True)
+    parser.add_argument("--model", default="")
+    parser.add_argument("--key-file", default="")
+    parser.add_argument("--only", default="")
+    parser.add_argument("--max-seconds", type=int, default=600)
+    parser.add_argument("--max-steps", type=int, default=30)
+    parser.add_argument("--context", type=int, default=16384)
+    parser.add_argument("--rules", default="", help="Optional file of extra instructions (a playbook) to add.")
+    parser.add_argument("--out", default=".")
+    args = parser.parse_args(argv)
+
+    from .config import DEFAULT_SETTINGS
+    from .llm import ChatClient
+    from .server import Services
+
+    repo = Path(args.repo).resolve()
+    tasks = json.loads(Path(args.tasks).read_text(encoding="utf-8"))
+    if args.only:
+        wanted = set(args.only.split(","))
+        tasks = [task for task in tasks if task["id"] in wanted]
+    key = Path(args.key_file).read_text(encoding="utf-8").strip() if args.key_file else ""
+    settings = {**DEFAULT_SETTINGS, "max_steps_per_turn": args.max_steps, "context_size": args.context,
+                "temperature": 0.2, "max_output_tokens": 4096, "memory_vault": "", "rules_note": ""}
+    home = Path(tempfile.mkdtemp(prefix="bench-home-"))
+    client = ChatClient(args.model_url, args.model or "local", temperature=0.2, max_tokens=4096, api_key=key,
+                        remote=not args.model_url.startswith(("http://127.", "http://localhost")))
+    services = Services(home, client_factory=lambda url, model, s: client)
+    rules = Path(args.rules).read_text(encoding="utf-8") if args.rules else ""
+
+    def make_team(tree: Path) -> tuple[Any, Any]:
+        for grant in services.folders.list():
+            services.folders.remove(grant.id)
+        grant = services.folders.add(str(tree), "code", "repo")
+        team = services.make_team(client, settings, None, screen=False)
+        if rules:
+            original = team.prompt
+            team.prompt = lambda role: original(role) + "\n\n" + rules  # type: ignore[method-assign]
+        return team, grant
+
+    results = []
+    try:
+        for task in tasks:
+            print(f"{task['id']}: working…", flush=True)
+            record = attempt(task, repo, make_team, args.max_seconds)
+            print(f"{task['id']}: {'PASS' if record.get('passed') else 'fail'} {record.get('seconds', '')}s {record.get('steps', '')} steps {record.get('error') or record.get('why') or ''}", flush=True)
+            results.append(record)
+    finally:
+        services.remote.stop()
+        shutil.rmtree(home, ignore_errors=True)
+    scored = [record for record in results if "passed" in record]
+    summary = {"time": datetime.now(timezone.utc).isoformat(timespec="seconds"), "model_url": args.model_url, "model": args.model,
+               "rules": bool(rules), "tasks": len(scored), "passed": sum(1 for record in scored if record["passed"]),
+               "results": results}
+    out = Path(args.out) / f"codebench-{datetime.now().strftime('%Y%m%d-%H%M%S')}.json"
+    out.write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
+    print(f"Passed {summary['passed']} of {summary['tasks']}. Saved {out}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

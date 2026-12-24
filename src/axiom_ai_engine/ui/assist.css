@@ -1,0 +1,41 @@
+/* The assist window: small, always on top, docked beside the person's work. */
+body.assist { display: flex; flex-direction: column; height: 100vh; overflow: hidden; background: var(--panel); border: 1px solid var(--line); }
+.a-head { display: flex; align-items: center; gap: 8px; padding: 10px 8px 10px 12px; border-bottom: 1px solid var(--line); cursor: move; user-select: none; }
+.a-face { width: 38px; height: 38px; flex: none; border-radius: 50%; object-fit: cover; object-position: 50% 15%; outline: 2px solid var(--line); outline-offset: 1px; }
+body[data-phase="listening"] .a-face { outline-color: var(--ok); }
+body[data-phase="hearing"] .a-face, body[data-phase="speaking"] .a-face { outline-color: var(--accent); outline-width: 3px; }
+body[data-phase="working"] .a-face { outline-color: var(--accent); }
+body[data-phase="asking"] .a-face { outline-color: var(--warn); outline-width: 3px; }
+.a-who { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.3; }
+.a-status { font-size: var(--fs-1); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.a-icon { flex: none; width: 30px; min-height: 30px; padding: 5px; background: none; border-color: transparent; }
+.a-icon:hover { background: var(--panel-2); }
+.a-icon svg, .a-mic svg { width: 18px; height: 18px; display: block; margin: auto; }
+.a-log { flex: 1; min-height: 0; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+.a-log p { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.a-you { align-self: flex-end; max-width: 88%; background: var(--accent-soft); padding: 7px 10px; border-radius: 10px; }
+.a-step { font-size: var(--fs-1); color: var(--muted); padding-left: 16px; position: relative; }
+.a-step::before { content: "✓"; position: absolute; left: 0; color: var(--ok); }
+.a-step.bad::before { content: "!"; color: var(--bad); font-weight: 600; }
+.a-hint { font-size: var(--fs-1); color: var(--muted); margin: 0; }
+.a-error { color: var(--bad); font-size: var(--fs-2); margin: 0; }
+.a-ask { margin: 0 10px 10px; padding: 10px; border: 1px solid var(--warn); background: var(--warn-soft); border-radius: 10px; max-height: 45vh; overflow-y: auto; }
+.a-ask h2 { margin: 0 0 6px; font-size: var(--fs-3); }
+.a-ask p { margin: 0 0 10px; font-size: var(--fs-2); white-space: pre-wrap; overflow-wrap: anywhere; }
+.a-ask div { display: flex; gap: 8px; }
+.a-ask button { flex: 1; }
+.a-form { display: flex; gap: 6px; padding: 10px; border-top: 1px solid var(--line); }
+.a-form input { flex: 1; min-width: 0; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
+.a-mic { width: 38px; padding: 5px; }
+.a-mic[aria-pressed="true"] { background: var(--ok); border-color: var(--ok); color: var(--panel); }
+.a-stop { background: var(--bad); border-color: var(--bad); color: var(--panel); font-weight: 600; }
+.a-settings { padding: 12px; border-bottom: 1px solid var(--line); display: flex; flex-direction: column; gap: 8px; overflow-y: auto; font-size: var(--fs-2); }
+.a-settings fieldset { border: 0; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.a-settings legend { padding: 0; font-weight: 600; margin-bottom: 4px; }
+.a-check { display: flex; gap: 6px; }
+.a-settings textarea, .a-settings input[type="text"] { width: 100%; resize: vertical; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
+.a-locked { padding: 16px; }
+body.folded .a-log, body.folded .a-form, body.folded .a-settings { display: none; }
+body.folded .a-head { border-bottom: 0; }
+body.folded #a-fold svg { transform: rotate(180deg); }
+body.is-locked .a-log, body.is-locked .a-form, body.is-locked .a-asks, body.is-locked .a-settings, body.is-locked #a-gear { display: none; }

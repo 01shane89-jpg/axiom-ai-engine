@@ -28,6 +28,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
+from . import doctext
 from .fileio import is_link_or_junction
 from .folders import SKIP_DIRS, VAULT_ID, FolderGrant, FolderRegistry
 
@@ -42,6 +43,7 @@ MAX_FILES_PER_FOLDER = 20_000
 PASSAGE_CHARS = 1000
 WIKILINK = re.compile(r"\[\[([^\]|#\n]{1,120})(?:[#|][^\]\n]*)?\]\]")
 RESCAN_SECONDS = 120
+VAULT_FRESH_SECONDS = 30  # a search re-checks the vault (small, mtime-only) at most this often
 STOPWORDS = set(
     "the and for are but not you your yours with this that these those from have has had was were will would "
     "can could should what when where which who whom why how all any about into over than then them they their "
@@ -85,7 +87,7 @@ def split_passages(text: str) -> list[tuple[int, int, str]]:
 
 def _wanted(path: Path) -> bool:
     name = path.name.lower()
-    return path.suffix.lower() in TEXT_EXTENSIONS or name.endswith(".env.example") or name in ("readme", "license", "makefile", "dockerfile")
+    return path.suffix.lower() in TEXT_EXTENSIONS or path.suffix.lower() in doctext.DOC_EXTENSIONS or name.endswith(".env.example") or name in ("readme", "license", "makefile", "dockerfile")
 
 
 class FileIndex:
@@ -102,6 +104,7 @@ class FileIndex:
         self._wake = threading.Event()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self._vault_checked = float("-inf")
         self.progress: dict[str, dict[str, Any]] = {}
         self.available = True
         try:
@@ -207,7 +210,7 @@ class FileIndex:
                         stat = path.stat()
                     except OSError:
                         continue
-                    if stat.st_size > MAX_FILE_BYTES:
+                    if stat.st_size > (doctext.MAX_DOC_BYTES if path.suffix.lower() in doctext.DOC_EXTENSIONS else MAX_FILE_BYTES):
                         skipped += 1
                         continue
                     seen[path.relative_to(root).as_posix()] = (stat.st_mtime, stat.st_size)
@@ -242,8 +245,22 @@ class FileIndex:
         progress.update(state="ready", done=len(changed))
         return {"files": len(seen), "changed": len(changed), "skipped": skipped}
 
+    def _fresh_vault(self, grant: FolderGrant | None) -> None:
+        """Notes just added to the vault (by Sam, Obsidian or a copy) are found on the next search, not after the
+        next background rescan. Only the vault: it is small and only changed files are re-read."""
+        now = time.monotonic()
+        if grant is None or now - self._vault_checked < VAULT_FRESH_SECONDS:
+            return
+        self._vault_checked = now
+        try:
+            self.refresh(grant)
+        except Exception:  # a search must never fail because the index could not be updated
+            pass
+
     @staticmethod
     def _read(path: Path) -> str | None:
+        if path.suffix.lower() in doctext.DOC_EXTENSIONS:
+            return doctext.extract(path)
         try:
             data = path.read_bytes()
         except OSError:
@@ -265,6 +282,7 @@ class FileIndex:
             allowed = {key: value for key, value in allowed.items() if key in folder_ids}
         if not allowed:
             return []
+        self._fresh_vault(allowed.get(VAULT_ID))
         match = " OR ".join(f'"{term}"' for term in terms)
         marks = ",".join("?" for _ in allowed)
         try:

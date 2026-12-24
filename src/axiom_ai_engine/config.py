@@ -76,6 +76,17 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # repository. Off by default: it needs about 1.3 GB of graphics memory.
     "avatar_face": False,
     "avatar_face_runtime": "",
+    # Let Sam check the network and run nmap scans (network_safety_check, nmap_scan). Off by
+    # default. Every scan shows the exact command and waits for the person's Allow, and the
+    # risky ones (password, exploit, crash) pause and explain and are asked every time.
+    "network_scan": False,
+    # Let Sam record this computer's own network traffic with Wireshark and read capture files
+    # (wireshark.py). Off by default. Every recording shows the exact command and waits for Allow.
+    "wireshark": False,
+    # How much her face shows the mood of what she says (0 = today's calm face, 1 = full).
+    "avatar_face_moods": 0.5,
+    # How she rests in full body: "stand" (talks with a gesture) or "sit".
+    "avatar_body_pose": "stand",
     # A note in the memory vault with standing rules: how the person wants work done.
     # Its text goes into the lead's instructions on every turn. Empty = no rules note.
     "rules_note": "Sam Rules.md",
@@ -117,12 +128,47 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # Conversation mode: how long a pause (seconds) means you have finished talking.
     "voice_conversation_pause": 0.8,
     "voice_fast_stt": True,
+    # Conversation mode: answer sooner when a sentence clearly sounds finished (turn.py).
+    "voice_smart_turn": False,
+    "voice_turn_model": "",
+    "voice_smart_talkover": False,
+    "voice_talkover_model": "",
     # Conversation mode: talking over a spoken answer stops it and listens to you.
     "voice_barge_in": True,
+    # ---- assist mode: the small window beside your work (see desktop.py) ----
+    "assist_side": "right",  # right | left
+    # "risky": ask before sending, deleting, buying, installing and the like.
+    # "every": ask before each click and each bit of typing.
+    "assist_autonomy": "risky",
+    # Windows and websites to stay out of: words in a title, program name or web
+    # address, separated by commas or new lines.
+    "assist_blocked": "",
+    # High-risk website endings and addresses (like .example or bad.example), the same way.
+    # Assist mode never opens these, follows a link to them or works in a window showing one.
+    "assist_risky_sites": "",
+    # One website she uses with her own sign-in, in a browser window of her own, like
+    # app.example.com. She then stays out of the person's own windows on that site.
+    "assist_own_site": "",
+    # The VPN's network adapter, as Windows names it. The sealed browser (sealed_vm.py) has
+    # internet only through it.
+    "sealed_vpn": "ProtonVPN",
+    # Only act on what is said after her name (or right after she answered).
+    "assist_need_name": True,
+    # A glow around the screen and a pointer of her own while she works other apps.
+    "assist_show": True,
+    # The whole computer as one more folder, under the rules in computer.py. Folder and file names
+    # to keep out of there, separated by commas or new lines.
+    "whole_computer": False,
+    "computer_keep_out": "",
+    # Another computer of yours that runs the helper (helper.py), as one more folder while it is
+    # connected: its home-network address and port, and what to call it. The pairing code is in its own file.
+    "other_computer": False,
+    "other_computer_address": "",
+    "other_computer_name": "",
 }
 
-VOICE_PATH_KEYS = ("voice_stt_path", "voice_stt_model", "voice_piper_path", "voice_piper_model", "voice_indonesian_model", "voice_kokoro_model", "voice_kokoro_voices", "voice_voicea_python", "voice_voicea_folder")
-VOICE_BOOL_KEYS = ("voice_stt_gpu", "voice_speak_replies", "voice_auto_send", "voice_barge_in", "voice_voicea_gpu", "voice_fast_stt")
+VOICE_PATH_KEYS = ("voice_stt_path", "voice_stt_model", "voice_piper_path", "voice_piper_model", "voice_indonesian_model", "voice_kokoro_model", "voice_kokoro_voices", "voice_voicea_python", "voice_voicea_folder", "voice_turn_model", "voice_talkover_model")
+VOICE_BOOL_KEYS = ("voice_stt_gpu", "voice_speak_replies", "voice_auto_send", "voice_barge_in", "voice_voicea_gpu", "voice_fast_stt", "voice_smart_turn", "voice_smart_talkover")
 TTS_MODES = ("system", "piper", "kokoro", "voicea", "off")
 
 SETTING_LIMITS: dict[str, tuple[int, int]] = {
@@ -222,6 +268,10 @@ def validate_settings(value: dict[str, Any]) -> dict[str, Any]:
         raise SettingsError("remote_gpu_port must be a port number (0 = off).")
     if not isinstance(result["avatar_face"], bool):
         raise SettingsError("avatar_face must be true or false.")
+    if not isinstance(result["network_scan"], bool):
+        raise SettingsError("network_scan must be true or false.")
+    if not isinstance(result["wireshark"], bool):
+        raise SettingsError("wireshark must be true or false.")
     runtime = str(result.get("avatar_face_runtime") or "").strip().strip('"')
     if len(runtime) > 1024 or "\x00" in runtime:
         raise SettingsError("avatar_face_runtime is not a valid path.")
@@ -231,6 +281,15 @@ def validate_settings(value: dict[str, Any]) -> dict[str, Any]:
             raise SettingsError("The face runtime must be the full path of a folder that exists (for example C:\\AXIOM\\avatar-ditto).")
         runtime = str(folder)
     result["avatar_face_runtime"] = runtime
+    try:
+        moods = float(result.get("avatar_face_moods", 0.5))
+    except (TypeError, ValueError):
+        raise SettingsError("avatar_face_moods must be a number from 0 to 1.") from None
+    if not 0 <= moods <= 1:
+        raise SettingsError("avatar_face_moods must be a number from 0 to 1.")
+    result["avatar_face_moods"] = moods
+    if result.get("avatar_body_pose", "stand") not in ("stand", "sit"):
+        raise SettingsError("avatar_body_pose must be stand or sit.")
     vault = str(result.get("memory_vault") or "").strip().strip('"')
     if len(vault) > 1024 or "\x00" in vault:
         raise SettingsError("memory_vault is not a valid path.")
@@ -265,6 +324,37 @@ def validate_settings(value: dict[str, Any]) -> dict[str, Any]:
         raise SettingsError("The app icon must be the full path to a .ico file.")
     result["app_icon"] = icon
     _validate_voice(result)
+    if result["assist_side"] not in ("left", "right"):
+        raise SettingsError("The assist window goes on the left or the right.")
+    if result["assist_autonomy"] not in ("risky", "every"):
+        raise SettingsError("Assist mode asks before risky steps or before every step.")
+    for key in ("assist_need_name", "assist_show", "whole_computer", "other_computer"):
+        if not isinstance(result[key], bool):
+            raise SettingsError(f"{key} must be true or false.")
+    result["assist_blocked"] = str(result["assist_blocked"] or "").strip()
+    if len(result["assist_blocked"]) > 4000:
+        raise SettingsError("The keep-out list is too long.")
+    result["computer_keep_out"] = str(result["computer_keep_out"] or "").strip()
+    if len(result["computer_keep_out"]) > 4000:
+        raise SettingsError("The list of folders to keep out of is too long.")
+    from .other_computer import is_cable_address
+
+    result["other_computer_address"] = str(result["other_computer_address"] or "").strip()
+    if result["other_computer_address"] and not is_cable_address(result["other_computer_address"]):
+        raise SettingsError("The other computer's address must be a home-network number and a port, like 192.168.50.2:8095.")
+    result["other_computer_name"] = " ".join(str(result["other_computer_name"] or "").split())
+    if not re.fullmatch(r"[\w .'-]{0,40}", result["other_computer_name"]):
+        raise SettingsError("The other computer's name can be up to 40 letters and digits.")
+    result["assist_risky_sites"] = str(result["assist_risky_sites"] or "").strip()
+    if len(result["assist_risky_sites"]) > 4000:
+        raise SettingsError("The high-risk website list is too long.")
+    site = re.sub(r"^https?://", "", str(result["assist_own_site"] or "").strip().lower()).rstrip("/")
+    if site and not re.fullmatch(r"(?=.{4,253}$)([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z][a-z0-9-]*[a-z0-9]", site):
+        raise SettingsError("Give her own website as a plain address, like app.example.com.")
+    result["assist_own_site"] = site
+    result["sealed_vpn"] = str(result["sealed_vpn"] or "").strip()
+    if len(result["sealed_vpn"]) > 200 or not result["sealed_vpn"].isprintable():
+        raise SettingsError("Give the VPN adapter's name as Windows shows it.")
     return result
 
 

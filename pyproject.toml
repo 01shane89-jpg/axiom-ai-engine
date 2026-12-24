@@ -15,8 +15,12 @@ dependencies = []
 window = ["pywebview>=5.0"]
 # Kokoro: the most natural local voice for spoken answers.
 voice = ["kokoro-onnx>=0.4"]
+# uiautomation (Apache-2.0): assist mode works other Windows apps through the screen-reader interface.
+assist = ["uiautomation>=2.0.29,<3; sys_platform == 'win32'"]
+# pypdf (BSD-3): the file brain reads PDFs (a writing library, reports); Word .docx needs nothing extra.
+documents = ["pypdf>=4"]
 # numpy: the stand-in face runtime in the tests (the real runtime brings its own).
-dev = ["pytest>=8.0", "numpy"]
+dev = ["pytest>=8.0", "numpy", "pypdf>=4", "uiautomation>=2.0.29,<3; sys_platform == 'win32'"]
 
 [project.scripts]
 axiom-ai-engine = "axiom_ai_engine.app:main"
@@ -25,7 +29,7 @@ axiom-ai-engine = "axiom_ai_engine.app:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-axiom_ai_engine = ["ui/*", "skills_builtin/*/SKILL.md"]
+axiom_ai_engine = ["ui/*", "sealed_setup.sh", "skills_builtin/*/SKILL.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

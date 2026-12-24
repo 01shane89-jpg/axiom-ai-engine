@@ -31,23 +31,26 @@ function el(tag, props = {}, ...children) {
   return node;
 }
 
-// Plain text with ``` code blocks shown as code. Nothing is parsed as HTML.
-function renderText(text) {
+// Plain text with ``` code blocks shown as code. Nothing is parsed as HTML. "links" holds the
+// addresses that may be pressed: only a course file's own, never one an AI wrote.
+function renderText(text, links) {
   const box = el("div", { class: "final" });
   const parts = String(text || "").split(/```[a-zA-Z0-9_+-]*\n?/);
   parts.forEach((part, index) => {
     if (!part.trim()) return;
     if (index % 2 === 1) box.append(el("pre", { text: part.replace(/\n$/, "") }));
-    else part.split(/\n{2,}/).forEach((para) => para.trim() && box.append(inline(para.trim())));
+    else part.split(/\n{2,}/).forEach((para) => para.trim() && box.append(inline(para.trim(), links)));
   });
   return box;
 }
 
 // **bold** and `code` inside a paragraph, built as elements (never HTML).
-function inline(text) {
+function inline(text, links) {
   const p = el("p");
-  for (const piece of text.split(/(\*\*[^*]+\*\*|`[^`]+`)/)) {
+  for (const piece of text.split(/(\*\*[^*]+\*\*|`[^`]+`|\[[^\]\n]+\]\(https:\/\/[^)\s]+\))/)) {
     if (!piece) continue;
+    const link = links?.size && /^\[([^\]]+)\]\((https:\/\/[^)\s]+)\)$/.exec(piece);
+    if (link && links.has(link[2])) { p.append(el("a", { href: link[2], target: "_blank", rel: "noopener noreferrer", text: link[1] })); continue; }
     if (piece.startsWith("**") && piece.endsWith("**") && piece.length > 4) p.append(el("strong", { text: piece.slice(2, -2) }));
     else if (piece.startsWith("`") && piece.endsWith("`") && piece.length > 2) p.append(el("code", { text: piece.slice(1, -1) }));
     else p.append(document.createTextNode(piece));
@@ -223,6 +226,7 @@ function renderEngine() {
   const pill = $("engine-status");
   pill.className = `pill ${engine.state}`;
   const remote = state.data.remote_model || {};
+  $("remote-check").hidden = !remote.url;
   if (remote.state === "up") {
     pill.className = "pill ready";
     pill.textContent = `Ready · ${remote.model} (other computer)`;
@@ -233,6 +237,10 @@ function renderEngine() {
   const labels = { ready: `Ready · ${engine.model}`, starting: "Loading model…", failed: "Engine problem", stopped: "Engine stopped", paused: "Paused for a job" };
   pill.textContent = labels[engine.state] || engine.state;
   pill.title = engine.error || "";
+  // The other computer is set up but not answering: say so, in words (never by colour alone).
+  const away = remote.url && remote.state === "down";
+  $("remote-check").hidden = !remote.url;
+  if (away) { pill.textContent += " · other computer not connected"; pill.title = remote.error || "The other computer is not answering."; }
   const toggle = $("engine-toggle");
   toggle.textContent = engine.state === "ready" || engine.state === "starting" ? "Stop engine" : "Start engine";
   $("composer-hint").textContent = engine.error || (engine.state === "ready" ? "" : engine.state === "starting" ? "Starting the model… you can already type or talk." : "Start the engine to chat.");
@@ -289,7 +297,15 @@ function askName({ title, label = "Name", value = "", save = "Save", text = "", 
   });
 }
 $("name-form").addEventListener("submit", (event) => {
+  // "Type a name first" only ever stops Create/Save: Cancel must always close the dialog.
+  if (event.submitter && event.submitter.value === "cancel") return;
   if (!$("name-label").hidden && !$("name-input").value.trim()) { event.preventDefault(); $("name-error").textContent = "Type a name first."; }
+});
+// A click on the dimmed area outside the box closes it, like Cancel (Esc already does).
+$("name-dialog").addEventListener("click", (event) => {
+  const box = $("name-dialog").getBoundingClientRect();
+  const outside = event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom;
+  if (event.target === $("name-dialog") && outside) { $("name-dialog").returnValue = "cancel"; $("name-dialog").close(); }
 });
 
 // ---- projects: named groups of chats ------------------------------------------------
@@ -614,6 +630,26 @@ function renderConversation(conversation) {
   box.scrollTop = box.scrollHeight;
 }
 
+async function coursePicture({ course, file }) {
+  const response = await fetch(`/api/courses/${course}/pictures/${file}`, { headers: { "X-Axiom-Token": TOKEN } });
+  if (!response.ok) throw new Error("The picture could not be read.");
+  const blob = await response.blob();
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = reject;
+    reader.readAsDataURL(blob);
+  });
+}
+
+// A course step from its first line when it is taller than the chat, else down to its buttons.
+function showStep(view) {
+  const box = $("messages");
+  if (box.lastElementChild !== view.root) return;
+  const top = (view.root.previousElementSibling || view.root).getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop;
+  box.scrollTop = Math.min(top - 12, box.scrollHeight);
+}
+
 // ---- one turn on screen --------------------------------------------------------------
 class TurnView {
   constructor(runId) {
@@ -625,6 +661,7 @@ class TurnView {
     this.summary = el("summary", { text: "Working…" });
     this.details = el("details", { class: "steps", hidden: true }, this.summary, this.steps);
     this.approvals = el("div");
+    this.after = el("div");  // a course step's picture and answer buttons, below the text
     this.thinking = el("div", { class: "thinking", text: "Thinking" });
     // The answer as it is being written. Plain text only; the finished answer replaces it.
     this.live = el("div", { class: "answer live", hidden: true, "aria-live": "off" });
@@ -687,6 +724,24 @@ class TurnView {
         }
         break;
       }
+      case "links":
+        this.links = new Set(event.urls);
+        break;
+      case "picture": {
+        // A course step's picture. The page may only show its own data, so it is read first.
+        const picture = el("img", { class: "course-picture", alt: event.alt || "" });
+        this.after.append(picture);
+        coursePicture(event).then((url) => { picture.onload = () => showStep(this); picture.src = url; }).catch(() => picture.replaceWith(el("p", { class: "hint", text: `Picture missing: ${event.alt || event.file}` })));
+        break;
+      }
+      case "choices":
+        // Answer buttons, only under the newest message.
+        document.querySelectorAll(".choices").forEach((old) => old.remove());
+        this.after.append(el("div", { class: "choices", role: "group", "aria-label": "Answers" }, ...event.choices.map((choice) => el("button", { class: "ghost", type: "button", text: choice, onclick: () => {
+          if (!state.runId) send(choice).catch((error) => { alertInline(error.message); setBusy(false); });
+        } }))));
+        document.dispatchEvent(new Event("course-turn"));
+        break;
       case "draft":
         if (replay) break;
         this.live.hidden = false;
@@ -709,23 +764,42 @@ class TurnView {
       try { await api("POST", `/api/runs/${this.runId}/approvals/${event.approval_id}`, { decision }); }
       catch (error) { alertInline(error.message); }
     };
-    const actions = replay
-      ? el("div", { class: "actions" }, el("span", { text: "Expired" }))
-      : el("div", { class: "actions" },
-          el("button", { class: "primary", type: "button", text: event.request_kind === "claude" ? "Send to Claude" : "Allow once", onclick: () => decide("allow") }),
-          event.request_kind === "claude" ? null : el("button", { type: "button", text: "Allow for this chat", onclick: () => decide("allow_session") }),
-          el("button", { class: "danger", type: "button", text: event.request_kind === "claude" ? "Don't send" : "Deny", onclick: () => decide("deny") }));
-    return el("div", { class: "approval", "data-approval": event.approval_id, role: "group", "aria-label": event.request_kind === "claude" ? "Message to Claude" : "Command approval" },
-      el("h3", { text: event.request_kind === "claude" ? `${assistantName() || "The assistant"} wants to send this to Claude, exactly as written` : event.request_kind === "plugin"
-        ? `${event.agent.charAt(0).toUpperCase()}${event.agent.slice(1)} wants to use the ${event.folder} plugin`
-        : `${event.agent.charAt(0).toUpperCase()}${event.agent.slice(1)} wants to run a command in ${event.folder}${event.cwd && event.cwd !== "." ? "/" + event.cwd : ""}` }),
-      el("pre", { text: event.command }), actions);
+    const scan = event.request_kind === "scan" || event.request_kind === "safety_check";
+    const claude = event.request_kind === "claude";
+    const capture = event.request_kind === "capture";
+    const warnings = Array.isArray(event.warnings) ? event.warnings : [];
+    // Risky scans (those that carry a strong warning) aren't offered "allow for this chat":
+    // the person is asked fresh each time. A message to Claude is never carried over either.
+    const risky = warnings.some((text) => /CAN KNOCK|password|lock accounts|probe for weaknesses|internet/i.test(text));
+    const primaryText = claude ? "Send to Claude" : scan ? "Allow this scan" : capture ? "Allow this recording" : "Allow once";
+    const buttons = [el("button", { class: "primary", type: "button", text: primaryText, onclick: () => decide("allow") })];
+    if (!claude && !(scan && risky) && !["desktop", "file", "capture"].includes(event.request_kind)) buttons.push(el("button", { type: "button", text: "Allow for this chat", onclick: () => decide("allow_session") }));
+    buttons.push(el("button", { class: "danger", type: "button", text: claude ? "Don't send" : "Deny", onclick: () => decide("deny") }));
+    const actions = replay ? el("div", { class: "actions" }, el("span", { text: "Expired" })) : el("div", { class: "actions" }, ...buttons);
+    const name = `${event.agent.charAt(0).toUpperCase()}${event.agent.slice(1)}`;
+    let heading;
+    if (claude) heading = `${assistantName() || "The assistant"} wants to send this to Claude, exactly as written`;
+    else if (event.request_kind === "desktop") heading = `OK to do this in ${event.folder}?`;
+    else if (event.request_kind === "file") heading = "OK to make this change?";
+    else if (event.request_kind === "plugin") heading = `${name} wants to use the ${event.folder} plugin`;
+    else if (event.request_kind === "safety_check") heading = `${name} wants to check ${event.folder}`;
+    else if (capture) heading = `${name} wants to record this computer's network traffic on ${event.folder} for ${event.timeout} second${event.timeout === 1 ? "" : "s"}`;
+    else if (event.request_kind === "scan") heading = `${name} wants to run a network scan${event.cwd && event.cwd !== "." ? " on " + event.cwd : ""}`;
+    else heading = `${name} wants to run a command in ${event.folder}${event.cwd && event.cwd !== "." ? "/" + event.cwd : ""}`;
+    const card = el("div", { class: `approval${scan && risky ? " risky" : ""}`, "data-approval": event.approval_id, role: "group", "aria-label": claude ? "Message to Claude" : "Approval" },
+      el("h3", { text: heading }),
+      el("pre", { text: event.command }));
+    for (const warning of warnings) card.append(el("p", { class: "approval-warn", text: warning }));
+    card.append(actions);
+    return card;
   }
 
   async finish(text, replay = false) {
     this.thinking.remove();
     this.live.remove();
-    if (text) this.root.append(renderText(text));
+    if (text) this.root.append(renderText(text, this.links));
+    this.root.append(this.after);
+    if (this.after.childElementCount) showStep(this);
     if (!this.runId) return;
     try {
       const { changes } = await api("GET", `/api/runs/${this.runId}/changes`);
@@ -756,6 +830,7 @@ async function send(text, { spoken = false } = {}) {
   stopSpeaking();
   const box = $("messages");
   box.querySelector(".empty")?.remove();
+  box.querySelectorAll(".choices").forEach((old) => old.remove());
   box.append(el("div", { class: "user-msg", text }));
   const { run_id } = await api("POST", `/api/conversations/${state.conversationId}/messages`, { text, voice: spoken });
   follow(run_id);
@@ -765,21 +840,32 @@ async function follow(runId) {
   state.runId = runId;
   state.after = 0;
   const view = new TurnView(runId);
+  // With her live face on and the answer to be spoken, the text appears as she starts
+  // talking, not seconds before (writing is much faster than speaking).
+  if (AxiomSam.live() && (convo.on || state.data?.settings?.voice_speak_replies)) {
+    view.root.classList.add("await-voice");
+    setTimeout(revealAnswers, 30000);  // never hide an answer for long
+  }
   $("messages").append(view.root);
   setBusy(true);
   let final = "";
-  // In conversation mode the answer is spoken sentence by sentence while it is still
-  // being written, so you hear the start of it as soon as possible.
-  const talking = convo.on;
+  // When the answer is to be spoken (conversation mode, or voice replies on for typed
+  // questions), it is spoken sentence by sentence while it is still being written, so you
+  // hear the start of it as soon as possible.
+  const talking = convo.on || Boolean(state.data?.settings?.voice_speak_replies);
+  const cut = () => convo.cutRun === runId;
   let draft = "";
   let said = 0;
   let speaking = false;
   const sayNew = () => {
     const [sentences, rest] = takeSentences(draft.slice(said));
-    if (!sentences.length) return;
+    const text = sentences.join(" ");
+    // Wait for more than a list number or a short heading: her face needs a few seconds
+    // of sound, and tiny pieces made her (and her voice) wait.
+    if (text.length < MIN_PIECE) return;
     said = draft.length - rest.length;
-    if (!speaking) { beginSpeech(); speaking = true; convoPhase("speaking"); }
-    addSpeech(sentences.join(" "));
+    if (!speaking) { beginSpeech(); speaking = true; if (convo.on) convoPhase("speaking"); }
+    addSpeech(text);
   };
   try {
     for (;;) {
@@ -788,7 +874,7 @@ async function follow(runId) {
         state.after = event.seq;
         if (event.type === "final") final = event.text;
         if (event.type === "error") AxiomAvatar.react("concerned");
-        if (talking && convo.on && convo.cutRun !== runId && event.type === "draft") { draft = event.text; sayNew(); }
+        if (talking && !cut() && event.type === "draft") { draft = event.text; sayNew(); }
         if (event.type === "draft_cleared") { draft = ""; said = 0; }
         view.add(event);
       }
@@ -803,20 +889,24 @@ async function follow(runId) {
   if (final) AxiomAvatar.react("pleased");
   setBusy(false);
   state.runId = null;
-  if (talking && convo.on && convo.cutRun === runId) {
-    // You talked over this answer: it was stopped and it is already listening to you.
+  if (talking && cut()) {
+    // You stopped or talked over this answer: nothing more of it is spoken.
     convo.cutRun = null;
-  } else if (talking && convo.on) {
+  } else if (talking) {
     // Speak whatever is left after the last whole sentence, then listen again.
     // The last draft holds the whole answer, so the rest is what follows the part said.
     const rest = draft ? draft.slice(said) : (speaking ? "" : final);
     if (rest.trim()) {
-      if (!speaking) { beginSpeech(); speaking = true; convoPhase("speaking"); }
+      if (!speaking) { beginSpeech(); speaking = true; if (convo.on) convoPhase("speaking"); }
       addSpeech(rest);
     }
-    if (speaking) await endSpeech();
-    if (convo.phase === "thinking" || convo.phase === "speaking") resumeListening();
-  } else if (final && state.data?.settings?.voice_speak_replies) speak(final);
+    const done = speaking ? endSpeech() : null;
+    if (convo.on) {
+      if (done) await done;
+      if (convo.phase === "thinking" || convo.phase === "speaking") resumeListening();
+    }
+  } else revealAnswers();
+  if (talking && (!speaking || convo.on)) revealAnswers();
   await refresh();
   const current = state.data.conversations.find((chat) => chat.id === state.conversationId);
   if (current) $("chat-title").textContent = current.title;
@@ -915,6 +1005,7 @@ function fillSettings() {
   $("remote_model_url").value = settings.remote_model_url || "";
   $("remote_model_name").value = settings.remote_model_name || "";
   $("remote_frees_gpu").checked = settings.remote_frees_gpu !== false;
+  $("sealed_vpn").value = settings.sealed_vpn || "";
   $("share_preferences").checked = settings.share_preferences !== false;
   renderShareStatus();
   $("model-key").value = "";
@@ -923,6 +1014,8 @@ function fillSettings() {
   $("model_thinking").checked = Boolean(settings.model_thinking);
   $("auto_context").checked = settings.auto_context !== false;
   $("engine_autostart").checked = settings.engine_autostart !== false;
+  $("network_scan").checked = Boolean(settings.network_scan);
+  $("wireshark").checked = Boolean(settings.wireshark);
   $("self_check").checked = Boolean(settings.self_check);
   $("self_improve").checked = settings.self_improve !== false;
   $("self_check_hour").value = settings.self_check_hour ?? 3;
@@ -930,6 +1023,13 @@ function fillSettings() {
   $("assistant_name").value = settings.assistant_name || "";
   $("assistant_full_name").value = settings.assistant_full_name || "";
   $("app_icon").value = settings.app_icon || "";
+  $("whole_computer").checked = settings.whole_computer === true;
+  $("computer_keep_out").value = settings.computer_keep_out || "";
+  $("other_computer").checked = settings.other_computer === true;
+  $("other_computer_address").value = settings.other_computer_address || "";
+  $("other_computer_name").value = settings.other_computer_name || "";
+  $("pairing-code").value = "";
+  renderOtherStatus();
   $("rules_note").value = settings.rules_note || "";
   $("tests_folder").value = settings.tests_folder || "";
   renderTests();
@@ -996,6 +1096,21 @@ function renderShareStatus() {
   }
   $("share-status").textContent = text;
 }
+async function checkRemoteNow(where) {
+  where.textContent = "Checking the other computer…";
+  try {
+    const result = await api("POST", "/api/remote-model/check");
+    where.textContent = result.summary;
+    const list = $("remote-steps");
+    list.replaceChildren(...(result.steps || []).map((step) => { const item = document.createElement("li"); item.textContent = `${step.ok ? "OK" : "Problem"}: ${step.detail}`; return item; }));
+    list.hidden = !(result.steps || []).length;
+    await refresh();
+    where.textContent = result.summary;
+  } catch (error) { where.textContent = error.message; }
+}
+$("remote-check").addEventListener("click", () => checkRemoteNow($("composer-hint")));
+$("remote-check-settings").addEventListener("click", () => checkRemoteNow($("remote-status")));
+
 function renderRemoteStatus() {
   const remote = state.data.remote_model || {};
   const key = state.data.model_key_set ? "A model key is set." : "No model key set.";
@@ -1020,6 +1135,32 @@ $("model-key-save").addEventListener("click", async () => {
   if (!$("settings-error").textContent) flashSaved();
 });
 $("model-key-clear").addEventListener("click", () => saveModelKey(""));
+function renderOtherStatus() {
+  const other = state.data.other_computer || {};
+  const words = { off: "Off.", checking: "Checking…", up: "Connected.", down: other.error || "Not reachable." };
+  $("other-status").textContent = `${words[other.state] || ""} ${other.code_set ? "A pairing code is set." : ""}`.trim();
+  $("pairing-code").placeholder = other.code_set ? "Set (hidden). Type a new one to replace it." : "Not set";
+}
+async function savePairing(code) {
+  try {
+    if (code !== null) await api("POST", "/api/pairing-code", { code });
+    $("pairing-code").value = "";
+    for (let tries = 0; tries < 6; tries += 1) {  // the first look takes a second or two
+      await refresh();
+      renderOtherStatus();
+      if (state.data.other_computer?.state !== "checking") break;
+      await new Promise((done) => setTimeout(done, 700));
+    }
+    $("settings-error").textContent = "";
+    return true;
+  } catch (error) { $("settings-error").textContent = error.message; return false; }
+}
+$("pairing-save").addEventListener("click", async () => {
+  const code = $("pairing-code").value;
+  if (!(await saveSettings())) return;
+  if (await savePairing(code || null)) flashSaved();
+});
+$("pairing-clear").addEventListener("click", () => savePairing(""));
 $("external-model-load").addEventListener("click", async () => {
   try {
     await api("POST", "/api/settings", { ...state.data.settings, engine_mode: "external", external_url: $("external-url").value });
@@ -1052,7 +1193,7 @@ async function saveSettings() {
     external_model: $("external-model").value,
     remote_model_url: $("remote_model_url").value,
     remote_model_name: $("remote_model_name").value,
-    remote_frees_gpu: $("remote_frees_gpu").checked,
+    remote_frees_gpu: $("remote_frees_gpu").checked, sealed_vpn: $("sealed_vpn").value,
     share_preferences: $("share_preferences").checked,
     active_model_id: chosen ? chosen.value : state.data.settings.active_model_id,
   };
@@ -1060,12 +1201,19 @@ async function saveSettings() {
   body.model_thinking = $("model_thinking").checked;
   body.auto_context = $("auto_context").checked;
   body.engine_autostart = $("engine_autostart").checked;
+  body.network_scan = $("network_scan").checked;
+  body.wireshark = $("wireshark").checked;
   body.self_check = $("self_check").checked;
   body.self_improve = $("self_improve").checked;
   body.self_check_hour = Number($("self_check_hour").value);
   body.assistant_name = $("assistant_name").value;
   body.assistant_full_name = $("assistant_full_name").value;
   body.app_icon = $("app_icon").value;
+  body.whole_computer = $("whole_computer").checked;
+  body.computer_keep_out = $("computer_keep_out").value;
+  body.other_computer = $("other_computer").checked;
+  body.other_computer_address = $("other_computer_address").value;
+  body.other_computer_name = $("other_computer_name").value;
   body.rules_note = $("rules_note").value;
   body.tests_folder = $("tests_folder").value;
   Object.assign(body, voiceSettingsBody());
@@ -1084,7 +1232,9 @@ $("settings-form").addEventListener("keydown", async (event) => {
   if (!(field instanceof HTMLInputElement) || ["checkbox", "radio", "button", "submit"].includes(field.type)) return;
   event.preventDefault();
   if (field.id.startsWith("guard")) return;  // PIN boxes: their own buttons, never a Settings save
+  if (field.id.startsWith("door-")) { if (field.id === "door-address") return; $("door-add").click(); return; }
   if (field.id === "model-path") { $("model-add").click(); return; }
+  if (["pairing-code", "other_computer_address", "other_computer_name"].includes(field.id)) { $("pairing-save").click(); return; }
   if (field.id === "model-key" || field.id === "remote_model_url" || field.id === "remote_model_name") { $("model-key-save").click(); return; }
   if (await saveSettings()) flashSaved();
 });
@@ -1377,8 +1527,8 @@ function transcribePath() {
   return state.conversationId ? `/api/voice/transcribe?conversation=${encodeURIComponent(state.conversationId)}` : "/api/voice/transcribe";
 }
 
-async function apiAudio(path, blob) {
-  const response = await fetch(path, { method: "POST", headers: { "X-Axiom-Token": TOKEN, "Content-Type": "audio/wav" }, body: blob });
+async function apiAudio(path, blob, kind = "audio/wav") {
+  const response = await fetch(path, { method: "POST", headers: { "X-Axiom-Token": TOKEN, "Content-Type": kind }, body: blob });
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(payload.error || `Request failed (${response.status})`);
   return payload;
@@ -1402,7 +1552,7 @@ async function apiSpeechFace(text, face) {
     throw new Error(payload.error || `Request failed (${response.status})`);
   }
   const start = response.headers.get("X-Face-Start");
-  return { blob: await response.blob(), faceStart: start === null ? null : Number(start) };
+  return { blob: await response.blob(), faceStart: start === null ? null : Number(start), gesture: response.headers.get("X-Sam-Gesture") || "" };
 }
 
 function hint(text) { $("composer-hint").textContent = text || ""; }
@@ -1563,8 +1713,29 @@ async function startConversation() {
   }
   const settings = state.data?.settings || {};
   convo.on = true;
-  convo.detector = new SpeechDetector({ pauseMs: Math.round((Number(settings.voice_conversation_pause) || 0.8) * 1000) });
+  convo.detector = new SpeechDetector({ pauseMs: Math.round((Number(settings.voice_conversation_pause) || 0.8) * 1000), checkMs: settings.voice_smart_turn ? TURN_CHECK_MS : 0 });
+  convo.watch = null;
   convo.ctx = new AudioContext();
+  if (settings.voice_smart_turn) {
+    const rate = convo.ctx.sampleRate, detector = convo.detector;
+    convo.watch = new TurnWatch({
+      detector,
+      judge: (frames) => apiAudio("/api/voice/turn", encodeWav(downsample(frames, rate).slice(-8 * TARGET_RATE), TARGET_RATE)),
+      hear: (frames) => hearWords(frames, rate),
+      finished: (text, speechMs) => heardInConversation(Promise.resolve(text), speechMs),
+      live: () => convo.on && convo.detector === detector && convo.phase === "hearing" && !convo.muted,
+    });
+  }
+  convo.over = null;
+  if (settings.voice_smart_talkover && settings.voice_barge_in) {
+    const rate = convo.ctx.sampleRate;
+    convo.over = new TalkOver({
+      rate, downsample,
+      ask: (sound, start) => apiAudio(`/api/voice/talkover${start ? "?start=1" : ""}`, sound, "application/octet-stream"),
+      hear: async (frames) => (await apiAudio(state.conversationId ? `${transcribePath()}&aside=1` : transcribePath(), encodeWav(downsample(frames, rate), TARGET_RATE))).text,
+      stop: (frames) => { if (convo.on && convo.phase === "speaking") cutIn(frames, rate); },
+    });
+  }
   convo.source = convo.ctx.createMediaStreamSource(convo.stream);
   convo.node = convo.ctx.createScriptProcessor(2048, 1, 1);
   convo.node.onaudioprocess = (event) => onConvoAudio(new Float32Array(event.inputBuffer.getChannelData(0)), convo.ctx.sampleRate);
@@ -1584,7 +1755,19 @@ async function startConversation() {
   }
   // Load the speech model now, so the first thing you say isn't slowed down.
   // Warm up speech recognition and have the model read this chat ahead of time.
-  api("POST", "/api/voice/warm", state.conversationId ? { conversation_id: state.conversationId } : {}).catch((error) => alertInline(error.message));
+  api("POST", "/api/voice/warm", state.conversationId ? { conversation_id: state.conversationId } : {}).then((status) => {
+    if (!convo.on) return;
+    const notes = [];
+    if (status.turn_error) {
+      notes.push(`Smart Turn isn't working, so I'll wait the usual pause. ${status.turn_error}`);
+      convo.detector.checkMs = 0;
+    }
+    if (status.talkover_error) {
+      notes.push(`The talk-over check isn't working, so any loud sound can stop me. ${status.talkover_error}`);
+      convo.over = null;
+    }
+    if (notes.length) convoBanner(notes.join(" "));
+  }).catch((error) => alertInline(error.message));
 }
 
 function stopConversation() {
@@ -1594,7 +1777,7 @@ function stopConversation() {
   convo.source?.disconnect();
   convo.stream?.getTracks().forEach((track) => track.stop());
   convo.ctx?.close().catch(() => {});
-  convo.node = convo.source = convo.stream = convo.ctx = convo.detector = null;
+  convo.node = convo.source = convo.stream = convo.ctx = convo.detector = convo.watch = convo.over = null;
   convo.engineStart = null;
   convo.muted = false;
   showStage(false);
@@ -1614,32 +1797,51 @@ function resumeListening() {
 function onConvoAudio(frame, rate) {
   if (!convo.on || !convo.detector || convo.muted || Date.now() < convo.ignoreUntil) return;
   if (convo.phase === "speaking") {
-    // Interrupt: clearly louder than the room for about a quarter second.
+    // Interrupt: clearly louder than the room for about a quarter second, and only while
+    // her voice is really playing (not while the answer is still being prepared, when
+    // the end of your own sentence or a noise used to cut her off before she began).
     if (!state.data?.settings?.voice_barge_in) return;
-    const loud = SpeechDetector.rms(frame) > Math.max(0.05, convo.detector.floor * 8);
-    convo.loudRun = loud ? convo.loudRun + 1 : 0;
-    if (convo.loudRun >= 6) {
-      if (state.runId) { convo.cutRun = state.runId; api("POST", `/api/runs/${state.runId}/stop`).catch(() => {}); }
-      stopSpeaking();
-      resumeListening();
-      convo.ignoreUntil = 0;
-      convo.detector.push(frame, rate);
+    if (convo.over && voice.audio && !voice.audio.paused && voice.playingSince) {
+      if (convo.overSince !== voice.playingSince) { convo.overSince = voice.playingSince; convo.over.begin(); }
+      if (convo.over.working) { convo.loudRun = 0; convo.over.push(frame, convo.detector.floor); return; }
     }
+    if (!voice.audio || voice.audio.paused || !voice.playingSince || Date.now() - voice.playingSince < 600) { convo.loudRun = 0; return; }
+    const loud = SpeechDetector.rms(frame) > SpeechDetector.overHer(convo.detector.floor);
+    convo.loudRun = loud ? convo.loudRun + 1 : 0;
+    if (convo.loudRun >= 6) cutIn([frame], rate);
     return;
   }
+  listenTo(frame, rate);
+}
+
+// You talked over her: stop, and go on from what you have said so far.
+function cutIn(frames, rate) {
+  if (state.runId) { convo.cutRun = state.runId; api("POST", `/api/runs/${state.runId}/stop`).catch(() => {}); }
+  stopSpeaking();
+  resumeListening();
+  convo.ignoreUntil = 0;
+  for (const frame of frames) listenTo(frame, rate);
+}
+
+function listenTo(frame, rate) {
   if (convo.phase !== "listening" && convo.phase !== "hearing") return;
   const result = convo.detector.push(frame, rate);
   if (!result) return;
   if (result.event === "start") convoPhase("hearing");
-  else if (result.event === "end") heardInConversation(result.frames, result.speechMs, rate);
+  else if (result.event === "pause") convo.watch?.paused(result);
+  else if (result.event === "end") heardInConversation(convo.watch?.words(result.pauseId) || hearWords(result.frames, rate), result.speechMs);
 }
 
-async function heardInConversation(frames, speechMs, rate) {
+async function hearWords(frames, rate) {
+  return (await apiAudio(transcribePath(), encodeWav(downsample(frames, rate), TARGET_RATE))).text;
+}
+
+async function heardInConversation(words, speechMs) {
   convoPhase("thinking");
   hint("Turning your speech into text…");
   let text = "";
   try {
-    ({ text } = await apiAudio(transcribePath(), encodeWav(downsample(frames, rate), TARGET_RATE)));
+    text = await words;
   } catch (error) {
     convoProblem(error.message);
     resumeListening();
@@ -1670,13 +1872,17 @@ async function heardInConversation(frames, speechMs, rate) {
 // In conversation mode you are looking away from the screen: say what went wrong out
 // loud as well as showing it, instead of silently going back to listening.
 function convoProblem(message) {
+  convoBanner(message);
+  if (convo.on) speak(`Sorry, I couldn't answer. ${message}`).catch(() => {});
+}
+
+function convoBanner(message) {
   alertInline(message);
   const banner = $("convo-alert");
   banner.textContent = message;
   banner.hidden = false;
   clearTimeout(convo.alertTimer);
   convo.alertTimer = setTimeout(() => { banner.hidden = true; }, 12000);
-  if (convo.on) speak(`Sorry, I couldn't answer. ${message}`).catch(() => {});
 }
 
 $("convo").addEventListener("click", () => (convo.on ? stopConversation() : startConversation()));
@@ -1703,6 +1909,7 @@ function stopSpeaking() {
   speechQueue.closed = true;
   speechQueue.wake?.();
   voice.audioDone?.();
+  convo.over?.end();
   AxiomSam.cancel();
   $("stop-speaking").hidden = true;
   if (convo.on && convo.phase === "speaking") resumeListening();
@@ -1726,8 +1933,10 @@ function playBlob(blob, faceStart = null) {
     if (voice.url) URL.revokeObjectURL(voice.url);
     voice.url = URL.createObjectURL(blob);
     voice.audio = new Audio(voice.url);
+    convo.over?.hers.follow(blob, voice.audio, convo.ctx);
     AxiomAvatar.follow(voice.audio);
     AxiomSam.follow(voice.audio, faceStart);
+    voice.audio.addEventListener("playing", () => { if (!voice.playingSince) voice.playingSince = Date.now(); revealAnswers(); });
     voice.audioDone = resolve;
     voice.audio.onended = resolve;
     voice.audio.onerror = resolve;
@@ -1740,8 +1949,13 @@ function playBlob(blob, faceStart = null) {
 // of it has been said (or speaking was stopped).
 const speechQueue = { pending: [], closed: true, wake: null, done: Promise.resolve() };
 
+function revealAnswers() {
+  for (const node of document.querySelectorAll(".turn.await-voice")) node.classList.remove("await-voice");
+}
+
 function beginSpeech() {
   stopSpeaking();
+  voice.playingSince = 0;
   speechQueue.pending = [];
   speechQueue.closed = false;
   speechQueue.wake = null;
@@ -1749,20 +1963,36 @@ function beginSpeech() {
   speechQueue.done = runSpeech(voice.speakToken);
 }
 
+// Pieces shorter than this are joined to a neighbour before they are spoken: about 5 s of
+// her voice. Her face holds back the last ~3 s of a piece until the next one's sound comes,
+// so after a piece under ~4 s she often fell silent for 1-3 s (15 of 21 such joins in the
+// 23 Dec overnight run, 2 of 32 after longer ones).
+const MIN_PIECE = 80;
+function joinShort(pieces) {
+  const out = [];
+  for (const piece of pieces) {
+    if (out.length && out[out.length - 1].length < MIN_PIECE) out[out.length - 1] += ` ${piece}`;
+    else out.push(piece);
+  }
+  if (out.length > 1 && out[out.length - 1].length < MIN_PIECE) out.splice(-2, 2, `${out[out.length - 2]} ${out[out.length - 1]}`);
+  return out;
+}
+
 function addSpeech(text) {
   if (speechQueue.closed || !String(text || "").trim()) return;
   // The server cleans the text for speaking (no markdown, links or code) and splits it.
-  speechQueue.pending.push(api("POST", "/api/voice/script", { text }).then((result) => result.chunks).catch(() => []));
+  speechQueue.pending.push(api("POST", "/api/voice/script", { text }).then((result) => joinShort(result.chunks || [])).catch(() => []));
   speechQueue.wake?.();
 }
 
 // The first piece of an answer, cut short so her voice starts quickly (but about 3 s or
 // more: her face needs that much sound before it shows a first frame): after the first
 // sentence, colon or semicolon (answers often open "Here are three tips:"), else at a
-// comma, else at a word near 160 characters.
+// comma, else at a word near 160 characters. Pieces up to 110 characters (~7 s) are left
+// whole: short enough to make quickly.
 function firstSentence(text) {
   text = text || "";
-  if (text.length <= 160) return [text];
+  if (text.length <= 110) return [text];
   const cut = /^(.{40,200}?[.!?:;])\s+(\S.*)$/s.exec(text) || /^(.{50,160}?,)\s+(\S.*)$/s.exec(text);
   if (cut) return [cut[1], cut[2]];
   const space = text.lastIndexOf(" ", 160);
@@ -1780,14 +2010,48 @@ async function runSpeech(token) {
   const settings = state.data?.settings || {};
   const live = () => token === voice.speakToken;
   const chunks = [];
-  let ahead = null;
+  // Pieces asked for ahead of the one playing (their texts are chunks[0], chunks[1], ...).
+  // Two ahead: her face holds back the last ~3 s of a piece until the next one's sound
+  // comes, so with only one ahead she fell silent after short pieces (~4 s).
+  const AHEAD = 2;
+  const ahead = [];
   let face = null;  // Sam's face session for this answer, made with the first sound
   let first = true;
   const say = (text) => (face ? apiSpeechFace(text, AxiomSam.nextPiece(face)) : apiSpeech(text).then((blob) => ({ blob, faceStart: null })));
   // Once the answer is complete and every piece has been asked for, tell her face at once.
   // (the next piece, made ahead, is still in chunks until it plays)
-  const allAsked = () => speechQueue.closed && !speechQueue.pending.length && (!chunks.length || (chunks.length === 1 && ahead?.text === chunks[0]));
+  const allAsked = () => speechQueue.closed && !speechQueue.pending.length && chunks.length <= ahead.length;
+  // Without her face, one ahead is enough (nothing waits for the next piece's sound).
+  const topUp = () => {
+    const most = face ? AHEAD : 1;
+    while (live() && ahead.length < most && chunks.length > ahead.length) {
+      const piece = { text: chunks[ahead.length], audio: say(chunks[ahead.length]) };
+      piece.audio.catch(() => {});
+      ahead.push(piece);
+    }
+  };
   speechQueue.onClose = () => { if (face && allAsked()) AxiomSam.endReply(face); };
+  // In conversation the next sentence often arrives while this one plays. Ask for its sound
+  // then, not after this one ends: her face holds back the last ~3 s of a piece until it
+  // hears what follows, so waiting would leave her mouth frozen at the end of every sentence.
+  const makeNextWhilePlaying = async (played) => {
+    let over = false;
+    played.finally(() => { over = true; speechQueue.wake?.(); }).catch(() => {});
+    while (live() && !over && chunks.length < AHEAD) {
+      if (speechQueue.pending.length) {
+        chunks.push(...await speechQueue.pending.shift());
+        if (face) topUp();  // ask for each piece as soon as it is there
+        continue;
+      }
+      if (speechQueue.closed) break;
+      await new Promise((resolve) => { speechQueue.wake = resolve; });
+      speechQueue.wake = null;
+    }
+    if (live() && face) {
+      topUp();
+      if (allAsked()) AxiomSam.endReply(face);
+    }
+  };
   try {
     for (;;) {
       if (!live()) return;
@@ -1801,7 +2065,15 @@ async function runSpeech(token) {
       if (settings.voice_tts === "off") { chunks.length = 0; continue; }
       if (!voice.speaking) { voice.speaking = true; $("stop-speaking").hidden = false; }
       // Start with one short sentence, so the first sound comes quickly.
-      if (first) { first = false; chunks.splice(0, 1, ...firstSentence(chunks[0])); }
+      if (first) {
+        first = false;
+        const [opening, rest] = firstSentence(chunks[0]);
+        // A short leftover spoken on its own brings back the pause (her face holds back its
+        // last ~3 s): join it to the next piece, or don't cut when there is none yet.
+        if (rest && rest.length < MIN_PIECE) {
+          if (chunks.length > 1) chunks.splice(0, 2, opening, `${rest} ${chunks[1]}`);
+        } else if (rest) chunks.splice(0, 1, opening, rest);
+      }
       const chunk = chunks.shift();
       if (settings.voice_tts === "system") {
         if (!localSystemVoices().length) throw new Error("No Windows voices are installed on this computer.");
@@ -1811,22 +2083,36 @@ async function runSpeech(token) {
       if (face === null && AxiomSam.live()) face = (await AxiomSam.beginReply()) || false;
       if (!live()) return;
       // Make the next piece while this one plays, so there are no long gaps.
-      const audio = ahead && ahead.text === chunk ? ahead.audio : say(chunk);
-      ahead = null;
-      if (chunks.length) { ahead = { text: chunks[0], audio: say(chunks[0]) }; ahead.audio.catch(() => {}); }
+      const audio = ahead.length && ahead[0].text === chunk ? ahead.shift().audio : say(chunk);
+      topUp();
       if (face && allAsked()) AxiomSam.endReply(face);
-      const { blob, faceStart } = await audio;
+      const { blob, faceStart, gesture } = await audio;
       if (!live()) return;
       AxiomSam.caption(chunk, chunks[0] || "");
-      await AxiomSam.ready(faceStart);
-      if (!live()) return;
-      await playBlob(blob, faceStart);
+      // Ask for the next piece now, while her face is still getting ready for this one, not
+      // once it starts playing: her face needs about 3 s of sound before its first frames,
+      // so the next piece arriving early brings her first frame ~1 s sooner.
+      let playbackOver;
+      const playing = new Promise((resolve) => { playbackOver = resolve; });
+      const fetched = makeNextWhilePlaying(playing);
+      let played = null;
+      try {
+        await AxiomSam.ready(faceStart);
+        if (!live()) return;
+        played = playBlob(blob, faceStart);
+        AxiomSam.gesture(gesture);
+        await played;
+      } finally {
+        playbackOver();
+      }
+      await fetched;
     }
   } catch (error) {
     if (live()) alertInline(`Could not speak the answer: ${error.message}`);
   } finally {
     if (face) AxiomSam.endReply(face);
-    if (live()) { voice.speaking = false; $("stop-speaking").hidden = true; AxiomSam.caption("", ""); AxiomSam.setMode("idle"); }
+    revealAnswers();
+    if (live()) { voice.speaking = false; $("stop-speaking").hidden = true; AxiomSam.caption("", ""); AxiomSam.setMode("idle"); AxiomSam.report(); }
   }
 }
 
@@ -1837,7 +2123,7 @@ function speak(text) {
 }
 // Stop speaking: in conversation mode the rest of this answer is also not spoken.
 function hushAnswer() {
-  if (convo.on && state.runId) convo.cutRun = state.runId;
+  if (state.runId) convo.cutRun = state.runId;
   stopSpeaking();
 }
 $("stop-speaking").addEventListener("click", hushAnswer);
@@ -1858,8 +2144,8 @@ $("speak-toggle").addEventListener("click", async () => {
   } catch (error) { alertInline(error.message); }
 });
 
-const VOICE_TEXT_FIELDS = ["voice_stt_path", "voice_stt_model", "voice_language", "voice_piper_path", "voice_piper_model", "voice_indonesian_model", "voice_kokoro_model", "voice_kokoro_voices", "voice_kokoro_voice", "voice_voicea_python", "voice_voicea_folder", "voice_voicea_speaker"];
-const VOICE_CHECK_FIELDS = ["voice_stt_gpu", "voice_auto_send", "voice_speak_replies", "voice_barge_in", "voice_voicea_gpu", "voice_fast_stt"];
+const VOICE_TEXT_FIELDS = ["voice_stt_path", "voice_stt_model", "voice_language", "voice_piper_path", "voice_piper_model", "voice_indonesian_model", "voice_kokoro_model", "voice_kokoro_voices", "voice_kokoro_voice", "voice_voicea_python", "voice_voicea_folder", "voice_voicea_speaker", "voice_turn_model", "voice_talkover_model"];
+const VOICE_CHECK_FIELDS = ["voice_stt_gpu", "voice_auto_send", "voice_speak_replies", "voice_barge_in", "voice_voicea_gpu", "voice_fast_stt", "voice_smart_turn", "voice_smart_talkover"];
 
 function fillSystemVoices(selected) {
   const select = $("voice_system_voice");
@@ -1958,6 +2244,46 @@ $("avatar-remove").addEventListener("click", async () => {
 });
 loadAvatarPicture();
 
+// Her full-body picture, for the full body switch in her panel.
+async function loadBodyPicture() {
+  try { const result = await api("GET", "/api/avatar/fullbody"); AxiomSam.setFigure(result.picture); } catch (error) { /* shoulders up only */ }
+  await loadBodyClips();
+}
+const CLIP_NAMES = { idle: "standing", shift: "standing shift", work: "working", work2: "working 2", work3: "working 3", work4: "working 4", sit: "sitting", "sit-shift": "sitting shift", talk: "talking", explain: "explaining", emphasis: "stressing", question: "asking", concern: "worried", warm: "greeting", count: "listing" };
+async function loadBodyClips(names) {
+  try {
+    const clips = names || (await api("GET", "/api/avatar/clips")).clips;
+    $("avatar-clips").textContent = clips.length ? `Clips: ${clips.map((name) => CLIP_NAMES[name]).join(", ")}` : "No clips yet: the still picture is shown.";
+    let pose = state.data?.settings?.avatar_body_pose;
+    if (!pose) { try { pose = (await api("GET", "/api/state")).settings?.avatar_body_pose; } catch (error) { pose = "stand"; } }
+    await AxiomSam.setClips(clips, pose);
+  } catch (error) { /* the still picture stays */ }
+}
+$("avatar-clip-use").addEventListener("click", async () => {
+  $("avatar-error").textContent = "";
+  try { const result = await api("POST", `/api/avatar/clips/${$("avatar-clip-name").value}`, { path: $("avatar-clip-path").value }); $("avatar-clip-path").value = ""; await loadBodyClips(result.clips); }
+  catch (error) { $("avatar-error").textContent = error.message; }
+});
+$("avatar-clip-remove").addEventListener("click", async () => {
+  $("avatar-error").textContent = "";
+  try { const result = await api("DELETE", `/api/avatar/clips/${$("avatar-clip-name").value}`); await loadBodyClips(result.clips); }
+  catch (error) { $("avatar-error").textContent = error.message; }
+});
+$("avatar_body_pose").addEventListener("change", async () => {
+  $("avatar-error").textContent = "";
+  try { await api("POST", "/api/settings", { avatar_body_pose: $("avatar_body_pose").value }); await refresh(); await loadBodyClips(); }
+  catch (error) { $("avatar-error").textContent = error.message; }
+});
+$("avatar-body-use").addEventListener("click", async () => {
+  $("avatar-error").textContent = "";
+  try { const result = await api("POST", "/api/avatar/fullbody", { path: $("avatar-body-path").value }); AxiomSam.setFigure(result.picture); $("avatar-body-path").value = ""; }
+  catch (error) { $("avatar-error").textContent = error.message; }
+});
+$("avatar-body-remove").addEventListener("click", async () => {
+  $("avatar-error").textContent = "";
+  try { await api("DELETE", "/api/avatar/fullbody"); AxiomSam.setFigure(null); } catch (error) { $("avatar-error").textContent = error.message; }
+});
+
 // ---- Sam: the live face panel and the conversation stage ---------------------------
 // Conversation mode shows Sam big, over the chat, when her live face is on.
 function showStage(on) {
@@ -1981,11 +2307,13 @@ function fillFaceSettings() {
   const settings = state.data?.settings || {};
   $("avatar_face").checked = Boolean(settings.avatar_face);
   $("avatar_face_runtime").value = settings.avatar_face_runtime || "";
+  $("avatar_face_moods").value = String(settings.avatar_face_moods ?? 0.5);
+  $("avatar_body_pose").value = settings.avatar_body_pose === "sit" ? "sit" : "stand";
 }
 $("face-save").addEventListener("click", async () => {
   $("face-error").textContent = "";
   try {
-    await api("POST", "/api/settings", { avatar_face: $("avatar_face").checked, avatar_face_runtime: $("avatar_face_runtime").value.trim() });
+    await api("POST", "/api/settings", { avatar_face: $("avatar_face").checked, avatar_face_runtime: $("avatar_face_runtime").value.trim(), avatar_face_moods: Number($("avatar_face_moods").value) });
     if (!$("avatar_face").checked) await api("POST", "/api/face/stop");
     await refresh();
     $("face-status").textContent = $("avatar_face").checked ? "Saved. Sam is waking up (about half a minute)." : "Saved. Live face off.";
@@ -1994,6 +2322,9 @@ $("face-save").addEventListener("click", async () => {
 });
 $("open-settings").addEventListener("click", fillFaceSettings);
 AxiomSam.mount();
+// She keeps working until her voice actually starts, not just until the answer is written.
+AxiomSam.workingWhen(() => avatarMode() === "thinking" || (voice.speaking && !voice.playingSince));
+loadBodyPicture();
 // ---- kids' safe mode (see guard.py) -------------------------------------------------
 // Locked: only safe chats show, and the owner's tools are hidden. The server enforces
 // all of it; this only keeps the page tidy and offers the PIN box.
@@ -2058,6 +2389,20 @@ for (const id of ["open-settings", "open-memory", "open-extensions", "open-voice
     askUnlock();
   }, { capture: true });
 }
+
+// ---- her terminal: a window with the commands you allowed, live (terminal.html) -------
+$("open-terminal").addEventListener("click", () => {
+  if (window.pywebview?.api?.open_terminal) window.pywebview.api.open_terminal();
+  else window.open("/terminal.html", "axiom-terminal", "width=820,height=460");
+});
+
+// ---- assist mode: a small window beside your work (assist.html) ----------------------
+$("open-assist").addEventListener("click", async () => {
+  stopConversation();  // only one window listens at a time
+  stopSpeaking();
+  if (window.pywebview?.api?.open_assist) await window.pywebview.api.open_assist(state.data?.settings?.assist_side || "right");
+  else window.open("/assist.html", "axiom-assist", "width=360,height=600");
+});
 
 // ---- tool rail, chat search and shortcuts ------------------------------------------
 // The rail on the far left switches the list column between Chats, Folders and Jobs, and

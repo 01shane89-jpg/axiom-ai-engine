@@ -1,6 +1,6 @@
 """The local web server behind the app window.
 
-It listens only on 127.0.0.1. Every API call must carry the random session token that
+It listens only on 127.0.0.1 (phones use the separate door.py). Every API call must carry the random session token that
 is written into the page when it loads, and the Host header must be this server, so
 other web pages open in a browser can't drive the app.
 """
@@ -25,30 +25,41 @@ from typing import Any, Callable
 from urllib.parse import parse_qs, urlsplit
 
 from . import APP_NAME, __version__
-from .agents import AgentTeam, Run, lead_system, memory_block, rules_block, run_turn
+from .agents import SCREEN_STEPS, AgentTeam, DraftStream, Run, lead_system, memory_block, rules_block, run_turn
 from .brain import FileIndex
 from .audit import AuditLog
 from .commands import CommandRunner
 from .config import SettingsError, SettingsStore
+from .computer import Computer
+from .desktop import DesktopError, clean_url, open_desktop
 from .engine import EngineError, EngineManager, list_external_models
+from .door import Door
 from .folders import FileTools, FolderError, FolderRegistry
 from .avatar import AvatarError, AvatarStore
-from .face_live import FaceError, LiveFace
+from .face_live import FaceError, LiveFace, gesture_for, mood_for
 from .claude_line import ClaudeLine
 from .guard import Guard, GuardError, safe_reply
+from .people import People
 from .remote import FallbackClient, ModelKey, RemoteModel
+from .other_computer import OtherComputer, PairingCode
 from .prefsync import PrefSync
 from .gpustat import local_gpus, remote_gpus, report_url
+from .sealed_net import NetError
+from .sealed_vm import SealedBrowser, SealedError
+from .sysinfo import SystemInfo
 from .selfcheck import Hooks, OverlaySkills, SelfCheck
 from .hardware import detect
 from .jobs import GpuArbiter, Handler, JobError, JobQueue
 from .llm import ChatClient, LLMError
 from .plugins import PluginBroker, PluginError
+from .courses import COURSE_LINK, CourseDesk, CourseError, courses_line
 from .skills import SkillError, SkillLibrary
 from .models import ModelError, ModelLibrary, default_search_folders, find_gguf_files, find_llama_server
 from .evals import EvalError, EvalRunner, EvalCase, load_tests
 from .store import CHAT_FLAGS, ConversationStore, MemoryStore, ProjectStore, read_rules
-from .voice import KOKORO_NAME, MAX_AUDIO_BYTES, SpeechToText, TextToSpeech, VoiceError, describe_kokoro_voice, kokoro_available, silent_wav, speech_chunks
+from .talkover import MAX_TALK_BYTES, TalkOverDetector
+from .turn import MAX_TURN_BYTES, TurnDetector
+from .voice import KOKORO_NAME, MAX_AUDIO_BYTES, SpeechToText, TextToSpeech, VoiceError, describe_kokoro_voice, kokoro_available, settle_language, silent_wav, speech_chunks, SURE_LANGUAGE
 
 MAX_BODY_BYTES = 2 * 1024 * 1024
 STATIC_FILES = {
@@ -57,7 +68,17 @@ STATIC_FILES = {
     "/vad.js": ("vad.js", "text/javascript; charset=utf-8"),
     "/avatar.js": ("avatar.js", "text/javascript; charset=utf-8"),
     "/claude.js": ("claude.js", "text/javascript; charset=utf-8"),
+    "/courses.js": ("courses.js", "text/javascript; charset=utf-8"),
+    "/sealed.js": ("sealed.js", "text/javascript; charset=utf-8"),
+    "/people.js": ("people.js", "text/javascript; charset=utf-8"),
     "/sam.js": ("sam.js", "text/javascript; charset=utf-8"),
+    "/assist.html": ("assist.html", "text/html; charset=utf-8"),
+    "/assist.js": ("assist.js", "text/javascript; charset=utf-8"),
+    "/assist_core.js": ("assist_core.js", "text/javascript; charset=utf-8"),
+    "/terminal.html": ("terminal.html", "text/html; charset=utf-8"),
+    "/terminal.js": ("terminal.js", "text/javascript; charset=utf-8"),
+    "/terminal.css": ("terminal.css", "text/css; charset=utf-8"),
+    "/assist.css": ("assist.css", "text/css; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
     "/logo.png": ("logo.png", "image/png"),
     "/plex-sans.woff2": ("plex-sans.woff2", "font/woff2"),
@@ -84,7 +105,10 @@ class RawResponse:
 # otherwise safe mode would never lock again on its own.
 BACKGROUND_ROUTES = {"/api/claude-line/messages"}
 
-RAW_UPLOAD_ROUTES = {"/api/voice/transcribe": ("audio/wav", MAX_AUDIO_BYTES)}
+RAW_UPLOAD_ROUTES = {"/api/voice/transcribe": ("audio/wav", MAX_AUDIO_BYTES), "/api/voice/turn": ("audio/wav", MAX_TURN_BYTES), "/api/voice/talkover": ("application/octet-stream", MAX_TALK_BYTES)}
+
+
+PRIVATE_KEEP_SECONDS = 15 * 60
 
 
 class ApiError(Exception):
@@ -117,11 +141,14 @@ LOCKED_ROUTES: list[tuple[str, re.Pattern[str], str]] = [
         ("POST", "/api/guard/unlock", ""),
         ("POST", "/api/guard/lock", ""),
         ("GET", "/api/avatar", ""),
+        ("GET", "/api/avatar/fullbody", ""),
+        ("GET", "/api/avatar/mouths", ""),
+        ("GET", "/api/avatar/clips(/(idle|shift|work|work2|work3|work4|sit|sit-shift|talk|explain|emphasis|question|concern|warm|count))?", ""),
         ("GET", "/api/face/(status|still|idle|frames)", ""),
         ("POST", "/api/face/(start|begin|end|cancel|clock)", ""),
         ("POST", "/api/engine/start", ""),
         ("GET", "/api/voice/(status|voices)", ""),
-        ("POST", "/api/voice/(transcribe|warm|stop|speak)", ""),
+        ("POST", "/api/voice/(transcribe|turn|talkover|warm|stop|speak)", ""),
         ("POST", "/api/conversations", ""),
         ("GET", "/api/conversations/(?P<conversation_id>c[0-9a-f]{12})", "chat"),
         ("POST", "/api/conversations/(?P<conversation_id>c[0-9a-f]{12})", "chat"),
@@ -137,7 +164,8 @@ class Services:
         self.home = home
         self.settings = SettingsStore(home)
         vault = lambda: self.settings.load().get("memory_vault") or ""  # noqa: E731
-        self.folders = FolderRegistry(home, vault)
+        self.pairing_code = PairingCode(home)
+        self.folders = FolderRegistry(home, vault, Computer(self.settings.load, [Path(__file__).resolve().parents[2], home]), OtherComputer(self.settings.load, self.pairing_code, lambda: self.guard.locked()))
         self.files = FileTools(self.folders, home / "backups")
         self.commands = CommandRunner(self.files)
         self.audit = AuditLog(home)
@@ -145,26 +173,37 @@ class Services:
         self.face = LiveFace(home)
         self.conversations = ConversationStore(home)
         self.guard = Guard(home)
+        self.sealed = SealedBrowser(home, self.settings.load, self.guard.locked, self.audit.record)
+        self.desktop = open_desktop(locked=self.guard.locked, settings=self.settings.load, own_profile=str((home / "own-browser").resolve()), sealed=self.sealed)
+        self.desktop.guard_own()
         self.claude = ClaudeLine(home, self.guard.locked)
         self.projects = ProjectStore(home)
         self.memory = MemoryStore(home, vault)
         self.brain = FileIndex(home, self.folders, vault)
         self.library = ModelLibrary(home)
         self.skills = SkillLibrary(home)
+        self.courses = CourseDesk(home)
         self.plugins = PluginBroker(home)
         self.engine = EngineManager(home, self.library)
         self.model_key = ModelKey(home)
         self.engine.key = self.model_key.get
         self.remote = RemoteModel(self.settings.load, self.model_key)
         self.remote.on_check = self._remote_checked
+        self.private_until = float("-inf")  # until then this computer's model stays loaded for a private chat
         self.parked_for_remote = False  # this computer's model was unloaded for the other's
         self.stt = SpeechToText(home)
+        self.turn = TurnDetector()
+        self.talkover = TalkOverDetector()
         self.tts = TextToSpeech(home)
         self.arbiter = GpuArbiter(self._yield_gpu, self.engine.resume_after_gpu)
         self.jobs = JobQueue(home, self.arbiter, job_handlers)
         self.evals = EvalRunner(home)
         self.runs: dict[str, Run] = {}
         self.active_by_conversation: dict[str, str] = {}
+        # Spoken language per chat (whisper code), and the one heard for the next spoken turn.
+        self.spoken_language: dict[str, str] = {}
+        self.turn_language: dict[str, str | None] = {}
+        self.speaking_language: str | None = None  # of the latest spoken turn: picks the voice that reads it
         self._lock = threading.Lock()
         self._hardware: dict[str, Any] | None = None
         self.switching: dict[str, str] = {}
@@ -175,6 +214,7 @@ class Services:
         # settings.json) is picked up within 30 s, without reopening Sam. With no address it
         # only reads settings; it never touches the network.
         self.remote.start()
+        self.folders.other.start()
         self.last_activity = 0.0  # time.monotonic() of the person's last chat or voice
         self.selfcheck = SelfCheck(home, Hooks(
             settings=self.settings.load, health=self.health_checks, load_tests=lambda: load_tests(self.tests_folder())[0],
@@ -183,6 +223,20 @@ class Services:
             can_run=self.idle_for_self_check, audit=self.audit.record))
         self.selfcheck.start_schedule()
         self.prefsync = PrefSync(home, self.settings, self.audit.record)
+        self.system_info = SystemInfo()
+        self.people = People(home)
+        self.door = Door(self)  # shut until app.py opens it, and then only if it is switched on
+
+    def stop_work(self, wait: float = 5.0) -> None:
+        """The app is closing: end every answer and what it started, so no command or scan
+        carries on with no window and no Stop button."""
+        for run in list(self.runs.values()):
+            run.stop.set()
+        self.door.close()
+        self.commands.terminal.close()
+        until = time.monotonic() + wait
+        while time.monotonic() < until and (self.commands.terminal.since(0)["running"] or any(not run.done for run in list(self.runs.values()))):
+            time.sleep(0.05)
 
     def model_client(self, settings: dict[str, Any]) -> Any:
         """The model to chat with: the other computer's when it is up (falling back to this
@@ -198,13 +252,26 @@ class Services:
             return FallbackClient(primary, local, self.remote.mark_down)
         return self.client_factory(self.engine.base_url, self.engine.model_name or "local", settings)
 
+    def private_client(self, settings: dict[str, Any]) -> Any:
+        """This computer's own model, for chats that must not leave it. Loads it when it was
+        put away for the other computer's, and keeps it for a while."""
+        self.private_until = time.monotonic() + PRIVATE_KEEP_SECONDS
+        self.parked_for_remote = False
+        self.engine.start(settings)
+        deadline = time.monotonic() + 180
+        while self.engine.status()["state"] == "starting" and time.monotonic() < deadline:
+            time.sleep(0.25)
+        if self.engine.status()["state"] != "ready":
+            raise LLMError("this chat stays on this computer, and this computer's own model isn't running. " + (self.engine.status().get("error") or "Start it in Settings."))
+        return self.client_factory(self.engine.base_url, self.engine.model_name or "local", settings)
+
     def _remote_checked(self, state: str) -> None:
         """Free this computer's graphics card while the other computer answers, and load
         this computer's model again when that one is away."""
         settings = self.settings.load()
         if state == "up":
-            busy = any(not run.done for run in list(self.runs.values())) or self.evals.busy()
-            if (settings.get("remote_frees_gpu") and self.engine.mode == "managed" and not busy
+            busy = self.answering() or self.evals.busy()
+            if (settings.get("remote_frees_gpu") and self.engine.mode == "managed" and not busy and time.monotonic() > self.private_until
                     and self.engine.status()["state"] in ("starting", "ready")):
                 self.engine.stop()
                 self.parked_for_remote = True
@@ -231,6 +298,23 @@ class Services:
             time.sleep(0.25)
         return False
 
+    def answering(self) -> bool:
+        return any(not run.done for run in list(self.runs.values())) or self.door.answering()
+
+    def member_model(self) -> tuple[Any, dict[str, Any]]:
+        """The model for someone the owner added (door.py): the client and the settings it needs."""
+        self.check_ready()
+        self.last_activity = time.monotonic()
+        self.selfcheck.give_way()
+        settings = self.settings.load()
+        return self.model_client(settings), settings
+
+    def check_ready(self) -> None:
+        if self.engine.status()["state"] == "paused" and not self.remote.up():
+            raise ApiError(409, "The graphics card is busy with a job (see Jobs). Chat comes back when it finishes.")
+        if not self.chat_ready():
+            raise ApiError(409, "Start the engine first (top right).")
+
     def chat_ready(self) -> bool:
         return self.remote.up() or self.engine.status()["state"] == "ready"
 
@@ -248,10 +332,17 @@ class Services:
     def instructions(self, conversation_id: str = "") -> str:
         """Rules plus remembered facts, added to the lead's instructions on every turn."""
         chat = self.conversations.memory(conversation_id) if conversation_id else ""
-        return rules_block(self.rules()) + memory_block(self.memory.load(), chat)
+        return rules_block(self.rules()) + memory_block(self.memory.load(), chat) + courses_line(self.courses.load()[0])
 
-    def make_team(self, client: ChatClient, settings: dict[str, Any], remember: Callable[[str, str], str] | None, *, read_only: bool = False, skills: Any = None) -> AgentTeam:
-        return AgentTeam(client=client, folders=self.folders, files=self.files, commands=self.commands, audit=self.audit, settings=settings, skills=skills or self.skills, plugins=self.plugins, remember=remember, brain=self.brain, read_only=read_only, claude=self.claude, gpu=self.gpu_report)
+    def make_team(self, client: ChatClient, settings: dict[str, Any], remember: Callable[[str, str], str] | None, *, read_only: bool = False, skills: Any = None, assist: bool = False, screen: bool = True) -> AgentTeam:
+        return AgentTeam(client=client, folders=self.folders, files=self.files, commands=self.commands, audit=self.audit, settings=settings, skills=skills or self.skills, plugins=self.plugins, remember=remember, brain=self.brain, read_only=read_only, claude=self.claude, desktop=self.desktop if assist else None, private_client=lambda: self.private_client(settings),
+                         computer=self.desktop if screen and not read_only else None, system=self.system_report, gpu=self.gpu_report)
+
+    def system_report(self, view: str, name: str = "") -> dict[str, Any]:
+        """Sam's read-only look at this computer, plus the link to the other computer's model."""
+        if view == "other_computer":
+            return self.remote.diagnose()
+        return self.system_info.report(view, name)
 
     def gpu_report(self) -> dict[str, Any]:
         """Read-only: load, memory and temperature here and on the other computer."""
@@ -293,7 +384,7 @@ class Services:
             return "a job is using the graphics card"
         if self.face.status().get("state") in ("loading", "ready"):
             return "her face is on (it uses the graphics card)"
-        if any(not run.done for run in list(self.runs.values())):
+        if self.answering():
             return "a chat is answering"
         if self.last_activity and time.monotonic() - self.last_activity < 20 * 60:
             return "used in the last 20 minutes"
@@ -391,7 +482,7 @@ class Services:
         run = Run("test")
         run.request_approval = lambda request, agent: "deny"  # type: ignore[method-assign]
         passages = self.context_for(team, settings, case.task)
-        worker = threading.Thread(target=run_turn, args=(team, run, [], case.task, lambda finished, history: None), kwargs={"memory": self.instructions(), "passages": passages, "skills": self.skills_for(case.task, skill_override)}, daemon=True)
+        worker = threading.Thread(target=run_turn, args=(team, run, [], case.task, lambda finished, history: None), kwargs={"memory": self.instructions(), "passages": passages, "skills": self.skills_for(case.task, skill_override), "exact_note": self.skills.exact_note(case.task)}, daemon=True)
         worker.start()
         while worker.is_alive():
             if stop.is_set():
@@ -474,6 +565,7 @@ class Services:
             "guard": self.guard.status(),
             "remote_model": self.remote.status(),
             "model_key_set": self.model_key.is_set(),
+            "other_computer": self.folders.other.status(),
             "prefsync": self.prefsync.status(),
             "app": APP_NAME,
             "version": __version__,
@@ -564,28 +656,36 @@ class Services:
         except (ModelError, SettingsError, OSError) as error:
             self.switching = {"state": "failed", "name": self.switching.get("name", ""), "stage": "", "error": str(error)}
 
-    def start_chat(self, conversation_id: str, text: str, *, voice: bool = False) -> Run:
+    def start_chat(self, conversation_id: str, text: str, *, voice: bool = False, assist: bool = False, away: bool = False) -> Run:
+        """away: the owner, signed in on another device (door.py). Kids' safe mode locks this
+        computer's window, not the owner's phone. The screen, network scans and recordings
+        are left out: those need the person at the computer."""
         text = str(text or "").strip()
         if not text:
             raise ApiError(400, "Type a message first.")
         if len(text) > 100_000:
             raise ApiError(400, "That message is too long.")
         conversation = self.conversations.get(conversation_id)
-        if self.engine.status()["state"] == "paused" and not self.remote.up():
-            raise ApiError(409, "The graphics card is busy with a job (see Jobs). Chat comes back when it finishes.")
-        if not self.chat_ready():
-            raise ApiError(409, "Start the engine first (top right).")
+        if not conversation.get("safe") and not self.guard.locked():
+            # A course runs on its written text: it needs the model only for questions.
+            taught = self._course_turn(conversation, text, voice)
+            if taught is not None:
+                return taught
+        self.check_ready()
         settings = self.settings.load()
         safe = bool(conversation.get("safe"))
         self.last_activity = time.monotonic()
         self.selfcheck.give_way()
-        if self.guard.locked() and not safe:
+        if self.guard.locked() and not safe and not away:
             raise ApiError(423, "Ask a grown-up to unlock Sam for this chat.")
         with self._lock:
             active = self.active_by_conversation.get(conversation_id)
             if active and not self.runs[active].done:
                 raise ApiError(409, "This chat is still working. Wait for it or press Stop.")
             run = Run(conversation_id)
+            run.private = bool(conversation.get("private"))
+            run.packets = bool(conversation.get("packets"))
+            run.away = away
             self.runs[run.id] = run
             self.active_by_conversation[conversation_id] = run.id
         client = self.model_client(settings)
@@ -597,20 +697,107 @@ class Services:
             self.audit.record("memory_added", run_id=run.id, conversation_id=conversation_id, scope=scope, chars=len(fact))
             return saved
 
-        team = self.make_team(client, settings, remember)
+        if assist:
+            # Working an app takes a look and a check around every click.
+            settings = {**settings, "max_steps_per_turn": max(SCREEN_STEPS, settings["max_steps_per_turn"])}
+        if away:
+            settings = {**settings, "network_scan": False, "wireshark": False}
+        team = self.make_team(client, settings, remember, assist=assist and not away and self.desktop.available, screen=not away)
         memory = self.instructions(conversation_id)
         passages = self.context_for(team, settings, text)
-        self.audit.record("turn_started", run_id=run.id, conversation_id=conversation_id, chars=len(text), voice=voice)
+        self.audit.record("turn_started", run_id=run.id, conversation_id=conversation_id, chars=len(text), voice=voice, assist=assist, away=away)
 
         def on_done(finished: Run, history: list[dict[str, Any]]) -> None:
             steps = [event for event in finished.events if event["type"] in ("step", "note", "tasks", "helper_started", "helper_finished", "approval_needed", "approval_answered", "error")]
             turn = {"run_id": finished.id, "user": text, "final": finished.final, "events": steps}
-            self.conversations.save_turn(conversation_id, turn, _compact_history(history))
+            self.conversations.save_turn(conversation_id, turn, _compact_history(history), private=finished.private, packets=finished.packets)
             self.audit.record("turn_finished", run_id=finished.id, conversation_id=conversation_id, stopped=finished.stop.is_set())
 
-        thread = threading.Thread(target=run_turn, args=(team, run, list(conversation.get("history") or []), text, on_done), kwargs={"voice": voice, "memory": memory, "passages": passages, "skills": self.skills_for(text)}, daemon=True)
+        language = self.turn_language.pop(conversation_id, None) if voice else None
+        if voice:
+            self.speaking_language = language or self.spoken_language.get(conversation_id)
+        thread = threading.Thread(target=run_turn, args=(team, run, list(conversation.get("history") or []), text, on_done), kwargs={"voice": voice, "memory": memory, "passages": passages, "skills": self.skills_for(text), "language": language, "exact_note": self.skills.exact_note(text, [str(item.get("content") or "") for item in conversation.get("history") or [] if item.get("role") == "user"]), "quote_check": self.skills.exact_check(text)}, daemon=True)
         thread.start()
         return run
+
+    def _course_turn(self, conversation: dict[str, Any], text: str, voice: bool) -> Run | None:
+        """One message of a course (courses.py), or None when it isn't one. The model gets no
+        tools, memory, rules, folders or vault here, only the course's own text."""
+        conversation_id = conversation["id"]
+        history = list(conversation.get("history") or [])
+        run = Run(conversation_id)
+        with self._lock:
+            active = self.active_by_conversation.get(conversation_id)
+            if active and not self.runs[active].done:
+                return None  # start_chat gives the usual "still working" answer
+            settings = self.settings.load()
+            reply = self.courses.handle(conversation.get("course"), text, history, settings.get("assistant_name") or "Sam")
+            if reply is None:
+                return None
+            self.runs[run.id] = run
+            self.active_by_conversation[conversation_id] = run.id
+        run.private = bool(conversation.get("private"))
+        run.packets = bool(conversation.get("packets"))
+        run.asked = text
+        self.last_activity = time.monotonic()
+        self.selfcheck.give_way()
+        if voice:
+            self.speaking_language = self.turn_language.pop(conversation_id, None) or self.spoken_language.get(conversation_id)
+        self.audit.record("turn_started", run_id=run.id, conversation_id=conversation_id, chars=len(text), voice=voice, course=True)
+
+        def work() -> None:
+            run.emit("started")
+            answer = ""
+            try:
+                if reply.ask is not None:
+                    answer = self._course_answer(run, reply.ask, settings) or reply.fallback
+                run.final = "\n\n".join(part for part in (answer, reply.text) if part)
+                if answer:
+                    # The spoken answer follows the drafts, so the last one holds everything.
+                    run.emit("draft", agent="lead", text=run.final)
+                links = sorted(set(COURSE_LINK.findall(reply.text)))
+                if links:  # the course file's own; a link in the model's answer stays plain text
+                    run.emit("links", urls=links)
+                if reply.picture:
+                    run.emit("picture", **reply.picture)
+                if reply.choices:
+                    run.emit("choices", choices=reply.choices)
+                run.emit("final", text=run.final)
+                events = [event for event in run.events if event["type"] in ("links", "picture", "choices")]
+                turn = {"run_id": run.id, "user": text, "final": run.final, "events": events, "course": True}
+                new_history = [*history, {"role": "user", "content": text}, {"role": "assistant", "content": run.final}]
+                self.conversations.save_turn(conversation_id, turn, _compact_history(new_history), course=reply.session)
+                self.audit.record("turn_finished", run_id=run.id, conversation_id=conversation_id, stopped=run.stop.is_set(), course=True)
+            except Exception as error:  # the turn must always end cleanly for the person
+                run.emit("error", text=f"Something went wrong inside the app ({error.__class__.__name__}). Your place in the course is saved.")
+            finally:
+                with run._cond:
+                    run.done = True
+                    run._cond.notify_all()
+                run.emit("done")
+
+        threading.Thread(target=work, name="course-turn", daemon=True).start()
+        return run
+
+    def _course_answer(self, run: Run, messages: list[dict[str, str]], settings: dict[str, Any]) -> str:
+        """The model's answer to a learner, streamed. "" when the model can't answer now."""
+        if not self.chat_ready() or (self.engine.status()["state"] == "paused" and not self.remote.up()):
+            return ""
+        stream = DraftStream(run, "lead")
+
+        def on_text(piece: str) -> None:
+            if run.stop.is_set():
+                raise LLMError("stopped")
+            stream.add(piece)
+
+        try:
+            client = self.private_client(settings) if run.private else self.model_client(settings)
+            return str(client.chat(messages, on_text=on_text).get("content") or "").strip()
+        except LLMError:
+            if run.stop.is_set():
+                return "".join(stream.parts).strip()
+            stream.finish(cleared=True)
+            return ""
 
     def _start_safe_turn(self, run: Run, conversation: dict[str, Any], text: str, client: Any, settings: dict[str, Any], voice: bool) -> Run:
         """Safe mode: no tools, no streaming; the answer is checked before it is shown."""
@@ -623,20 +810,23 @@ class Services:
             answer, how = safe_reply(client, history, text, name=(settings.get("assistant_name") or "Sam"), danger_text=self.guard.danger_text())
             run.final = answer
             run.emit("final", text=answer)
-            with run._cond:
-                run.done = True
-                run._cond.notify_all()
-            run.emit("done")
             turn = {"run_id": run.id, "user": text, "final": answer, "events": [], "safe": how}
             new_history = [*history, {"role": "user", "content": text}, {"role": "assistant", "content": answer}]
-            self.conversations.save_turn(conversation_id, turn, _compact_history(new_history))
-            # Only how the answer was made goes in the log, never the words.
-            self.audit.record("turn_finished", run_id=run.id, conversation_id=conversation_id, safe=how)
+            try:
+                # Saved before "done": the next message may come at once and needs this one.
+                self.conversations.save_turn(conversation_id, turn, _compact_history(new_history))
+                # Only how the answer was made goes in the log, never the words.
+                self.audit.record("turn_finished", run_id=run.id, conversation_id=conversation_id, safe=how)
+            finally:
+                with run._cond:
+                    run.done = True
+                    run._cond.notify_all()
+                run.emit("done")
 
         threading.Thread(target=work, name="safe-turn", daemon=True).start()
         return run
 
-    def prime_chat(self, conversation_id: str, *, voice: bool = True) -> threading.Thread | None:
+    def prime_chat(self, conversation_id: str, *, voice: bool = True, assist: bool = False) -> threading.Thread | None:
         """Have the model read this chat's instructions and history now, in the background,
         so the first spoken question only needs its own words read (measured on the
         laptop: first word after 6.5 s cold, 0.08 s with the chat already read)."""
@@ -651,17 +841,18 @@ class Services:
         if self.active_by_conversation.get(conversation_id) and not self.runs[self.active_by_conversation[conversation_id]].done:
             return None
         settings = self.settings.load()
-        client = self.model_client(settings)
-        team = self.make_team(client, settings, lambda fact, scope: "")
+        private = bool(conversation.get("private"))
 
         def work() -> None:
             try:
+                client = self.private_client(settings) if private else self.model_client(settings)
+                team = self.make_team(client, settings, lambda fact, scope: "", assist=assist and self.desktop.available)
                 system = lead_system(team, self.instructions(conversation_id), voice)
                 messages = [{"role": "system", "content": system}, *(conversation.get("history") or []), {"role": "user", "content": "…"}]
                 team._trim(messages)
                 prime = getattr(client, "prime", None)
                 if prime is not None:
-                    prime(messages, team.tools("lead"))
+                    prime(messages, team.tools("lead", private=private, packets=bool(conversation.get("packets"))))
             except Exception:  # a warm-up must never get in the way
                 pass
 
@@ -743,6 +934,11 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
     def get_state(body: dict, query: dict) -> Any:
         return services.state()
 
+    @route("GET", "/api/assist")
+    def assist_status(body: dict, query: dict) -> Any:
+        # Not in LOCKED_ROUTES, and neither is anything assist mode does: locked means off.
+        return services.desktop.status()
+
     @route("GET", "/api/avatar")
     def get_avatar(body: dict, query: dict) -> Any:
         return services.avatar.load()
@@ -761,6 +957,57 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
         services.avatar.remove()
         services.audit.record("avatar_picture_removed")
         return services.avatar.load()
+
+    # Her full-body picture, shown when the Sam panel is switched to full body.
+    @route("GET", "/api/avatar/fullbody")
+    def get_avatar_fullbody(body: dict, query: dict) -> Any:
+        return services.avatar.load("fullbody")
+
+    @route("POST", "/api/avatar/fullbody")
+    def set_avatar_fullbody(body: dict, query: dict) -> Any:
+        try:
+            kind = services.avatar.set_from(str(body.get("path") or ""), "fullbody")
+        except AvatarError as error:
+            raise ApiError(400, str(error)) from error
+        services.audit.record("avatar_fullbody_set", kind=kind)
+        return services.avatar.load("fullbody")
+
+    @route("DELETE", "/api/avatar/fullbody")
+    def remove_avatar_fullbody(body: dict, query: dict) -> Any:
+        services.avatar.remove("fullbody")
+        services.audit.record("avatar_fullbody_removed")
+        return services.avatar.load("fullbody")
+
+    # Her full-body motion clips (idle, talk, sit), played in the panel in full body.
+    @route("GET", "/api/avatar/mouths")
+    def get_avatar_mouths(body: dict, query: dict) -> Any:
+        return {"mouths": services.avatar.mouths()}
+
+    @route("GET", "/api/avatar/clips")
+    def list_avatar_clips(body: dict, query: dict) -> Any:
+        return {"clips": services.avatar.clips()}
+
+    @route("GET", "/api/avatar/clips/(?P<name>idle|shift|work|work2|work3|work4|sit|sit-shift|talk|explain|emphasis|question|concern|warm|count)")
+    def get_avatar_clip(body: dict, query: dict, name: str) -> Any:
+        data = services.avatar.clip(name)
+        if data is None:
+            raise ApiError(404, "No such clip.")
+        return RawResponse(data, "video/mp4")
+
+    @route("POST", "/api/avatar/clips/(?P<name>idle|shift|work|work2|work3|work4|sit|sit-shift|talk|explain|emphasis|question|concern|warm|count)")
+    def set_avatar_clip(body: dict, query: dict, name: str) -> Any:
+        try:
+            services.avatar.set_clip(name, str(body.get("path") or ""))
+        except AvatarError as error:
+            raise ApiError(400, str(error)) from error
+        services.audit.record("avatar_clip_set", clip=name)
+        return {"clips": services.avatar.clips()}
+
+    @route("DELETE", "/api/avatar/clips/(?P<name>idle|shift|work|work2|work3|work4|sit|sit-shift|talk|explain|emphasis|question|concern|warm|count)")
+    def remove_avatar_clip(body: dict, query: dict, name: str) -> Any:
+        services.avatar.remove_clip(name)
+        services.audit.record("avatar_clip_removed", clip=name)
+        return {"clips": services.avatar.clips()}
 
     def face_session(body: dict, query: dict) -> str:
         value = body.get("session") if body else (query.get("session") or [""])[0]
@@ -839,6 +1086,21 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
         face_call(lambda: services.face.clock(session, seconds))
         return {"ok": True}
 
+    @route("POST", "/api/face/report")
+    def face_report(body: dict, query: dict) -> Any:
+        # How well her voice and face kept together in one reply: numbers only, kept in
+        # face-sync.log in the data folder for checking lip sync.
+        session = face_session(body, query)
+        fields = ("speaking", "held", "worstLag", "stalls", "stalledMs")
+        values = {}
+        for name in fields:
+            value = body.get(name, 0)
+            if not isinstance(value, int) or isinstance(value, bool) or not 0 <= value <= 10**7:
+                raise ApiError(400, f"{name} must be a whole number.")
+            values[name] = value
+        services.face.log_sync(session, values)
+        return {"ok": True}
+
     @route("GET", "/api/face/frames")
     def face_frames(body: dict, query: dict) -> Any:
         session = face_session({}, query)
@@ -896,6 +1158,7 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
         if saved.get("remote_model_url"):
             services.remote.start()
         services.remote.recheck()
+        services.folders.other.recheck()
         return saved
 
     @route("GET", "/api/selfcheck")
@@ -937,6 +1200,22 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
         services.remote.recheck()
         return {"model_key_set": services.model_key.is_set()}
 
+    @route("POST", "/api/remote-model/check")
+    def check_remote_model(body: dict, query: dict) -> Any:
+        """Check the other computer now, step by step (cable, model server port, model and key)."""
+        return services.remote.diagnose()
+
+    @route("POST", "/api/pairing-code")
+    def post_pairing_code(body: dict, query: dict) -> Any:
+        """Set (or, when empty, forget) the code the helper on the other computer showed. Never sent back or logged."""
+        try:
+            services.pairing_code.set(str(body.get("code") or ""))
+        except ValueError as error:
+            raise ApiError(400, str(error)) from error
+        services.audit.record("pairing_code_set", on=services.pairing_code.is_set())
+        services.folders.other.recheck()
+        return {"code_set": services.pairing_code.is_set()}
+
     @route("GET", "/api/claude-line")
     def claude_line_status(body: dict, query: dict) -> Any:
         return services.claude.status()
@@ -949,9 +1228,62 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
         services.audit.record("claude_line_set_up", on=status["ready"])
         return status
 
+    @route("GET", "/api/sealed-browser")
+    def sealed_status(body: dict, query: dict) -> Any:
+        return services.sealed.status()
+
+    @route("POST", "/api/sealed-browser/(?P<action>setup|update|remove|cancel|close|open)")
+    def sealed_action(body: dict, query: dict, action: str) -> Any:
+        try:
+            if action == "open":
+                services.sealed.open(clean_url(body.get("url", "")))
+                services.audit.record("sealed_browser", action="open", ok=True)
+            elif action == "close":
+                services.sealed.close()
+                services.audit.record("sealed_browser", action="close", ok=True)
+            elif action == "cancel":
+                services.sealed.cancel()
+            else:
+                services.sealed.begin(action)
+        except (SealedError, NetError, DesktopError) as error:
+            raise ApiError(409, str(error)) from error
+        return services.sealed.status()
+
     @route("GET", "/api/claude-line/messages")
     def claude_line_messages(body: dict, query: dict) -> Any:
         return {"ready": services.claude.ready(), "messages": services.claude.messages()}
+
+    # Phones and other people (door.py). Not in LOCKED_ROUTES, and the door has no such routes:
+    # the list changes only here, in the owner's own window, while it is unlocked.
+    @route("GET", "/api/door")
+    def door_status(body: dict, query: dict) -> Any:
+        return services.door.status()
+
+    @route("POST", "/api/door")
+    def door_set_up(body: dict, query: dict) -> Any:
+        services.people.set_up(on=body.get("on") is True, address=str(body.get("address") or ""))
+        services.door.apply()
+        services.audit.record("door_switched", on=body.get("on") is True)
+        return services.door.status()
+
+    @route("POST", "/api/door/people")
+    def door_add(body: dict, query: dict) -> Any:
+        person, code = services.people.add(body.get("name"), body.get("login"), str(body.get("role") or "member"))
+        services.audit.record("door_person_added", person=person["id"], role=person["role"])
+        return {"code": code, **services.door.status()}
+
+    @route("POST", "/api/door/people/(?P<person_id>u[0-9a-f]{10})/code")
+    def door_new_code(body: dict, query: dict, person_id: str) -> Any:
+        code = services.people.reset(person_id)
+        services.audit.record("door_person_reset", person=person_id)
+        return {"code": code, **services.door.status()}
+
+    @route("DELETE", "/api/door/people/(?P<person_id>u[0-9a-f]{10})")
+    def door_remove(body: dict, query: dict, person_id: str) -> Any:
+        services.people.remove(person_id)
+        services.door.forget(person_id)
+        services.audit.record("door_person_removed", person=person_id)
+        return services.door.status()
 
     @route("POST", "/api/engine/start")
     def engine_start(body: dict, query: dict) -> Any:
@@ -964,6 +1296,42 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
             return {"url": url, "models": list_external_models(url, services.model_key.get())}
         except EngineError as error:
             raise ApiError(400, str(error)) from error
+
+    # ---- courses Sam can teach (courses.py) ----------------------------------------
+    @route("GET", "/api/courses")
+    def courses_list(body: dict, query: dict) -> Any:
+        return services.courses.summary()
+
+    @route("POST", "/api/courses/start")
+    def course_start(body: dict, query: dict) -> Any:
+        """A new chat that teaches this course to this learner, from where they stopped."""
+        try:
+            course = services.courses.course(str(body.get("course") or ""))
+            session = services.courses.begin(course["id"], str(body.get("learner") or ""), str(body.get("lesson") or ""))
+        except CourseError as error:
+            raise ApiError(400, str(error)) from error
+        name = next(learner["name"] for learner in services.courses.learners() if learner["key"] == session["learner"])
+        conversation = services.conversations.create()
+        services.audit.record("course_started", conversation_id=conversation["id"], course=course["id"])
+        return services.conversations.set_course(conversation["id"], session, f"{course['title']}: {name}")
+
+    @route("POST", "/api/courses/sign-off")
+    def course_sign_off(body: dict, query: dict) -> Any:
+        """The owner signs a finished lesson off, from the page. Sam has no way to do this."""
+        try:
+            record = services.courses.sign_off(str(body.get("learner") or ""), str(body.get("course") or ""), str(body.get("lesson") or ""), str(body.get("note") or ""))
+        except CourseError as error:
+            raise ApiError(400, str(error)) from error
+        services.audit.record("course_signed_off", course=str(body.get("course") or ""), lesson=str(body.get("lesson") or ""))
+        return record
+
+    @route("GET", r"/api/courses/(?P<course_id>[a-z0-9][a-z0-9-]{0,39})/pictures/(?P<name>[A-Za-z0-9_-]{1,81}\.(?:png|jpg))")
+    def course_picture(body: dict, query: dict, course_id: str, name: str) -> Any:
+        try:
+            data, kind = services.courses.picture(course_id, name)
+        except CourseError as error:
+            raise ApiError(404, str(error)) from error
+        return RawResponse(data, kind)
 
     @route("GET", "/api/extensions")
     def extensions(body: dict, query: dict) -> Any:
@@ -1147,8 +1515,23 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
 
     @route("POST", "/api/conversations/(?P<conversation_id>c[0-9a-f]{12})/messages")
     def send_message(body: dict, query: dict, conversation_id: str) -> Any:
-        run = services.start_chat(conversation_id, str(body.get("text") or ""), voice=body.get("voice") is True)
+        run = services.start_chat(conversation_id, str(body.get("text") or ""), voice=body.get("voice") is True, assist=body.get("assist") is True)
         return {"run_id": run.id}
+
+    # The terminal window: only to watch and to stop. Commands start from a chat, after Allow.
+    @route("GET", "/api/terminal")
+    def terminal(_body, query):
+        after = (query.get("after") or ["0"])[0]
+        return services.commands.terminal.since(int(after) if after.isdigit() else 0)
+
+    @route("POST", "/api/terminal/stop")
+    def terminal_stop(_body, _query):
+        return {"stopped": services.commands.terminal.stop()}
+
+    @route("POST", "/api/terminal/clear")
+    def terminal_clear(_body, _query):
+        services.commands.terminal.clear()
+        return {"ok": True}
 
     @route("GET", "/api/runs/(?P<run_id>r[0-9a-f]{12})/events")
     def run_events(body: dict, query: dict, run_id: str) -> Any:
@@ -1211,11 +1594,55 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
                     hints = "\n".join(part for part in (hints, services.conversations.memory(chat)) if part)
                 except KeyError:
                     pass
-            result = services.stt.transcribe(body.get("audio") or b"", services.settings.load(), prompt=hints)
+            started = time.monotonic()
+            settings = services.settings.load()
+            audio = body.get("audio") or b""
+            result = services.stt.transcribe(audio, settings, prompt=hints)
+            if chat and str(settings.get("voice_language") or "auto") == "auto":
+                # A chat keeps the language it is spoken in until a clear clip says otherwise; a short,
+                # unsure clip is heard again in that language instead of flipping it.
+                held = services.spoken_language.get(chat)
+                keep, again = settle_language(held, result.get("language"), result.get("language_p"), float(result.get("seconds") or 0))
+                if again:
+                    result = {**services.stt.transcribe(audio, settings, prompt=hints, language=keep), "reheard": True}
+                # "aside" is a word said over her: heard in the chat's language, but no turn of its own.
+                if query.get("aside") != ["1"]:
+                    if keep:
+                        services.spoken_language[chat] = keep
+                    confident = again or (result.get("language_p") or 0) >= SURE_LANGUAGE
+                    services.turn_language[chat] = result.get("language") if confident else None
         except VoiceError as error:
             raise ApiError(400, str(error)) from error
         # Only sizes go in the log: never the recording, never the words.
-        services.audit.record("voice_heard", seconds=result["seconds"], chars=len(result["text"]))
+        services.audit.record("voice_heard", seconds=result["seconds"], chars=len(result["text"]), took_ms=round((time.monotonic() - started) * 1000))
+        return result
+
+    @route("POST", "/api/voice/turn")
+    def voice_turn(body: dict, query: dict) -> Any:
+        """Does what was just said sound finished? Only an opinion; the window decides."""
+        settings = services.settings.load()
+        if not settings["voice_smart_turn"]:
+            raise ApiError(409, "Smart Turn is off.")
+        started = time.monotonic()
+        try:
+            result = services.turn.check(body.get("audio") or b"", settings)
+        except VoiceError as error:
+            raise ApiError(400, str(error)) from error
+        services.audit.record("voice_turn", done=result["done"], chance=result["chance"], took_ms=round((time.monotonic() - started) * 1000))
+        return result
+
+    @route("POST", "/api/voice/talkover")
+    def voice_talkover(body: dict, query: dict) -> Any:
+        """Is someone cutting in on her? Only an opinion; the window decides."""
+        settings = services.settings.load()
+        if not settings["voice_smart_talkover"]:
+            raise ApiError(409, "The talk-over check is off.")
+        try:
+            result = services.talkover.listen(body.get("audio") or b"", settings, start=query.get("start") == ["1"])
+        except VoiceError as error:
+            raise ApiError(400, str(error)) from error
+        if result["stop"]:
+            services.audit.record("voice_talkover", chance=result["chance"])
         return result
 
     @route("POST", "/api/voice/warm")
@@ -1223,6 +1650,14 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
         """Start speech recognition ahead of time, so the first thing said in
         conversation mode is not slowed down by loading the speech model."""
         settings = services.settings.load()
+        if settings["voice_tts"] in ("kokoro", "piper"):
+            # Her own voice too: loading it added 2 to 4 seconds to the first answer.
+            def load_voice() -> None:
+                try:
+                    services.tts.synthesize("Hi.", settings)
+                except VoiceError:
+                    pass  # said when she has something to say
+            threading.Thread(target=load_voice, name="warm-voice", daemon=True).start()
         try:
             services.stt.ensure_started(settings)
             # Tiny transcriptions as well: the first one on a graphics card can take half
@@ -1234,8 +1669,19 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
             raise ApiError(400, str(error)) from error
         conversation_id = str(body.get("conversation_id") or "")
         if conversation_id:
-            services.prime_chat(conversation_id)
-        return services.stt.status()
+            services.prime_chat(conversation_id, assist=body.get("assist") is True)
+        status = dict(services.stt.status())
+        if settings["voice_smart_turn"]:
+            try:
+                services.turn.check(silent_wav(0.6), settings)
+            except VoiceError as error:
+                status["turn_error"] = str(error)  # listening still works, with the ordinary pause
+        if settings["voice_smart_talkover"]:
+            try:
+                services.talkover.listen(bytes(4 * 3200), settings, start=True)
+            except VoiceError as error:
+                status["talkover_error"] = str(error)  # talking over her still works, by loudness
+        return status
 
     @route("POST", "/api/voice/stop")
     def voice_stop(body: dict, query: dict) -> Any:
@@ -1278,21 +1724,27 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
         if face is not None and (not isinstance(face, dict) or not isinstance(face.get("session"), str) or not isinstance(face.get("seq"), int)):
             raise ApiError(400, "face must be {session, seq}.")
         try:
-            audio = services.tts.synthesize(str(body.get("text") or ""), settings)
+            started = time.monotonic()
+            language = str(body.get("language") or services.speaking_language or "")[:3] or None
+            audio = services.tts.synthesize(str(body.get("text") or ""), settings, language)
+            services.audit.record("voice_made", chars=len(str(body.get("text") or "")), took_ms=round((time.monotonic() - started) * 1000))
         except VoiceError as error:
             if face:
                 services.face.skip(face["session"], face["seq"])
             raise ApiError(400, str(error)) from error
+        gesture = {"X-Sam-Gesture": gesture_for(str(body.get("text") or ""))}
         if not face:
-            return RawResponse(audio, "audio/wav")
+            return RawResponse(audio, "audio/wav", gesture)
         # Sam's face: pad the sound to whole video frames and hand it to her, in order.
         # If her face can't take it, the voice still plays.
         try:
-            padded, start, frames = services.face.feed(face["session"], face["seq"], audio)
+            text = str(body.get("text") or "")
+            strength = float(settings.get("avatar_face_moods") or 0)
+            padded, start, frames = services.face.feed(face["session"], face["seq"], audio, mood=mood_for(text) if strength > 0 else "", strength=strength)
         except FaceError:
             services.face.skip(face["session"], face["seq"])
-            return RawResponse(audio, "audio/wav")
-        return RawResponse(padded, "audio/wav", {"X-Face-Start": str(start), "X-Face-Frames": str(frames)})
+            return RawResponse(audio, "audio/wav", gesture)
+        return RawResponse(padded, "audio/wav", {"X-Face-Start": str(start), "X-Face-Frames": str(frames), **gesture})
 
     @route("GET", "/api/jobs")
     def list_jobs(body: dict, query: dict) -> Any:
@@ -1345,7 +1797,7 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
             if method == "GET" and parts.path in STATIC_FILES:
                 name, kind = STATIC_FILES[parts.path]
                 data = resources.files("axiom_ai_engine").joinpath("ui", name).read_bytes()
-                if name == "index.html":
+                if name in ("index.html", "assist.html", "terminal.html"):
                     data = data.replace(b"__AXIOM_TOKEN__", token.encode("ascii"))
                     theme = services.settings.load().get("theme", "light")
                     data = data.replace(b'data-theme="light"', f'data-theme="{theme}"'.encode("ascii"), 1)
@@ -1362,7 +1814,9 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
                 if not services.allowed_while_locked(method, parts.path):
                     self._json(423, {"error": "Sam is locked in safe mode. Ask a grown-up to unlock her.", "locked": True})
                     return
-            elif parts.path not in BACKGROUND_ROUTES:
+            elif parts.path not in BACKGROUND_ROUTES and self.headers.get("X-Axiom-Background") != "1":
+                # Background: the assist window hearing the room. That alone must not keep
+                # the app unlocked after the owner has walked away.
                 services.guard.seen()
             body: dict[str, Any] = {}
             raw = RAW_UPLOAD_ROUTES.get(parts.path) if method == "POST" else None
@@ -1451,5 +1905,6 @@ class AppServer:
     def stop(self) -> None:
         self.services.face.stop()
         self.services.prefsync.stop()
+        self.services.sealed.app_closing()
         self.httpd.shutdown()
         self.httpd.server_close()

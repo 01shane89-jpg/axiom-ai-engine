@@ -14,12 +14,16 @@ from __future__ import annotations
 
 import ipaddress
 import os
+import platform
 import socket
+import subprocess
 import threading
 import time
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlsplit
+
+from .safety import KEEP_HERE
 
 CHECK_SECONDS = 30
 CONNECT_SECONDS = 1.5
@@ -57,6 +61,50 @@ def reachable(url: str, seconds: float = CONNECT_SECONDS) -> bool:
             return True
     except OSError:
         return False
+
+
+def connect(host: str, port: int, seconds: float = CONNECT_SECONDS) -> tuple[str, float]:
+    """Open a connection once: 'open', 'refused' (the computer answered but nothing listens on that
+    port), 'timeout' (no answer at all: asleep, off, cable out, or a firewall or VPN dropping it) or
+    'unreachable' (no route from here). Also the time it took, in milliseconds."""
+    began = time.monotonic()
+    try:
+        with socket.create_connection((host, port), timeout=seconds):
+            outcome = "open"
+    except ConnectionRefusedError:
+        outcome = "refused"
+    except (socket.timeout, TimeoutError):
+        outcome = "timeout"
+    except OSError:
+        outcome = "unreachable"
+    return outcome, round((time.monotonic() - began) * 1000)
+
+
+def own_address_for(host: str) -> str:
+    """This computer's address on the way to host (no packet is sent). Empty if there is no route."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.connect((host, 9))
+            return probe.getsockname()[0]
+    except OSError:
+        return ""
+
+
+def on_cable(host: str, run: Callable[..., Any] = subprocess.run) -> bool | None:
+    """Does the other computer answer at the network-card level (ARP)? True even when its firewall
+    drops everything else, so it tells 'there but blocking' from 'not there'. None if it can't be told.
+    One fixed command with a checked numeric address, read only."""
+    if not private_host(host):
+        return None
+    command = ["arp", "-a", host] if platform.system() == "Windows" else ["ip", "neigh", "show", host]
+    try:
+        out = run(command, capture_output=True, text=True, timeout=3).stdout or ""
+    except (OSError, subprocess.SubprocessError):
+        return None
+    out = out.lower()
+    if host not in out:
+        return False
+    return not any(word in out for word in ("failed", "incomplete", "no entries"))
 
 
 class ModelKey:
@@ -179,9 +227,50 @@ class RemoteModel:
     def up(self) -> bool:
         return self.state == "up" and bool(self.url)
 
+    def diagnose(self, *, cable: Callable[[str], bool | None] = on_cable) -> dict[str, Any]:
+        """Check the other computer now, step by step, in plain words: is it set up, is it on the cable,
+        does its model server answer, does it take the key. Read only. Also updates the background
+        watcher, so chat switches at once."""
+        settings = self._settings()
+        url = str(settings.get("remote_model_url") or "")
+        steps: list[dict[str, Any]] = []
+        if not url:
+            return {"connected": False, "summary": "No other computer is set up (Settings, other computer's model).", "steps": steps}
+        parts = urlsplit(url)
+        host, port = parts.hostname or "", parts.port or 80
+        mine = own_address_for(host)
+        steps.append({"step": "route", "ok": bool(mine), "detail": f"This computer reaches {host} from {mine}." if mine else f"No network route to {host}: the cable or network is not connected here."})
+        seen = cable(host) if mine else None
+        outcome, ms = connect(host, port) if mine else ("unreachable", 0)
+        if outcome == "open":
+            seen = True
+        if seen is not None:
+            steps.append({"step": "cable", "ok": bool(seen), "detail": "The other computer answers on the network." if seen else "Nothing answers at that address: it is asleep, off, or the cable is out."})
+        port_words = {
+            "open": f"Its model server port {port} is open ({ms} ms).",
+            "refused": f"The other computer is there, but nothing listens on port {port}: its model server is not running.",
+            "timeout": f"Port {port} gives no answer. " + ("The computer is on the cable, so either its model server has stopped (Windows then drops the connection instead of refusing it) or a firewall or VPN is blocking it. On the other computer, check the model server is running, then that the VPN allows local network connections and the cable network is Private." if seen else "It is asleep, off, or something blocks it."),
+            "unreachable": f"Port {port} can't be reached from here.",
+        }
+        steps.append({"step": "port", "ok": outcome == "open", "detail": port_words[outcome]})
+        if outcome == "open":
+            state = self.check()  # the real model call, with the key; also updates chat at once
+            steps.append({"step": "model", "ok": state == "up", "detail": f"The model answers: {self.model}." if state == "up" else self.error})
+        else:
+            self.mark_down(port_words[outcome])
+        connected = all(step["ok"] for step in steps)
+        summary = (f"Connected: chat runs on the other computer ({self.model})." if connected
+                   else next(step["detail"] for step in steps if not step["ok"]) + " Until then chat uses this computer's own model.")
+        return {"connected": connected, "address": host, "summary": summary, "steps": steps}
+
     def status(self) -> dict[str, Any]:
         # The address is the person's own setting; the key is never part of this.
         return {"state": self.state, "error": self.error, "model": self.model if self.state == "up" else "", "url": self.url}
+
+
+def must_stay(messages: list[dict[str, Any]]) -> bool:
+    """Does this hold text that may not leave this computer? (See safety.KEEP_HERE.)"""
+    return any(KEEP_HERE in str(item.get("content") or "") for item in messages)
 
 
 class FallbackClient:
@@ -198,6 +287,12 @@ class FallbackClient:
     def chat(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None, on_text: Callable[[str], None] | None = None, **options: Any) -> dict[str, Any]:
         from .llm import LLMError
 
+        if must_stay(messages):  # callers use this computer's model for these; this is the last gate
+            here = self._fallback()
+            if here is None:
+                raise LLMError("this chat stays on this computer, and this computer's own model isn't running.")
+            self.used = "local"
+            return here.chat(messages, tools, on_text, **options)
         streamed = False
 
         def relay(text: str) -> None:
@@ -218,5 +313,5 @@ class FallbackClient:
 
     def prime(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None) -> None:
         prime = getattr(self.primary, "prime", None)
-        if prime is not None:
+        if prime is not None and not must_stay(messages):
             prime(messages, tools)
