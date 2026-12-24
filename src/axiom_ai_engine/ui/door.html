@@ -37,10 +37,17 @@
       <button id="back" class="plain" aria-label="Back to chats">‹ Chats</button>
       <canvas id="chat-swarm" class="swarm small" role="img"></canvas>
       <h2 id="title"></h2>
+      <button id="aloud" class="plain icon" aria-pressed="false" aria-label="Read answers out loud" title="Read answers out loud" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z"/><path class="on" d="M15 9.2a4 4 0 0 1 0 5.6M17.6 6.6a7.6 7.6 0 0 1 0 10.8"/><path class="off" d="M15.5 9.5l5 5m0-5l-5 5"/></svg></button>
       <button id="delete" class="plain" hidden>Delete</button>
     </header>
     <div id="messages" class="messages" aria-live="polite"></div>
+    <div id="talk-bar" class="talk-bar" hidden>
+      <span id="talk-says" role="status"></span>
+      <button id="talk-act" type="button" hidden></button>
+      <button id="talk-end" type="button">End</button>
+    </div>
     <form id="composer">
+      <button id="talk" type="button" class="icon" aria-label="Talk" title="Talk" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3.5" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/></svg></button>
       <textarea id="text" rows="1" maxlength="20000" aria-label="Message"></textarea>
       <button id="send" class="primary">Send</button>
       <button id="stop" type="button" hidden>Stop</button>
@@ -48,6 +55,9 @@
   </main>
 </div>
 <script src="/avatar.js"></script>
+<script src="/vad.js"></script>
+<script src="/assist_core.js"></script>
+<script src="/door_talk.js"></script>
 <script src="/door.js"></script>
 </body>
 </html>

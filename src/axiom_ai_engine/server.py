@@ -59,7 +59,7 @@ from .evals import EvalError, EvalRunner, EvalCase, load_tests
 from .store import CHAT_FLAGS, ConversationStore, MemoryStore, ProjectStore, read_rules
 from .talkover import MAX_TALK_BYTES, TalkOverDetector
 from .turn import MAX_TURN_BYTES, TurnDetector
-from .voice import KOKORO_NAME, MAX_AUDIO_BYTES, SpeechToText, TextToSpeech, VoiceError, describe_kokoro_voice, kokoro_available, settle_language, silent_wav, speech_chunks, SURE_LANGUAGE
+from .voice import KOKORO_NAME, MAX_AUDIO_BYTES, SpeechToText, TextToSpeech, VoiceError, clean_for_speech, describe_kokoro_voice, kokoro_available, settle_language, silent_wav, speech_chunks, SURE_LANGUAGE
 
 MAX_BODY_BYTES = 2 * 1024 * 1024
 STATIC_FILES = {
@@ -203,6 +203,7 @@ class Services:
         # Spoken language per chat (whisper code), and the one heard for the next spoken turn.
         self.spoken_language: dict[str, str] = {}
         self.turn_language: dict[str, str | None] = {}
+        self._warming = threading.Lock()
         self.speaking_language: str | None = None  # of the latest spoken turn: picks the voice that reads it
         self._lock = threading.Lock()
         self._hardware: dict[str, Any] | None = None
@@ -309,6 +310,68 @@ class Services:
         self.selfcheck.give_way()
         settings = self.settings.load()
         return self.model_client(settings), settings
+
+    # ---- speech for the window and for people at the door (door.py) ------------------------
+    def hear(self, audio: bytes, *, hints: str, chat: str, held: dict[str, str], turns: dict[str, str | None], aside: bool = False) -> dict[str, Any]:
+        """Speech to text. held: the language each chat is spoken in; turns: that of its latest turn."""
+        started = time.monotonic()
+        settings = self.settings.load()
+        result = self.stt.transcribe(audio, settings, prompt=hints)
+        if chat and str(settings.get("voice_language") or "auto") == "auto":
+            # A chat keeps the language it is spoken in until a clear clip says otherwise; a short,
+            # unsure clip is heard again in that language instead of flipping it.
+            keep, again = settle_language(held.get(chat), result.get("language"), result.get("language_p"), float(result.get("seconds") or 0))
+            if again:
+                result = {**self.stt.transcribe(audio, settings, prompt=hints, language=keep), "reheard": True}
+            if not aside:
+                if keep:
+                    held[chat] = keep
+                confident = again or (result.get("language_p") or 0) >= SURE_LANGUAGE
+                turns[chat] = result.get("language") if confident else None
+        # Only sizes go in the log: never the recording, never the words.
+        self.audit.record("voice_heard", seconds=result["seconds"], chars=len(result["text"]), took_ms=round((time.monotonic() - started) * 1000))
+        return result
+
+    def speech_ready(self, *, owner: bool) -> dict[str, bool]:
+        """What a device at the door can use. The owner's own (cloned) voice never says a member's words."""
+        settings = self.settings.load()
+        return {"hear": bool(settings["voice_stt_path"] and settings["voice_stt_model"]), "speak": settings["voice_tts"] in (("kokoro", "piper", "voicea") if owner else ("kokoro", "piper"))}
+
+    def hear_away(self, audio: bytes, chat: str, *, hints: str, held: dict[str, str], turns: dict[str, str | None]) -> str:
+        self.last_activity = time.monotonic()
+        self.selfcheck.give_way()
+        return str(self.hear(audio, hints=hints, chat=chat, held=held, turns=turns)["text"])
+
+    def speak_away(self, text: str, language: str | None, *, owner: bool) -> bytes:
+        """A piece of an answer as WAV, or b"" when nothing in it can be said (only code, say)."""
+        if not self.speech_ready(owner=owner)["speak"]:
+            raise VoiceError("No voice for this device.")
+        spoken = clean_for_speech(text)
+        if not spoken:
+            return b""
+        started = time.monotonic()
+        audio = self.tts.synthesize(spoken, self.settings.load(), language)
+        self.audit.record("voice_made", chars=len(spoken), took_ms=round((time.monotonic() - started) * 1000))
+        return audio
+
+    def warm_away(self, *, owner: bool) -> None:
+        """Load speech in the background, so the first thing said from a phone isn't slow."""
+        if not self._warming.acquire(blocking=False):
+            return
+
+        def load() -> None:
+            try:
+                ready, settings = self.speech_ready(owner=owner), self.settings.load()
+                if ready["hear"]:
+                    self.stt.ensure_started(settings)
+                if ready["speak"] and settings["voice_tts"] != "voicea":
+                    self.tts.synthesize("Hi.", settings)
+            except VoiceError:
+                pass  # said when there is something to hear or say
+            finally:
+                self._warming.release()
+
+        threading.Thread(target=load, name="warm-away", daemon=True).start()
 
     def check_ready(self) -> None:
         if self.engine.status()["state"] == "paused" and not self.remote.up():
@@ -669,7 +732,7 @@ class Services:
         conversation = self.conversations.get(conversation_id)
         if not conversation.get("safe") and not self.guard.locked():
             # A course runs on its written text: it needs the model only for questions.
-            taught = self._course_turn(conversation, text, voice)
+            taught = self._course_turn(conversation, text, voice, away)
             if taught is not None:
                 return taught
         self.check_ready()
@@ -719,13 +782,13 @@ class Services:
                 self.audit.record("turn_record", conversation_id=conversation_id, **turn_record(finished, settings["max_steps_per_turn"]))
 
         language = self.turn_language.pop(conversation_id, None) if voice else None
-        if voice:
+        if voice and not away:  # a phone names the chat it speaks for, so the window's voice stays as it is
             self.speaking_language = language or self.spoken_language.get(conversation_id)
         thread = threading.Thread(target=run_turn, args=(team, run, list(conversation.get("history") or []), text, on_done), kwargs={"voice": voice, "memory": memory, "passages": passages, "skills": self.skills_for(text), "language": language, "exact_note": self.skills.exact_note(text, [str(item.get("content") or "") for item in conversation.get("history") or [] if item.get("role") == "user"]), "quote_check": self.skills.exact_check(text)}, daemon=True)
         thread.start()
         return run
 
-    def _course_turn(self, conversation: dict[str, Any], text: str, voice: bool) -> Run | None:
+    def _course_turn(self, conversation: dict[str, Any], text: str, voice: bool, away: bool = False) -> Run | None:
         """One message of a course (courses.py), or None when it isn't one. The model gets no
         tools, memory, rules, folders or vault here, only the course's own text."""
         conversation_id = conversation["id"]
@@ -747,7 +810,9 @@ class Services:
         self.last_activity = time.monotonic()
         self.selfcheck.give_way()
         if voice:
-            self.speaking_language = self.turn_language.pop(conversation_id, None) or self.spoken_language.get(conversation_id)
+            language = self.turn_language.pop(conversation_id, None) or self.spoken_language.get(conversation_id)
+            if not away:
+                self.speaking_language = language
         self.audit.record("turn_started", run_id=run.id, conversation_id=conversation_id, chars=len(text), voice=voice, course=True)
 
         def work() -> None:
@@ -1604,28 +1669,10 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
                     hints = "\n".join(part for part in (hints, services.conversations.memory(chat)) if part)
                 except KeyError:
                     pass
-            started = time.monotonic()
-            settings = services.settings.load()
-            audio = body.get("audio") or b""
-            result = services.stt.transcribe(audio, settings, prompt=hints)
-            if chat and str(settings.get("voice_language") or "auto") == "auto":
-                # A chat keeps the language it is spoken in until a clear clip says otherwise; a short,
-                # unsure clip is heard again in that language instead of flipping it.
-                held = services.spoken_language.get(chat)
-                keep, again = settle_language(held, result.get("language"), result.get("language_p"), float(result.get("seconds") or 0))
-                if again:
-                    result = {**services.stt.transcribe(audio, settings, prompt=hints, language=keep), "reheard": True}
-                # "aside" is a word said over her: heard in the chat's language, but no turn of its own.
-                if query.get("aside") != ["1"]:
-                    if keep:
-                        services.spoken_language[chat] = keep
-                    confident = again or (result.get("language_p") or 0) >= SURE_LANGUAGE
-                    services.turn_language[chat] = result.get("language") if confident else None
+            # "aside" is a word said over her: heard in the chat's language, but no turn of its own.
+            return services.hear(body.get("audio") or b"", hints=hints, chat=chat, held=services.spoken_language, turns=services.turn_language, aside=query.get("aside") == ["1"])
         except VoiceError as error:
             raise ApiError(400, str(error)) from error
-        # Only sizes go in the log: never the recording, never the words.
-        services.audit.record("voice_heard", seconds=result["seconds"], chars=len(result["text"]), took_ms=round((time.monotonic() - started) * 1000))
-        return result
 
     @route("POST", "/api/voice/turn")
     def voice_turn(body: dict, query: dict) -> Any:

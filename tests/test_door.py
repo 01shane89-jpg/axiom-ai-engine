@@ -256,7 +256,7 @@ def test_nothing_from_the_app_window_is_reachable(house):
             path = re.sub(r"\(\?P<\w+>([a-z])?[^)]*\)", lambda match: f"{match[1] or 'x'}000000000000", path).replace("\\\\", "")
             status, _ = phone.call(method, path, {}, **{"X-Axiom-Token": server.token})
             assert status == 404, (method, path)
-    assert len(ROUTES) == 9  # a new route here is a new thing people can reach: think, then change this
+    assert len(ROUTES) == 12  # a new route here is a new thing people can reach: think, then change this
 
 
 def test_member_cannot_answer_an_approval(house, workspace):
@@ -277,7 +277,7 @@ def test_member_desk_holds_no_way_to_the_owners_things(house):
     _, services, _, _, member = house
     desk = services.door.desk(services.people.by_login(MEMBER))
     assert isinstance(desk, MemberDesk)
-    assert set(vars(desk)) == {"person", "store", "runs", "latest", "_ask", "_record", "_lock", "_courses", "_assistant"}
+    assert set(vars(desk)) == {"person", "store", "runs", "latest", "_ask", "_record", "_lock", "_courses", "_assistant", "_speech", "_held", "_turns"}
     assert desk._courses is not services.courses and desk._courses.person["id"] == desk.person["id"]
     assert desk._courses.progress.is_relative_to(services.home / "people" / desk.person["id"])
     assert desk._courses.members() == [] and not desk._courses._desks  # no way to anyone else's
@@ -418,6 +418,138 @@ def test_says_so_when_the_model_is_off(house):
         assert phone.call("GET", "/api/me")[1]["ready"] is False
         chat = phone.call("POST", "/api/chats")[1]["id"]
         assert phone.call("POST", f"/api/chats/{chat}/messages", {"text": "hi"})[0] == 409
+
+
+# ---- talking out loud ---------------------------------------------------------------------------
+@pytest.fixture
+def speech(house, monkeypatch):
+    """The house with speech set up: what it hears, in which language, and what it is asked to say."""
+    server, services, *_ = house
+    services.settings.update({"voice_stt_path": "whisper-server.exe", "voice_stt_model": "ggml.bin", "voice_tts": "kokoro"})
+    log = {"hints": [], "said": [], "heard": {"text": "what is new", "seconds": 1.0, "language": "en", "language_p": 0.98}}
+    monkeypatch.setattr(services.stt, "transcribe", lambda audio, settings, **more: log["hints"].append(more.get("prompt")) or dict(log["heard"]))
+    monkeypatch.setattr(services.tts, "synthesize", lambda text, settings, language=None: log["said"].append((text, language)) or b"RIFF-sound")
+    return (*house, log)
+
+
+def sound(phone, chat, data=b"RIFF-words", **changes):
+    headers = {"Host": ADDRESS, "Tailscale-User-Login": phone.login, "Cookie": phone.cookie, "Origin": f"https://{ADDRESS}", "Content-Type": "audio/wav", **changes}
+    connection = http.client.HTTPConnection("127.0.0.1", phone.services.door.port, timeout=30)
+    connection.request("POST", f"/api/chats/{chat}/hear", body=data, headers=headers)
+    response = connection.getresponse()
+    status, body = response.status, json.loads(response.read())
+    connection.close()
+    return status, body
+
+
+def test_owner_and_member_talk_out_loud(speech):
+    server, services, holder, owner, member, log = speech
+    services.speaking_language = "ja"  # the window's own conversation
+    log["heard"].update(text="apa kabar", language="id")
+    for phone in (owner, member):
+        holder["client"] = ScriptedClient([answer("Baik.")])
+        assert phone.call("GET", "/api/me")[1]["talk"] == {"hear": True, "speak": True}
+        chat = phone.call("POST", "/api/chats")[1]["id"]
+        assert sound(phone, chat) == (200, {"text": "apa kabar"})
+        run_id = phone.call("POST", f"/api/chats/{chat}/messages", {"text": "apa kabar", "spoken": True})[1]["run_id"]
+        assert phone.follow(run_id)[-1]["text"] == "Baik."
+        assert "reply in Indonesian" in holder["client"].calls[0]["messages"][-1]["content"]
+        status, audio = phone.call("POST", f"/api/chats/{chat}/speak", {"text": "**Baik.**"})
+        assert (status, audio, phone.last["Content-Type"]) == (200, b"RIFF-sound", "audio/wav")
+        assert log["said"][-1] == ("Baik.", "id")
+        assert phone.call("GET", f"/api/chats/{chat}")[1]["turns"][0]["user"] == "apa kabar"
+        # Typed next: nothing about speaking.
+        holder["client"] = ScriptedClient([answer("ok")])
+        phone.follow(phone.say(chat, "typed"))
+        assert "Said out loud" not in json.dumps(holder["client"].calls[0]["messages"][-1])
+    assert services.speaking_language == "ja"
+    logged = (services.home / "audit.jsonl").read_text(encoding="utf-8")
+    assert "voice_heard" in logged and "apa kabar" not in logged
+
+
+def test_a_members_words_are_heard_without_the_owners_names(speech):
+    server, _, _, owner, member, log = speech
+    request(server, "POST", "/api/memory", {"text": "- NAME-SECRET"})
+    sound(member, member.call("POST", "/api/chats")[1]["id"])
+    assert log["hints"] == [""]
+    sound(owner, owner.call("POST", "/api/chats")[1]["id"])
+    assert "NAME-SECRET" in log["hints"][-1]
+
+
+def test_nobody_talks_in_someone_elses_chat(speech):
+    _, services, _, owner, member, log = speech
+    mine, theirs = owner.call("POST", "/api/chats")[1]["id"], member.call("POST", "/api/chats")[1]["id"]
+    private = services.conversations.create("x")["id"]
+    services.conversations.save_turn(private, {"user": "x", "final": "y"}, [], private=True)
+    for phone, chat in ((member, mine), (owner, theirs), (owner, private)):
+        assert sound(phone, chat)[0] == 404
+        assert phone.call("POST", f"/api/chats/{chat}/speak", {"text": "hi"})[0] == 404
+    assert sound(owner, mine, Cookie="")[0] == 401
+    assert sound(owner, mine, Origin="https://evil.example")[0] == 403
+    assert sound(owner, mine, **{"Content-Type": "application/json"})[0] == 403
+    assert owner.call("POST", "/api/chats", {}, **{"Content-Type": "audio/wav"})[0] == 403  # sound only where it belongs
+    assert log["hints"] == [] and log["said"] == []
+
+
+def test_the_owners_own_voice_never_speaks_for_a_member(speech):
+    _, services, _, owner, member, log = speech
+    services.settings.update({"voice_tts": "voicea"})
+    assert owner.call("GET", "/api/me")[1]["talk"]["speak"] is True
+    assert member.call("GET", "/api/me")[1]["talk"] == {"hear": True, "speak": False}
+    chat = member.call("POST", "/api/chats")[1]["id"]
+    assert member.call("POST", f"/api/chats/{chat}/speak", {"text": "I agree to pay."})[0] == 503
+    assert log["said"] == []
+
+
+def test_speech_limits_and_problems(speech, monkeypatch):
+    from axiom_ai_engine.voice import VoiceError
+
+    _, services, _, owner, _, log = speech
+    chat = owner.call("POST", "/api/chats")[1]["id"]
+    assert sound(owner, chat, **{"Content-Length": str(50 * 1024 * 1024)})[0] == 413
+    for bad in ("", "x" * 1001):
+        assert owner.call("POST", f"/api/chats/{chat}/speak", {"text": bad})[0] == 400
+    assert owner.call("POST", f"/api/chats/{chat}/speak", {"text": "***"})[0] == 204 and log["said"] == []
+
+    def broken(*args, **more):
+        raise VoiceError("C:\\private\\whisper-server.exe")
+
+    monkeypatch.setattr(services.stt, "transcribe", broken)
+    status, body = sound(owner, chat)
+    assert status == 503 and "private" not in body["error"]
+    services.settings.update({"voice_tts": "system", "voice_stt_model": ""})
+    assert owner.call("GET", "/api/me")[1]["talk"] == {"hear": False, "speak": False}
+
+
+def test_one_recording_at_a_time_for_each_person(speech, monkeypatch):
+    _, services, _, owner, member, log = speech
+    started, go = threading.Event(), threading.Event()
+
+    def slow(audio, settings, **more):
+        started.set()
+        go.wait(20)
+        return dict(log["heard"])
+
+    monkeypatch.setattr(services.stt, "transcribe", slow)
+    chat, results = owner.call("POST", "/api/chats")[1]["id"], []
+    first = threading.Thread(target=lambda: results.append(sound(owner, chat)))
+    first.start()
+    assert started.wait(10)
+    assert sound(owner, chat)[0] == 409
+    second = threading.Thread(target=lambda: results.append(sound(member, member.call("POST", "/api/chats")[1]["id"])))
+    second.start()  # someone else isn't held up by it
+    go.set()
+    first.join(20), second.join(20)
+    assert [status for status, _ in results] == [200, 200]
+
+
+def test_talking_from_the_phone_with_the_window_locked(speech):
+    server, services, holder, owner, _, _ = speech
+    request(server, "POST", "/api/guard/on", {"pin": "4821"})
+    request(server, "POST", "/api/guard/lock", {})
+    chat = owner.call("POST", "/api/chats")[1]["id"]
+    assert owner.call("POST", "/api/talk")[0] == 200 and sound(owner, chat)[0] == 200
+    assert services.guard.locked()
 
 
 # ---- courses for people who sign in ------------------------------------------------------------
