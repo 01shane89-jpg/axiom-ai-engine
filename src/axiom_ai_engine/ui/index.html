@@ -122,9 +122,12 @@
     </section>
     <div id="convo-alert" class="convo-alert" role="alert" hidden></div>
     <form id="composer" class="composer">
+      <ul id="attach-list" class="attach-list" aria-label="Files for this message" hidden></ul>
       <label for="input" class="sr-only">Message</label>
       <textarea id="input" rows="3" placeholder="Ask anything, or tell the team what to build. Enter sends, Shift+Enter for a new line."></textarea>
       <div class="composer-actions">
+        <input id="attach-input" type="file" multiple hidden>
+        <button id="attach" class="ghost attach" type="button" title="Add files for Sam to read: PDF, Word, text, CSV or code. You can also drop them here or paste them."><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M20 11.5l-8.2 8.2a5 5 0 0 1-7.1-7.1l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8"/></svg>Add files</button>
         <span id="composer-hint" class="hint"></span>
         <button id="stop-speaking" class="ghost" type="button" hidden>Stop speaking</button>
         <button id="stop" class="danger" type="button" hidden>Stop</button>
@@ -563,6 +566,7 @@
 <script src="/vad.js"></script>
 <script src="/avatar.js"></script>
 <script src="/sam.js"></script>
+<script src="/attach.js"></script>
 <script src="/companion.js"></script>
 <script src="/app.js"></script>
 <script src="/claude.js"></script>

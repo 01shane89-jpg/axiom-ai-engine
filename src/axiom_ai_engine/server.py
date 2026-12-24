@@ -28,6 +28,7 @@ from . import APP_NAME, __version__
 from .agents import turn_record, SCREEN_STEPS, AgentTeam, DraftStream, Run, lead_system, memory_block, rules_block, run_turn
 from .brain import FileIndex
 from .audit import AuditLog
+from .attachments import MAX_UPLOAD_BYTES, AttachmentStore, clean_name as clean_file_name
 from .closeup import Closeup
 from .commands import CommandRunner
 from .config import SettingsError, SettingsStore
@@ -67,6 +68,7 @@ from .voice import KOKORO_NAME, MAX_AUDIO_BYTES, SpeechToText, TextToSpeech, Voi
 MAX_BODY_BYTES = 2 * 1024 * 1024
 STATIC_FILES = {
     "/": ("index.html", "text/html; charset=utf-8"),
+    "/attach.js": ("attach.js", "text/javascript; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/richtext.js": ("richtext.js", "text/javascript; charset=utf-8"),
     "/vad.js": ("vad.js", "text/javascript; charset=utf-8"),
@@ -112,7 +114,7 @@ class RawResponse:
 # otherwise safe mode would never lock again on its own.
 BACKGROUND_ROUTES = {"/api/claude-line/messages", "/api/room/progress"}
 
-RAW_UPLOAD_ROUTES = {"/api/voice/transcribe": ("audio/wav", MAX_AUDIO_BYTES), "/api/voice/turn": ("audio/wav", MAX_TURN_BYTES), "/api/voice/talkover": ("application/octet-stream", MAX_TALK_BYTES), "/api/avatar/companion": ("application/octet-stream", MAX_UPLOAD)}
+RAW_UPLOAD_ROUTES = {"/api/voice/transcribe": ("audio/wav", MAX_AUDIO_BYTES), "/api/voice/turn": ("audio/wav", MAX_TURN_BYTES), "/api/voice/talkover": ("application/octet-stream", MAX_TALK_BYTES), "/api/attachments": ("application/octet-stream", MAX_UPLOAD_BYTES), "/api/avatar/companion": ("application/octet-stream", MAX_UPLOAD)}
 
 
 PRIVATE_KEEP_SECONDS = 15 * 60
@@ -183,6 +185,8 @@ class Services:
         self.face = LiveFace(home)
         self.closeup = Closeup(home, self.face, say=lambda text: self.tts.synthesize(text, self.settings.load()), quiet=self._unused, record=self.audit.record)
         self.conversations = ConversationStore(home)
+        self.attachments = AttachmentStore(home)
+        self.attachments.sweep(self.conversations.root)
         self.guard = Guard(home)
         self.sealed = SealedBrowser(home, self.settings.load, self.guard.locked, self.audit.record)
         self.desktop = open_desktop(locked=self.guard.locked, settings=self.settings.load, own_profile=str((home / "own-browser").resolve()), sealed=self.sealed, figure=self.companion.clips)
@@ -780,8 +784,9 @@ class Services:
         except (ModelError, SettingsError, OSError) as error:
             self.switching = {"state": "failed", "name": self.switching.get("name", ""), "stage": "", "error": str(error)}
 
-    def start_chat(self, conversation_id: str, text: str, *, voice: bool = False, assist: bool = False, away: bool = False) -> Run:
-        """away: the owner, signed in on another device (door.py). Kids' safe mode locks this
+    def start_chat(self, conversation_id: str, text: str, *, voice: bool = False, assist: bool = False, away: bool = False, files: Any = None) -> Run:
+        """files: ids of files added to this message (attachments.py).
+        away: the owner, signed in on another device (door.py). Kids' safe mode locks this
         computer's window, not the owner's phone. The screen, network scans and recordings
         are left out: those need the person at the computer."""
         text = str(text or "").strip()
@@ -790,7 +795,12 @@ class Services:
         if len(text) > 100_000:
             raise ApiError(400, "That message is too long.")
         conversation = self.conversations.get(conversation_id)
-        if not conversation.get("safe") and not self.guard.locked():
+        added = self.attachments.waiting(files)
+        if added and (conversation.get("safe") or self.guard.locked()):
+            raise ApiError(400, "Files can't be added to a safe mode chat.")
+        if added and conversation.get("course"):
+            raise ApiError(400, "Files can't be added to a course chat. Start a new chat for them.")
+        if not added and not conversation.get("safe") and not self.guard.locked():
             # A course runs on its written text: it needs the model only for questions.
             taught = self._course_turn(conversation, text, voice, away)
             if taught is not None:
@@ -828,12 +838,20 @@ class Services:
             settings = {**settings, "network_scan": False, "wireshark": False}
         team = self.make_team(client, settings, remember, assist=assist and not away and self.desktop.available, screen=not away)
         memory = self.instructions(conversation_id)
-        passages = self.context_for(team, settings, text)
-        self.audit.record("turn_started", run_id=run.id, conversation_id=conversation_id, chars=len(text), voice=voice, assist=assist, away=away)
+        try:
+            self.attachments.send(conversation_id, added)
+            team.attached = self.attachments.of(conversation_id)
+        except OSError as error:
+            run.done = True
+            raise ApiError(500, "The added files could not be saved. Remove them and add them again.") from error
+        passages = [] if added else self.context_for(team, settings, text)  # the added file is what the question is about
+        self.audit.record("turn_started", run_id=run.id, conversation_id=conversation_id, chars=len(text), voice=voice, assist=assist, away=away, files=len(added))
 
         def on_done(finished: Run, history: list[dict[str, Any]]) -> None:
-            steps = [event for event in finished.events if event["type"] in ("step", "note", "tasks", "helper_started", "helper_finished", "approval_needed", "approval_answered", "error")]
+            steps = [event for event in finished.events if event["type"] in ("step", "file_part", "note", "tasks", "helper_started", "helper_finished", "approval_needed", "approval_answered", "error")]
             turn = {"run_id": finished.id, "user": text, "final": finished.final, "events": steps}
+            if added:
+                turn["files"] = [{"name": item["name"], "chars": item["chars"]} for item in added]
             self.conversations.save_turn(conversation_id, turn, _compact_history(history), private=finished.private, packets=finished.packets)
             self.audit.record("turn_finished", run_id=finished.id, conversation_id=conversation_id, stopped=finished.stop.is_set())
             if not finished.private and not finished.packets and not conversation.get("private"):
@@ -844,7 +862,7 @@ class Services:
         language = self.turn_language.pop(conversation_id, None) if voice else None
         if voice and not away:  # a phone names the chat it speaks for, so the window's voice stays as it is
             self.speaking_language = language or self.spoken_language.get(conversation_id)
-        thread = threading.Thread(target=run_turn, args=(team, run, list(conversation.get("history") or []), text, on_done), kwargs={"voice": voice, "memory": memory, "passages": passages, "skills": self.skills_for(text), "language": language, "exact_note": self.skills.exact_note(text, [str(item.get("content") or "") for item in conversation.get("history") or [] if item.get("role") == "user"]), "quote_check": self.skills.exact_check(text)}, daemon=True)
+        thread = threading.Thread(target=run_turn, args=(team, run, list(conversation.get("history") or []), text, on_done), kwargs={"voice": voice, "memory": memory, "passages": passages, "skills": self.skills_for(text), "language": language, "exact_note": self.skills.exact_note(text, [str(item.get("content") or "") for item in conversation.get("history") or [] if item.get("role") == "user"]), "quote_check": self.skills.exact_check(text), "files": [item["id"] for item in added]}, daemon=True)
         thread.start()
         return run
 
@@ -972,6 +990,7 @@ class Services:
             try:
                 client = self.private_client(settings) if private else self.model_client(settings)
                 team = self.make_team(client, settings, lambda fact, scope: "", assist=assist and self.desktop.available)
+                team.attached = self.attachments.of(conversation_id)
                 system = lead_system(team, self.instructions(conversation_id), voice)
                 messages = [{"role": "system", "content": system}, *(conversation.get("history") or []), {"role": "user", "content": "…"}]
                 team._trim(messages)
@@ -1723,8 +1742,24 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
 
     @route("POST", "/api/conversations/(?P<conversation_id>c[0-9a-f]{12})/messages")
     def send_message(body: dict, query: dict, conversation_id: str) -> Any:
-        run = services.start_chat(conversation_id, str(body.get("text") or ""), voice=body.get("voice") is True, assist=body.get("assist") is True)
+        run = services.start_chat(conversation_id, str(body.get("text") or ""), voice=body.get("voice") is True, assist=body.get("assist") is True, files=body.get("files"))
         return {"run_id": run.id}
+
+    @route("POST", "/api/attachments")
+    def add_attachment(body: dict, query: dict) -> Any:
+        """A file for the next message. Only its text is kept, and nothing reads it until it is sent."""
+        name = clean_file_name((query.get("name") or [""])[0])
+        refused = services.folders.computer.secret_name(name)
+        if refused:
+            raise ApiError(400, f"{name}: {refused}")
+        item = services.attachments.add(name, body.get("file") or b"")
+        # Sizes only: never the name, never the words.
+        services.audit.record("file_added", kind=Path(name).suffix.lower()[:10], bytes=len(body.get("file") or b""), chars=item["chars"])
+        return {key: item[key] for key in ("id", "name", "chars", "cut")}
+
+    @route("DELETE", "/api/attachments/(?P<attachment_id>a[0-9a-f]{12})")
+    def remove_attachment(body: dict, query: dict, attachment_id: str) -> Any:
+        return {"removed": services.attachments.discard(attachment_id)}
 
     # The terminal window: only to watch and to stop. Commands start from a chat, after Allow.
     @route("GET", "/api/terminal")
@@ -2014,12 +2049,12 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
                 kind, limit = raw
                 length = int(self.headers.get("Content-Length") or 0)
                 if length > limit:
-                    self._json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "That recording is too long."})
+                    self._json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"error": "That file is too big." if parts.path == "/api/attachments" else "That recording is too long."})
                     return
                 if not self.headers.get("Content-Type", "").startswith(kind):
                     self._json(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, {"error": f"Send {kind}."})
                     return
-                body = {"audio": self.rfile.read(length) if length else b""}
+                body = {"file" if parts.path == "/api/attachments" else "audio": self.rfile.read(length) if length else b""}
             elif method in ("POST", "DELETE"):
                 length = int(self.headers.get("Content-Length") or 0)
                 if length > MAX_BODY_BYTES:
