@@ -21,7 +21,7 @@ import threading
 import time
 import wave
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 FPS = 25
 MAX_FRAMES_KEPT = 750  # 30 s of frames per reply; older ones are dropped once shown
@@ -184,6 +184,7 @@ class LiveFace:
         self.idle: list[bytes] = []
         self.idle_expected = 0
         self.session: Session | None = None
+        self.on_ready: Callable[[], None] = lambda: None  # called each time the face has loaded
 
     # ---- worker process -------------------------------------------------
     def status(self) -> dict[str, Any]:
@@ -233,8 +234,12 @@ class LiveFace:
             with self.lock:
                 if process is not self.process:
                     return
+                before = self.state
                 self._handle(kind, data)
+                ready = self.state == "ready" and before != "ready"
                 self.lock.notify_all()
+            if ready:
+                self.on_ready()
         with self.lock:
             if process is self.process and self.state != "off":
                 self.state = "error"
