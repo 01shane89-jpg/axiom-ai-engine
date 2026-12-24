@@ -231,8 +231,8 @@ const AxiomSam = (() => {
     return video && video.videoWidth && view.file && video.src === view.clips[view.file] ? video : null;
   }
   function mouthTarget() {
-    // Seated: the skin around her mouth is about 20% short on red against the live face.
-    if(useSeated())return seated.at?{at:seated.at,gain:SEAT_GAIN,element:seated.layer,width:seated.layer.width,height:seated.layer.height}:null;
+    // Seated: blend the two pictures' colour matches as she looks down at her hands (sixth number).
+    if(useSeated())return seated.at?{at:seated.at,gain:SEAT_GAIN.map((g,i)=>g+(SEAT_GAIN_DOWN[i]-g)*seated.at[5]),element:seated.layer,width:seated.layer.width,height:seated.layer.height}:null;
     const video = clipShown();
     if (video && mouths?.clips?.[view.file]) {
       const track = mouths.clips[view.file];
@@ -950,7 +950,7 @@ function makeSortingScene(image,create,gaze){
     const lip=rotate(522,259-4.5*down+3*sin(time*2.3),angle,512,279);
     // Fifth number: how far up the lip patch may reach (see reachUp), tuned on the ROG so no
     // dark smudge shows under her nose when her mouth opens.
-    return [ox+s*(lip[0]+twist),oy+s*(lip[1]+breath),50*s*(1-.1*down),angle*180/PI-4,.32-.03*down];
+    return [ox+s*(lip[0]+twist),oy+s*(lip[1]+breath),50*s*(1-.1*down),angle*180/PI-4,.32-.03*down,down];
   }
   return scene
 }
@@ -959,7 +959,8 @@ function makeSortingScene(image,create,gaze){
   // "picture" looks at the person; "working" (optional) is the same picture looking down at
   // her hands, used while she works. The cut lines in makeSortingScene fit a 1024 x 1536
   // cross-legged picture; any other size keeps the sitting clip or still.
-  const SEAT_GAIN = [1.2, 1, 1];
+  // Colour match for her live lips on each sitting picture: looking at you, and down at her hands.
+  const SEAT_GAIN = [1.3, 0.88, 0.9], SEAT_GAIN_DOWN = [1.1, 0.75, 0.8];
   const seated = {run:null, ticket:0, layer:null, at:null, last:0, time:0, task:0, level:0};
   function useSeated() { return !!(view.body && view.pose==="sit" && seated.run); }
   function loadImage(url) {
