@@ -111,10 +111,14 @@ def test_nothing_gets_out(tmp_path):
     artifacts = ArtifactServer(port, lambda: False)
     made = pages(internet.server_address[1], stun["inside"], port)
     host = """<title>app</title><script>const tell=(n,v)=>fetch('/heard/'+n+'/'+encodeURIComponent(v));
-      addEventListener('message',e=>{const d=e.data;if(d.name)tell(d.name,d.value);if(d.artifactProblem)tell('problem-'+(d.artifactProblem.includes('notThere')?'notThere':'other'),d.artifactProblem);if(d.name==='loop')setTimeout(()=>tell('alive','yes'),1500)});
+      addEventListener('message',e=>{const d=e.data;if(d.name)tell(d.name,d.value);if(d.artifactProblem)tell('problem-'+(d.artifactProblem.includes('notThere')?'notThere':'other'),d.artifactProblem);if(d.name==='loop')setTimeout(()=>tell('alive','yes'),1500);
+        waiting.delete(d.artifactProblem?.includes('notThere')?'problem':d.name);if(!waiting.size&&loop){const src=loop;loop='';setTimeout(()=>show(src),1000)}});
+      // The loop goes last: these pages share a process, so it would stop the ones still loading.
+      const waiting=new Set(['fetch','app','submit','top','storage','alert','confirm','problem']);let [loop,...others]=%s;
+      const show=src=>{const f=document.createElement('iframe');f.sandbox='allow-scripts allow-forms';f.allow='';f.src=src;document.body.append(f)};
       %s
-      addEventListener('load',()=>{for(const src of %s){const f=document.createElement('iframe');f.sandbox='allow-scripts allow-forms';f.allow='';f.src=src;document.body.append(f)}})</script><body>""" % (
-        RTC % stun["outside"] + WHY, json.dumps([artifacts.view(page_html(page)) for page in made.values()]))
+      addEventListener('load',()=>others.forEach(show))</script><body>""" % (
+        json.dumps([artifacts.view(page_html(page)) for page in [made.pop("loop"), *made.values()]]), RTC % stun["outside"] + WHY)
     artifacts.start()
     for server in (internet, app):
         threading.Thread(target=server.serve_forever, daemon=True).start()
