@@ -32,13 +32,11 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-import sys
 import threading
 import time
 from dataclasses import dataclass
 from http import HTTPStatus
-from http.cookies import CookieError, SimpleCookie
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from importlib import resources
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
@@ -48,6 +46,7 @@ from .agents import VOICE_RULES, DraftStream, Run, voice_note
 from .avatar import CLIPS, SLOTS
 from .closeup import FILES as CLOSEUP
 from .courses import CourseDesk, courses_line, shown_with
+from .doorstep import COOKIE, DOOR_PORT, HEADERS, DoorError, DoorServer, caller, let_go, one, own_page, session_token
 from .face_live import gesture_for
 from .llm import LLMError
 from .people import SESSION_SECONDS, People, PeopleError
@@ -57,8 +56,6 @@ from .voice import VoiceError
 if TYPE_CHECKING:
     from .server import Services
 
-DOOR_PORT = 8791
-COOKIE = "__Host-sam"
 MAX_BODY = 256 * 1024
 MAX_MESSAGE = 20_000
 MAX_SOUND = 3 * 1024 * 1024  # about 95 seconds of 16 kHz mono speech
@@ -78,25 +75,12 @@ FILES = {
     "/plex-sans.woff2": ("plex-sans.woff2", "font/woff2"),
     "/plex-mono.woff2": ("plex-mono.woff2", "font/woff2"),
 }
-HEADERS = {
-    "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
-    "X-Content-Type-Options": "nosniff",
-    "Referrer-Policy": "no-referrer",
-    "Cache-Control": "no-store",
-}
 
 MEMBER_SYSTEM = """You are {assistant}, a helpful assistant. You are talking with {person}.
 
 - Answer plainly and directly, and say so when you are not sure.
 - In this chat you can only talk. You have no files, web, email, commands or tools here, and you can't see other people's chats. If asked for something that needs those, say you can't do it here and offer what you can do instead. Never pretend you did it.
 - You don't know private things about the owner of this computer or anyone else who uses you. Say so if asked."""
-
-
-class DoorError(Exception):
-    def __init__(self, status: int, message: str) -> None:
-        super().__init__(message)
-        self.status = status
-        self.message = message
 
 
 def _message(text: Any) -> str:
@@ -426,12 +410,6 @@ EVENT_KEYS = {
 }
 
 
-class DoorServer(ThreadingHTTPServer):
-    daemon_threads = True
-    # On Windows "reuse" would let another program take over the same port.
-    allow_reuse_address = sys.platform != "win32"
-
-
 class Door:
     def __init__(self, services: "Services", *, port: int = DOOR_PORT) -> None:
         self.services = services
@@ -450,7 +428,7 @@ class Door:
             wanted = self.people.on()
             if wanted and self.httpd is None:
                 try:
-                    self.httpd = DoorServer(("127.0.0.1", self.port), make_door_handler(self))
+                    self.httpd = self._take_port()
                 except OSError as error:
                     self.problem = f"Port {self.port} is already in use on this computer ({type(error).__name__})."
                     return
@@ -459,6 +437,18 @@ class Door:
                 threading.Thread(target=self.httpd.serve_forever, name="door", daemon=True).start()
             elif not wanted:
                 self._shut()
+
+    def _take_port(self) -> DoorServer:
+        """The starter (starter.py) stands here while the app is closed, and leaves when asked."""
+        leaving, until = False, time.monotonic() + 5.0
+        while True:
+            try:
+                return DoorServer(("127.0.0.1", self.port), make_door_handler(self))
+            except OSError:
+                leaving = leaving or let_go(self.port)
+                if not leaving or time.monotonic() > until:
+                    raise
+                time.sleep(0.05)
 
     def _shut(self) -> None:
         if self.httpd is not None:
@@ -553,27 +543,6 @@ def make_door_handler(door: Door) -> type[BaseHTTPRequestHandler]:
         def _json(self, value: Any, status: int = HTTPStatus.OK, cookie: str = "") -> None:
             self._send(status, json.dumps(value, ensure_ascii=False, default=str).encode("utf-8"), "application/json; charset=utf-8", cookie)
 
-        def _one(self, name: str) -> str:
-            """A header that is there exactly once, else ''."""
-            values = self.headers.get_all(name) or []
-            return values[0].strip() if len(values) == 1 else ""
-
-        def _caller(self) -> dict[str, Any]:
-            address = people.address()
-            if not people.on() or not address or self._one("Host").lower() not in (address, address if ":" in address else f"{address}:443") or self.headers.get("Tailscale-Funnel-Request"):
-                raise DoorError(403, "This only opens over your own Tailscale network.")
-            person = people.by_login(self._one("Tailscale-User-Login"))
-            if person is None:
-                raise DoorError(403, "You're not on the list. Ask the owner to add you.")
-            return person
-
-        def _token(self) -> str:
-            try:
-                found = SimpleCookie(self._one("Cookie")).get(COOKIE)
-            except CookieError:
-                return ""
-            return found.value if found else ""
-
         def _length(self, most: int, too_long: str) -> int:
             try:
                 length = int(self.headers.get("Content-Length") or 0)
@@ -597,16 +566,16 @@ def make_door_handler(door: Door) -> type[BaseHTTPRequestHandler]:
 
         def _handle(self, method: str) -> None:
             parts = urlsplit(self.path)
-            person = self._caller()
+            person = caller(people, self.headers)
             if method == "GET" and parts.path in FILES:
                 name, kind = FILES[parts.path]
                 self._send(HTTPStatus.OK, resources.files("axiom_ai_engine").joinpath("ui", name).read_bytes(), kind)
                 return
             # A recording is the one thing that isn't JSON, and only where a recording belongs.
             kind = "audio/wav" if method == "POST" and HEAR_PATH.match(parts.path) else "application/json"
-            if method != "GET" and (self._one("Origin") != f"https://{people.address()}" or not self._one("Content-Type").startswith(kind)):
-                raise DoorError(403, "Wrong page.")
-            token = self._token()
+            if method != "GET":
+                own_page(people, self.headers, kind)
+            token = session_token(self.headers)
             signed_in = people.signed_in(person, token)
             if (method, parts.path) == ("GET", "/api/me"):
                 assistant = door.services.settings.load().get("assistant_name") or "Sam"
@@ -650,7 +619,7 @@ def make_door_handler(door: Door) -> type[BaseHTTPRequestHandler]:
             """A clip or picture. The phone may keep it, but asks (signed in) each time if it still counts."""
             tag = f'"{hashlib.sha256(data).hexdigest()[:32]}"'
             more = {"Cache-Control": "private, no-cache", "ETag": tag}
-            if self._one("If-None-Match") == tag:
+            if one(self.headers, "If-None-Match") == tag:
                 self._send(HTTPStatus.NOT_MODIFIED, b"", kind, more=more)
             else:
                 self._send(HTTPStatus.OK, data, kind, more=more)
