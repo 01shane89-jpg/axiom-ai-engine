@@ -305,6 +305,31 @@ ever claims a message was sent when it wasn't, the app adds a correction.
   folder you chose. Later updates are `<message number>-2.json` and so on.
 - Safe mode blocks all of it, and checking for answers doesn't keep the app unlocked.
 
+## A room with Claude and ChatGPT
+
+The two speech bubbles in the left rail open a room for working out how to improve the assistant.
+You ask, then each seat you picked answers in turn and reads the others. After one to three rounds
+they stop and wait for you. What they say is a proposal: no seat has any tool, and nothing said there
+reaches the assistant's own chats or memory.
+
+- Claude and ChatGPT are off until you switch each one on in the room. When one answers, **everything
+  in that room** goes to its company. A bar at the top says so before you press Send.
+- Only the room can leave: what you type, what you share, and what was said. In the room the assistant
+  reads nothing else, so she can't pass on your chats, memory, vault or files. You can share notes
+  from the `room-notes` folder in the data folder, test scores (never the tests), and the app's own code.
+- Text that looks like a key is refused, and so is text from your tests folder. Tests kept somewhere
+  else, such as a coding bench task list, are not recognized: don't paste those.
+- They run through each company's own program on this computer, signed in with your plan: Claude Code
+  (`claude auth login`) and Codex (`codex login`). A sign-in with an API key is refused, because it
+  would bill every answer. Both start with their tools off, in an empty folder, and are stopped if they
+  start one anyway. They do send the folder's path and your time zone along.
+- Each has at most 40 answers a day here, and the room shows how many tokens of your plan it used.
+- The Claude in the room is a separate one. It knows only that room.
+- Both companies' terms forbid using their answers to train another model, so don't train on a room.
+- Safe mode closes the room, and phones and other people can't open it.
+
+Another model is one more class in `room.py` (`outside_seats`).
+
 ## On your phone, and for people you trust (off by default)
 
 Your own phone, or someone you add, can talk with the assistant over your private
