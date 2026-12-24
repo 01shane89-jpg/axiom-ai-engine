@@ -6,10 +6,10 @@ const GIVE_UP_MS = 150000;
 let assistant = "Sam", working = false;
 
 function say(title, text, button = "") {
-  $("title").textContent = title;
-  $("text").textContent = text;
-  $("open").textContent = button;
-  $("open").hidden = !button;
+  $("say-title").textContent = title;
+  $("say-text").textContent = text;
+  $("say-open").textContent = button;
+  $("say-open").hidden = !button;
 }
 
 const pause = (ms) => new Promise((done) => setTimeout(done, ms));
@@ -66,6 +66,6 @@ async function start() {
   openApp();
 }
 
-$("open").addEventListener("click", () => ($("open").textContent === `Open ${assistant}` ? openApp() : location.replace("/")));
+$("say-open").addEventListener("click", () => ($("say-open").textContent === `Open ${assistant}` ? openApp() : location.replace("/")));
 AxiomAvatar.mount($("swarm"), () => (working ? "thinking" : "idle"));
 start();
