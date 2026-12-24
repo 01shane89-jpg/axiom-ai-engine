@@ -52,7 +52,7 @@ from .hardware import detect
 from .jobs import GpuArbiter, Handler, JobError, JobQueue
 from .llm import ChatClient, LLMError
 from .plugins import PluginBroker, PluginError
-from .courses import COURSE_LINK, CourseDesk, CourseError, courses_line
+from .courses import CourseDesk, CourseError, courses_line, shown_with
 from .skills import SkillError, SkillLibrary
 from .models import ModelError, ModelLibrary, default_search_folders, find_gguf_files, find_llama_server
 from .evals import EvalError, EvalRunner, EvalCase, load_tests
@@ -225,6 +225,7 @@ class Services:
         self.prefsync = PrefSync(home, self.settings, self.audit.record)
         self.system_info = SystemInfo()
         self.people = People(home)
+        self.courses.members = lambda: [person for person in self.people.list() if person["role"] == "member"]
         self.door = Door(self)  # shut until app.py opens it, and then only if it is switched on
 
     def stop_work(self, wait: float = 5.0) -> None:
@@ -755,13 +756,8 @@ class Services:
                 if answer:
                     # The spoken answer follows the drafts, so the last one holds everything.
                     run.emit("draft", agent="lead", text=run.final)
-                links = sorted(set(COURSE_LINK.findall(reply.text)))
-                if links:  # the course file's own; a link in the model's answer stays plain text
-                    run.emit("links", urls=links)
-                if reply.picture:
-                    run.emit("picture", **reply.picture)
-                if reply.choices:
-                    run.emit("choices", choices=reply.choices)
+                for event in shown_with(reply):
+                    run.emit(event["type"], **{key: value for key, value in event.items() if key != "type"})
                 run.emit("final", text=run.final)
                 events = [event for event in run.events if event["type"] in ("links", "picture", "choices")]
                 turn = {"run_id": run.id, "user": text, "final": run.final, "events": events, "course": True}
@@ -1314,6 +1310,16 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
         conversation = services.conversations.create()
         services.audit.record("course_started", conversation_id=conversation["id"], course=course["id"])
         return services.conversations.set_course(conversation["id"], session, f"{course['title']}: {name}")
+
+    @route("POST", "/api/courses/share")
+    def course_share(body: dict, query: dict) -> Any:
+        """Whether people who sign in from their own device may take this course."""
+        try:
+            services.courses.share(str(body.get("course") or ""), body.get("on") is True)
+        except CourseError as error:
+            raise ApiError(400, str(error)) from error
+        services.audit.record("course_shared", course=str(body.get("course")), on=body.get("on") is True)
+        return services.courses.summary()
 
     @route("POST", "/api/courses/sign-off")
     def course_sign_off(body: dict, query: dict) -> Any:

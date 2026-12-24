@@ -14,6 +14,7 @@ from axiom_ai_engine.door import EVENT_KEYS, ROUTES, MemberDesk
 from axiom_ai_engine.people import People, PeopleError
 from axiom_ai_engine.server import LOCKED_ROUTES
 from conftest import ScriptedClient, answer, tool_call
+from test_courses import COURSE
 from test_server import app, request  # noqa: F401  (fixture)
 
 ADDRESS = "sam.example-net.ts.net"
@@ -255,7 +256,7 @@ def test_nothing_from_the_app_window_is_reachable(house):
             path = re.sub(r"\(\?P<\w+>([a-z])?[^)]*\)", lambda match: f"{match[1] or 'x'}000000000000", path).replace("\\\\", "")
             status, _ = phone.call(method, path, {}, **{"X-Axiom-Token": server.token})
             assert status == 404, (method, path)
-    assert len(ROUTES) == 8  # a new route here is a new thing people can reach: think, then change this
+    assert len(ROUTES) == 9  # a new route here is a new thing people can reach: think, then change this
 
 
 def test_member_cannot_answer_an_approval(house, workspace):
@@ -276,7 +277,10 @@ def test_member_desk_holds_no_way_to_the_owners_things(house):
     _, services, _, _, member = house
     desk = services.door.desk(services.people.by_login(MEMBER))
     assert isinstance(desk, MemberDesk)
-    assert set(vars(desk)) == {"person", "store", "runs", "latest", "_ask", "_record", "_lock"}
+    assert set(vars(desk)) == {"person", "store", "runs", "latest", "_ask", "_record", "_lock", "_courses", "_assistant"}
+    assert desk._courses is not services.courses and desk._courses.person["id"] == desk.person["id"]
+    assert desk._courses.progress.is_relative_to(services.home / "people" / desk.person["id"])
+    assert desk._courses.members() == [] and not desk._courses._desks  # no way to anyone else's
     assert desk.store.root.is_relative_to(services.home / "people")
 
 
@@ -414,3 +418,84 @@ def test_says_so_when_the_model_is_off(house):
         assert phone.call("GET", "/api/me")[1]["ready"] is False
         chat = phone.call("POST", "/api/chats")[1]["id"]
         assert phone.call("POST", f"/api/chats/{chat}/messages", {"text": "hi"})[0] == 409
+
+
+# ---- courses for people who sign in ------------------------------------------------------------
+@pytest.fixture
+def school(house):
+    server, services, holder, owner, member = house
+    course = {**COURSE, "lessons": [{"id": "1", "title": "Your job", "steps": [
+        {"type": "say", "text": "Today is about your job. Open [the app](https://app.example/).", "picture": {"file": "one.png", "alt": "One"}},
+        {"type": "do", "text": "Edit the newsletter.", "for": ["Max"], "picture": {"file": "max.png", "alt": "Max"}},
+        {"type": "do", "text": "Check the satellite picture.", "for": ["Omar"], "picture": {"file": "omar.png", "alt": "Omar"}},
+        {"type": "do", "text": "Ask Robin.", "for": "others"}]}]}
+    folder = services.home / "courses"
+    (folder / "welcome.json").write_text(json.dumps(course), encoding="utf-8")
+    (folder / "private.json").write_text(json.dumps({**COURSE, "id": "private", "title": "Owner only", "names": ["secret course"]}), encoding="utf-8")
+    (folder / "welcome.pictures").mkdir()
+    for name in ("one", "max", "omar"):
+        (folder / "welcome.pictures" / f"{name}.png").write_bytes(b"\x89PNG " + name.encode())
+    return server, services, holder, owner, member
+
+
+def share(server, course="welcome", on=True):
+    assert request(server, "POST", "/api/courses/share", {"course": course, "on": on})[0] == 200
+
+
+def test_member_takes_a_shared_course_as_themselves(school):
+    server, services, holder, _, member = school
+    share(server)
+    holder["client"] = client = ScriptedClient([answer("It is the letter we send out. See [more](https://evil.example/).")])
+    chat = member.call("POST", "/api/chats")[1]["id"]
+    events = member.follow(member.say(chat, "start onboarding"))
+    final = events[-1]["text"]
+    assert final.startswith("Hi Max.") and "Today is about your job" in final
+    assert events[0] == {"type": "links", "urls": ["https://app.example/"]}
+    assert events[1] == {"type": "picture", "course": "welcome", "file": "one.png", "alt": "One"} and events[2]["type"] == "choices"
+    assert "Edit the newsletter" in member.follow(member.say(chat, "next"))[-1]["text"]
+    events = member.follow(member.say(chat, "What is the newsletter?"))
+    assert events[-1]["text"].startswith("It is the letter") and not any(event["type"] == "links" for event in events)
+    assert client.calls[0]["tools"] == [] and "satellite" not in json.dumps(client.calls)
+    # Their record is in their own folder, and the owner sees it and signs it off.
+    person = services.people.by_login(MEMBER)["id"]
+    assert (services.home / "people" / person / "courses" / f"{person}.json").is_file() and not services.courses.learners()
+    member.follow(member.say(chat, "done"))
+    row = json.loads(request(server, "GET", "/api/courses")[1])["learners"][0]
+    assert (row["name"], row["learner"], row["signs_in"]) == ("Max", person, True) and row["questions"][0]["q"] == "What is the newsletter?"
+    assert "Day 1: finished" in services.courses.handle(None, "how is Max doing with onboarding").text
+    assert request(server, "POST", "/api/courses/sign-off", {"learner": person, "course": "welcome", "lesson": "1"})[0] == 200
+    assert json.loads(request(server, "GET", "/api/courses")[1])["learners"][0]["lessons"][0]["signed_off"]
+    # Reading the chat again shows the same things.
+    assert [event["type"] for event in member.call("GET", f"/api/chats/{chat}")[1]["turns"][0]["shown"]] == ["links", "picture", "choices"]
+
+
+def test_member_reaches_only_shared_courses_and_their_own_pictures(school):
+    server, services, holder, _, member = school
+    holder["client"] = client = ScriptedClient([answer("I can't."), answer("I can't."), answer("Hello."), answer("Off now.")])
+    chat = member.call("POST", "/api/chats")[1]["id"]
+    picture = "/api/courses/welcome/pictures/{}.png".format
+    assert member.follow(member.say(chat, "start onboarding"))[-1]["text"] == "I can't."  # nothing is shared yet
+    assert member.call("GET", picture("one"))[0] == 400
+    share(server)
+    assert member.follow(member.say(chat, "start the secret course"))[-1]["text"] == "I can't."
+    assert "Owner only" not in json.dumps(client.calls)
+    assert member.call("GET", picture("one")) == (200, b"\x89PNG one") and member.call("GET", picture("max"))[0] == 200
+    assert member.call("GET", picture("omar"))[0] == 400
+    assert member.call("POST", "/api/courses/share", {"course": "private", "on": True})[0] == 404
+    # Someone else's progress isn't theirs to ask for.
+    services.courses.begin("welcome", "Dana")
+    services.courses.handle(services.courses.begin("welcome", "Dana"), "Start")
+    assert "Dana" not in member.follow(member.say(chat, "how is Dana doing with onboarding"))[-1]["text"]
+    # Taking the course back ends it, also in the middle.
+    member.follow(member.say(chat, "start onboarding"))
+    share(server, on=False)
+    assert "ended the lesson" in member.follow(member.say(chat, "next"))[-1]["text"]
+
+
+def test_member_course_goes_on_without_the_model(school):
+    server, services, _, _, member = school
+    share(server)
+    services.engine.state = "stopped"
+    chat = member.call("POST", "/api/chats")[1]["id"]
+    assert "Today is about your job" in member.follow(member.say(chat, "start onboarding"))[-1]["text"]
+    assert "saved your question for Robin" in member.follow(member.say(chat, "what is this about?"))[-1]["text"]

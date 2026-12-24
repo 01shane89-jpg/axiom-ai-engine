@@ -6,6 +6,14 @@ const courseDay = (iso) => { const when = new Date(iso); return Number.isNaN(whe
 
 const capital = (text) => text.charAt(0).toUpperCase() + text.slice(1);
 
+let courseList = [];
+
+// Whether people who sign in from their own device (Settings) may take the picked course.
+function showShare() {
+  const course = courseList.find((item) => item.id === $("course-pick").value);
+  $("course-share").checked = Boolean(course?.shared);
+}
+
 async function loadCourses() {
   let data;
   try { data = await api("GET", "/api/courses"); } catch (error) { $("courses-error").textContent = error.message; return; }
@@ -14,7 +22,10 @@ async function loadCourses() {
   const before = pick.value;
   pick.replaceChildren(...data.courses.map((course) => el("option", { value: course.id, text: capital(course.title) })));
   if (data.courses.some((course) => course.id === before)) pick.value = before;
-  $("course-names").replaceChildren(...[...new Set(data.learners.map((item) => item.name))].map((name) => el("option", { value: name })));
+  courseList = data.courses;
+  $("course-share-row").hidden = !data.members && !data.courses.some((course) => course.shared);
+  showShare();
+  $("course-names").replaceChildren(...[...new Set(data.learners.filter((item) => !item.signs_in).map((item) => item.name))].map((name) => el("option", { value: name })));
   $("course-form").hidden = !data.courses.length;
   $("courses-empty").hidden = Boolean(data.courses.length);
   $("courses-folder").textContent = data.folder;
@@ -39,8 +50,8 @@ function learnerRow(item, course) {
   const words = said.length ? el("details", {}, el("summary", { text: `Questions and answers (${said.length})` }),
     el("dl", { class: "learner-words" }, ...said.flatMap(([label, text]) => [el("dt", { text: label }), el("dd", { text })]))) : null;
   return el("li", { class: "learner" },
-    el("strong", { text: item.name }), el("span", { class: "hint", text: `${capital(course.title)}. At ${item.at}.` }), lessons, words,
-    el("button", { class: "ghost", type: "button", text: "Continue", "aria-label": `Continue ${course.title} with ${item.name}`, onclick: () => startCourse(item.course, item.name) }));
+    el("strong", { text: item.name }), el("span", { class: "hint", text: `${capital(course.title)}. At ${item.at}.${item.signs_in ? " On their own device." : ""}` }), lessons, words,
+    item.signs_in ? null : el("button", { class: "ghost", type: "button", text: "Continue", "aria-label": `Continue ${course.title} with ${item.name}`, onclick: () => startCourse(item.course, item.name) }));
 }
 
 async function startCourse(course, learner) {
@@ -57,5 +68,11 @@ async function startCourse(course, learner) {
 }
 
 $("course-form").addEventListener("submit", (event) => { event.preventDefault(); startCourse($("course-pick").value, $("course-learner").value); });
+$("course-pick").addEventListener("change", showShare);
+$("course-share").addEventListener("change", async () => {
+  try { await api("POST", "/api/courses/share", { course: $("course-pick").value, on: $("course-share").checked }); $("courses-error").textContent = ""; }
+  catch (error) { $("courses-error").textContent = error.message; }
+  await loadCourses();
+});
 document.querySelector('.rail [data-view="courses"]').addEventListener("click", loadCourses);
 document.addEventListener("course-turn", () => { if (!document.querySelector('[data-pane="courses"]').hidden) loadCourses(); });

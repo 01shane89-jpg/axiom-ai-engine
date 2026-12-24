@@ -375,6 +375,8 @@ body.locked #chat-project, body.locked #add-project, body.locked .project-list, 
 .course-picture { display: block; max-width: min(100%, 720px); max-height: 60vh; border: 1px solid var(--line); border-radius: 10px; margin: 4px 0 12px; }
 .course-form { display: flex; flex-direction: column; gap: 8px; }
 .course-form label { display: flex; flex-direction: column; gap: 4px; font-size: var(--fs-2); }
+.course-form label.check { flex-direction: row; gap: 8px; }
+.course-form label.check input { width: auto; min-height: 0; flex: none; }
 #courses-error { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0 2px; }
 #courses-error:empty { display: none; }
 #courses-folder { overflow-wrap: anywhere; }

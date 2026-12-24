@@ -13,7 +13,8 @@ Every request must pass, in this order:
 
 Then the person gets a *desk*, and a desk is all they can reach:
 - OwnerDesk: the owner's chats, with the usual tools and the usual approvals.
-- MemberDesk: that member's own chats with the model and nothing else. It holds no reference to
+- MemberDesk: that member's own chats with the model, and the courses the owner opened to people
+  who sign in (courses.py), with their own place in them. Nothing else. It holds no reference to
   folders, files, commands, memory, the vault, plugins, the screen or the network tools, and
   the model is called without any tools.
 
@@ -35,7 +36,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 from urllib.parse import parse_qs, urlsplit
 
-from .agents import Run
+from .agents import DraftStream, Run
+from .courses import CourseDesk, courses_line, shown_with
 from .llm import LLMError
 from .people import SESSION_SECONDS, People, PeopleError
 from .store import ConversationStore
@@ -90,9 +92,12 @@ def _row(chat: dict[str, Any], working: bool) -> dict[str, Any]:
     return {"id": chat["id"], "title": chat["title"], "updated_at": chat["updated_at"], "working": working}
 
 
+COURSE_EVENTS = ("links", "picture", "choices")
+
+
 def _page(chat: dict[str, Any], run: Run | None) -> dict[str, Any]:
     active = run is not None and not run.done
-    return {"id": chat["id"], "title": chat["title"], "turns": [{"user": turn.get("user") or "", "final": turn.get("final") or ""} for turn in chat["turns"]],
+    return {"id": chat["id"], "title": chat["title"], "turns": [{"user": turn.get("user") or "", "final": turn.get("final") or "", "shown": [event for event in turn.get("events") or [] if event.get("type") in COURSE_EVENTS]} for turn in chat["turns"]],
             "active_run": run.id if active else None, "asking": run.asked if active else ""}
 
 
@@ -150,6 +155,9 @@ class OwnerDesk:
         self._chat(run.conversation_id)
         return run
 
+    def picture(self, course_id: str, name: str) -> tuple[bytes, str]:
+        return self.services.courses.picture(course_id, name)
+
     def answer(self, run_id: str, approval_id: str, decision: str) -> None:
         run = self.run(run_id)
         if not run.away:
@@ -164,13 +172,15 @@ class OwnerDesk:
 class MemberDesk:
     """One member's own chats. Talks to the model; can do nothing else."""
 
-    def __init__(self, folder: Path, person: dict[str, Any], *, ask: Callable[[], tuple[Any, dict[str, Any]]], record: Callable[..., None]) -> None:
+    def __init__(self, folder: Path, person: dict[str, Any], *, ask: Callable[[], tuple[Any, dict[str, Any]]], record: Callable[..., None], courses: CourseDesk | None = None, assistant: Callable[[], str] = lambda: "Sam") -> None:
         self.person = {"id": person["id"], "name": person["name"]}
         self.store = ConversationStore(folder)
         self.runs: dict[str, Run] = {}
         self.latest: dict[str, str] = {}
         self._ask = ask
         self._record = record
+        self._courses = courses  # this person's own desk, never the owner's
+        self._assistant = assistant
         self._lock = threading.Lock()
 
     def _latest(self, chat_id: str) -> Run | None:
@@ -209,20 +219,70 @@ class MemberDesk:
         with self._lock:
             if self.answering():
                 raise DoorError(409, "Still working on your last message. Wait for it or press Stop.")
-            client, settings = self._ask()
+            history = [item for item in chat.get("history") or [] if item.get("role") in ("user", "assistant")]
+            # A course runs on its written text, so it goes on when the model isn't running.
+            lesson = self._courses.handle(chat.get("course"), text, history, self._assistant()) if self._courses else None
+            client, settings = (None, {}) if lesson else self._ask()
             run = Run(chat_id)
             run.asked = text
             for old in [key for key, item in self.runs.items() if item.done][:-20]:
                 self.runs.pop(old, None)
             self.runs[run.id] = run
             self.latest[chat_id] = run.id
-        history = [item for item in chat.get("history") or [] if item.get("role") in ("user", "assistant")]
-        self._record("turn_started", run_id=run.id, person=self.person["id"], chars=len(text))
-        threading.Thread(target=self._work, args=(run, client, settings, history, text), name="member-turn", daemon=True).start()
+        self._record("turn_started", run_id=run.id, person=self.person["id"], chars=len(text), **({"course": True} if lesson else {}))
+        work, args = (self._teach, (run, lesson, history, text)) if lesson else (self._work, (run, client, settings, history, text))
+        threading.Thread(target=work, args=args, name="member-turn", daemon=True).start()
         return run
+
+    def picture(self, course_id: str, name: str) -> tuple[bytes, str]:
+        if self._courses is None:
+            raise KeyError("That picture isn't there.")
+        return self._courses.picture(course_id, name)
+
+    def _teach(self, run: Run, lesson: Any, history: list[dict[str, Any]], text: str) -> None:
+        """One step of a course. The model is asked only what courses.py wrote for it."""
+        said = ""
+        shown = shown_with(lesson)
+        try:
+            if lesson.ask is not None:
+                said = self._explain(run, lesson.ask) or lesson.fallback
+            run.final = "\n\n".join(part for part in (said, lesson.text) if part)
+            for event in shown:
+                run.emit(event["type"], **{key: value for key, value in event.items() if key != "type"})
+            run.emit("final", text=run.final)
+            self.store.save_turn(run.conversation_id, {"run_id": run.id, "user": text, "final": run.final, "events": shown},
+                                 [*history, {"role": "user", "content": text}, {"role": "assistant", "content": run.final}][-200:], course=lesson.session)
+            self._record("turn_finished", run_id=run.id, person=self.person["id"], stopped=run.stop.is_set(), course=True)
+        except Exception as error:  # noqa: BLE001  - the turn must always end cleanly
+            run.emit("error", text=f"Something went wrong inside the app ({type(error).__name__}). Your place in the course is saved.")
+        finally:
+            with run._cond:
+                run.done = True
+                run._cond.notify_all()
+
+    def _explain(self, run: Run, messages: list[dict[str, str]]) -> str:
+        from .server import ApiError
+
+        stream = DraftStream(run, "lead")
+
+        def on_text(piece: str) -> None:
+            if run.stop.is_set():
+                raise LLMError("stopped")
+            stream.add(piece)
+
+        try:
+            client, _settings = self._ask()
+            return str(client.chat(messages, on_text=on_text).get("content") or "").strip()
+        except (LLMError, ApiError):
+            if run.stop.is_set():
+                return "".join(stream.parts).strip()
+            stream.finish(cleared=True)
+            return ""
 
     def _messages(self, settings: dict[str, Any], history: list[dict[str, Any]], text: str) -> list[dict[str, Any]]:
         system = MEMBER_SYSTEM.format(assistant=settings.get("assistant_name") or "the assistant", person=self.person["name"])
+        if self._courses is not None:
+            system += courses_line(self._courses.load()[0])
         # About 3 characters a token, leaving room for the answer. The oldest go first.
         room = max(4000, (settings["context_size"] - settings["max_output_tokens"]) * 3 - len(system)) - len(text)
         kept: list[dict[str, Any]] = []
@@ -274,6 +334,7 @@ class MemberDesk:
 # What a run may show away from the computer: never the inside of a tool step.
 EVENT_KEYS = {
     "draft": ("text",), "draft_cleared": (), "final": ("text",), "error": ("text",), "note": ("text",),
+    "links": ("urls",), "picture": ("course", "file", "alt"), "choices": ("choices",),
     "step": ("summary", "ok"), "approval_answered": ("approval_id", "decision"),
     "approval_needed": ("approval_id", "command", "folder", "cwd", "request_kind", "warnings"),
 }
@@ -345,7 +406,8 @@ class Door:
             return OwnerDesk(self.services)
         with self._lock:
             if person["id"] not in self._desks:
-                self._desks[person["id"]] = MemberDesk(self.services.home / "people" / person["id"], person, ask=self.services.member_model, record=self.services.audit.record)
+                self._desks[person["id"]] = MemberDesk(self.services.home / "people" / person["id"], person, ask=self.services.member_model, record=self.services.audit.record,
+                                                        courses=self.services.courses.for_person(person), assistant=lambda: self.services.settings.load().get("assistant_name") or "Sam")
             return self._desks[person["id"]]
 
 
@@ -358,6 +420,7 @@ ROUTES = [(method, re.compile(f"^{pattern}$"), name) for method, pattern, name i
     ("GET", "/api/runs/(?P<run>r[0-9a-f]{12})/events", "events"),
     ("POST", "/api/runs/(?P<run>r[0-9a-f]{12})/stop", "stop"),
     ("POST", "/api/runs/(?P<run>r[0-9a-f]{12})/approvals/(?P<approval>a[0-9a-f]{10})", "answer"),
+    ("GET", "/api/courses/(?P<course>[a-z0-9][a-z0-9-]{0,39})/pictures/(?P<file>[A-Za-z0-9_-]{1,81}[.](?:png|jpg))", "picture"),
 ]]
 
 
@@ -459,6 +522,9 @@ def make_door_handler(door: Door) -> type[BaseHTTPRequestHandler]:
                 return
             for route_method, pattern, name in ROUTES:
                 match = pattern.match(parts.path) if route_method == method else None
+                if match and name == "picture":
+                    self._send(HTTPStatus.OK, *door.desk(person).picture(match["course"], match["file"]))
+                    return
                 if match:
                     self._json(self._desk_answer(door.desk(person), name, match.groupdict(), parse_qs(parts.query)))
                     return

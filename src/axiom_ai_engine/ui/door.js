@@ -32,8 +32,9 @@ function el(tag, props = {}, ...children) {
   return node;
 }
 
-// ``` blocks, **bold** and `code`, built as elements.
-function answer(text) {
+// ``` blocks, **bold** and `code`, built as elements. "links" holds the addresses that may be
+// pressed: only a course file's own, never one the model wrote.
+function answer(text, links = []) {
   const box = el("div", { class: "answer" });
   String(text || "").split(/```[a-zA-Z0-9_+-]*\n?/).forEach((part, index) => {
     if (!part.trim()) return;
@@ -41,8 +42,10 @@ function answer(text) {
     for (const para of part.split(/\n{2,}/)) {
       if (!para.trim()) continue;
       const p = el("p");
-      for (const piece of para.trim().split(/(\*\*[^*]+\*\*|`[^`]+`)/)) {
-        if (/^\*\*[^*]+\*\*$/.test(piece)) p.append(el("strong", { text: piece.slice(2, -2) }));
+      for (const piece of para.trim().split(/(\*\*[^*]+\*\*|`[^`]+`|\[[^\]\n]+\]\(https:\/\/[^)\s]+\))/)) {
+        const link = /^\[([^\]]+)\]\((https:\/\/[^)\s]+)\)$/.exec(piece);
+        if (link && links.includes(link[2])) p.append(el("a", { href: link[2], target: "_blank", rel: "noopener noreferrer", text: link[1] }));
+        else if (/^\*\*[^*]+\*\*$/.test(piece)) p.append(el("strong", { text: piece.slice(2, -2) }));
         else if (/^`[^`]+`$/.test(piece)) p.append(el("code", { text: piece.slice(1, -1) }));
         else p.append(piece);
       }
@@ -50,6 +53,24 @@ function answer(text) {
     }
   });
   return box;
+}
+
+// What a course step shows with its text: a picture, and buttons under the newest answer.
+const urls = (shown) => shown.find((event) => event.type === "links")?.urls || [];
+
+function extras(shown, live) {
+  const box = el("div", { class: "extras" });
+  for (const event of shown) {
+    if (event.type === "picture") {
+      const picture = el("img", { alt: event.alt || "", src: `/api/courses/${event.course}/pictures/${event.file}` });
+      picture.addEventListener("load", () => bottomOf(box.previousElementSibling || box));
+      picture.addEventListener("error", () => picture.replaceWith(el("p", { class: "doing", text: `Picture missing: ${event.alt || event.file}` })));
+      box.append(picture);
+    } else if (event.type === "choices" && live) {
+      box.append(el("div", { class: "choices", role: "group", "aria-label": "Answers" }, ...event.choices.map((choice) => el("button", { type: "button", text: choice, onclick: () => say(choice) }))));
+    }
+  }
+  return box.childElementCount ? box : null;
 }
 
 // ---- signing in ------------------------------------------------------------------------
@@ -139,7 +160,11 @@ async function open(id) {
   $("title").textContent = chat.title;
   $("delete").hidden = false;
   $("messages").replaceChildren();
-  for (const turn of chat.turns) $("messages").append(mine(turn.user), answer(turn.final));
+  chat.turns.forEach((turn, index) => {
+    const shown = turn.shown || [];
+    const more = extras(shown, index === chat.turns.length - 1 && !chat.active_run);
+    $("messages").append(mine(turn.user), answer(turn.final, urls(shown)), ...(more ? [more] : []));
+  });
   show("chat");
   loadChats();
   if (chat.active_run) { $("messages").append(mine(chat.asking)); follow(chat.active_run); } else working(false);
@@ -151,6 +176,14 @@ const mine = (text) => el("div", { class: "mine" }, el("div", { text }));
 function bottom(force) {
   const box = $("messages");
   if (force || box.scrollHeight - box.scrollTop - box.clientHeight < 160) box.scrollTop = box.scrollHeight;
+}
+
+// A long step is read from its first line, so it stays on screen when its picture arrives.
+function bottomOf(first) {
+  const box = $("messages");
+  if (box.lastElementChild !== first.nextElementSibling && box.lastElementChild !== first) return;
+  const start = first.previousElementSibling || first;
+  box.scrollTop += Math.min(start.getBoundingClientRect().top - box.getBoundingClientRect().top - 12, box.scrollHeight);
 }
 
 function problem(text) { $("messages").append(el("p", { class: "error", role: "alert", text })); show("chat"); bottom(true); }
@@ -183,22 +216,23 @@ $("text").addEventListener("keydown", (event) => {
   if (event.key === "Enter" && !event.shiftKey && !event.isComposing && window.matchMedia("(pointer: fine)").matches) { event.preventDefault(); $("composer").requestSubmit(); }
 });
 
-$("composer").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const text = $("text").value.trim();
+$("composer").addEventListener("submit", (event) => { event.preventDefault(); say($("text").value.trim(), true); });
+
+async function say(text, typed = false) {
   if (!text || now.mode === "thinking") return;
   working(true);
   try {
     const fresh = !now.chat;
     if (fresh) now.chat = (await api("POST", "/api/chats")).id;
     const { run_id } = await api("POST", `/api/chats/${now.chat}/messages`, { text });
-    $("text").value = ""; grow();
+    if (typed) { $("text").value = ""; grow(); }
+    document.querySelectorAll(".choices").forEach((old) => old.remove());
     if (fresh) { $("messages").replaceChildren(); $("title").textContent = text.split("\n")[0].slice(0, 60); $("delete").hidden = false; }
     $("messages").append(mine(text));
     bottom(true);
     follow(run_id);
   } catch (error) { working(false); problem(error.message); }
-});
+}
 $("stop").addEventListener("click", async () => { if (now.run) try { await api("POST", `/api/runs/${now.run}/stop`); } catch (error) { problem(error.message); } });
 
 function askCard(event, runId) {
@@ -223,6 +257,7 @@ async function follow(runId) {
   working(true);
   const doing = el("p", { class: "doing", role: "status", text: "Thinking…" });
   let live = null, after = 0, misses = 0;
+  const shown = [];
   $("messages").append(doing);
   bottom();
   while (now.run === runId) {
@@ -241,10 +276,15 @@ async function follow(runId) {
     if (doing.textContent === "Reconnecting…") doing.textContent = "Thinking…";
     for (const event of batch.events) {
       if (event.type === "draft" || event.type === "final" || event.type === "error") {
-        const next = event.type === "error" ? el("p", { class: "error", role: "alert", text: event.text }) : answer(event.text);
+        const next = event.type === "error" ? el("p", { class: "error", role: "alert", text: event.text }) : answer(event.text, urls(shown));
         if (live) live.replaceWith(next); else doing.before(next);
         live = next;
-      } else if (event.type === "draft_cleared") { live?.remove(); live = null; }
+        if (event.type === "final") {
+          const more = extras(shown, true);
+          if (more) { doing.before(more); doing.remove(); bottomOf(live); continue; }
+        }
+      } else if (["links", "picture", "choices"].includes(event.type)) shown.push(event);
+      else if (event.type === "draft_cleared") { live?.remove(); live = null; }
       else if (event.type === "step") doing.textContent = event.summary || "Working…";
       else if (event.type === "note") doing.textContent = event.text;
       else if (event.type === "approval_needed") { if (!$(event.approval_id)) doing.before(askCard(event, runId)); }

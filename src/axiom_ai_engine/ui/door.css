@@ -59,6 +59,10 @@ button:disabled { opacity: .55; cursor: default; }
 .answer p:last-child { margin-bottom: 0; }
 .answer pre, .ask pre { background: var(--surface2); border-radius: 8px; padding: 10px 12px; overflow-x: auto; white-space: pre-wrap; font: 14px/1.45 "IBM Plex Mono", monospace; margin: 0 0 10px; }
 .answer code { font: .9em "IBM Plex Mono", monospace; background: var(--surface2); border-radius: 4px; padding: 1px 4px; }
+.answer a { color: var(--accent); text-underline-offset: 2px; }
+.extras img { display: block; max-width: 100%; max-height: 60dvh; border: 1px solid var(--line); border-radius: 10px; margin-bottom: 12px; }
+.choices { display: flex; flex-wrap: wrap; gap: 8px; }
+.choices button { border-color: var(--accent); }
 .doing { color: var(--muted); font-size: 14px; }
 .ask { border: 1px solid var(--warn); background: var(--warn-soft); border-radius: 12px; padding: 14px; }
 .ask h3 { margin: 0 0 8px; font-size: 16px; }
