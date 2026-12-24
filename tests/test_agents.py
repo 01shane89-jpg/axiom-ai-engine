@@ -530,3 +530,112 @@ def test_a_short_turn_gets_no_task_note(parts, workspace):
     run = Run("c000000000000")
     _finish(make_team(parts, client, context_size=16384), run)
     assert not any("Older tool results were removed" in json.dumps(call["messages"]) for call in client.calls)
+
+
+def _allow_all(run):
+    import threading
+
+    def worker():
+        seen = 0
+        while not run.done:
+            for event in run.events_after(seen, wait=1):
+                seen = event["seq"]
+                if event["type"] == "approval_needed":
+                    run.answer(event["approval_id"], "allow")
+    thread = threading.Thread(target=worker, daemon=True)
+    thread.start()
+    return thread
+
+
+def _test_script(workspace):
+    (workspace / "test_value.py").write_text(
+        "import sys\nvalue = open('value.txt').read().strip()\nprint('expected good, got', value)\nsys.exit(0 if value == 'good' else 1)\n", encoding="utf-8")
+    return f'"{sys.executable}" test_value.py'
+
+
+def test_a_failing_test_after_a_change_sends_the_model_back_with_the_output(parts, workspace):
+    # Step 5: the runtime decides the coding task is done, from the test it ran, not the model's word.
+    registry, *_ = parts
+    grant = registry.add(str(workspace), "code")
+    command = _test_script(workspace)
+    client = ScriptedClient([
+        tool_call("write_file", call_id="1", folder_id=grant.id, path="value.txt", content="bad"),
+        tool_call("run_command", call_id="2", folder_id=grant.id, command=command),
+        answer("Fixed it."),
+        tool_call("write_file", call_id="3", folder_id=grant.id, path="value.txt", content="good"),
+        tool_call("run_command", call_id="4", folder_id=grant.id, command=command),
+        answer("Fixed it, and the test passes."),
+    ])
+    run = Run("c000000000000")
+    waiter = _allow_all(run)
+    history = _finish(make_team(parts, client), run)
+    waiter.join(5)
+    note = client.calls[3]["messages"][-1]["content"]
+    assert note.startswith("(Not done yet") and "expected good, got bad" in note
+    assert run.final == "Fixed it, and the test passes." or history[-1]["content"] == "Fixed it, and the test passes."
+    assert len(client.calls) == 6
+
+
+def test_the_done_check_gives_up_after_two_tries_and_lets_the_answer_stand(parts, workspace):
+    registry, *_ = parts
+    grant = registry.add(str(workspace), "code")
+    command = _test_script(workspace)
+    client = ScriptedClient([
+        tool_call("write_file", call_id="1", folder_id=grant.id, path="value.txt", content="bad"),
+        tool_call("run_command", call_id="2", folder_id=grant.id, command=command),
+        answer("Done."), answer("Done."), answer("I could not fix it; the test still fails."),
+    ])
+    run = Run("c000000000000")
+    waiter = _allow_all(run)
+    history = _finish(make_team(parts, client), run)
+    waiter.join(5)
+    assert len(client.calls) == 5 and history[-1]["content"] == "I could not fix it; the test still fails."
+
+
+def test_a_turn_with_no_change_or_no_test_is_not_held_back(parts, workspace):
+    registry, *_ = parts
+    grant = registry.add(str(workspace), "code")
+    command = _test_script(workspace)
+    (workspace / "value.txt").write_text("bad", encoding="utf-8")
+    # ran the failing test but changed nothing: a question about the failure, answered as is
+    client = ScriptedClient([tool_call("run_command", folder_id=grant.id, command=command), answer("It fails because value.txt says bad.")])
+    run = Run("c000000000000")
+    waiter = _allow_all(run)
+    _finish(make_team(parts, client), run)
+    waiter.join(5)
+    assert len(client.calls) == 2
+    # changed a file but ran no test: nothing to check against
+    client = ScriptedClient([tool_call("write_file", folder_id=grant.id, path="notes.md", content="x"), answer("Wrote the note.")])
+    _finish(make_team(parts, client), Run("c000000000000"))
+    assert len(client.calls) == 2
+
+
+def test_a_reply_that_only_announces_its_next_step_is_sent_back_to_take_it(parts, workspace):
+    registry, *_ = parts
+    grant = registry.add(str(workspace), "read")
+    client = ScriptedClient([
+        tool_call("read_file", call_id="1", folder_id=grant.id, path="notes.txt"),
+        answer("Now I see the issue. The file is truncated. Let me read the rest:"),
+        tool_call("read_file", call_id="2", folder_id=grant.id, path="notes.txt", start_line=1),
+        answer("The note says hello."),
+    ])
+    run = Run("c000000000000")
+    history = _finish(make_team(parts, client), run)
+    assert len(client.calls) == 4 and client.calls[2]["messages"][-1]["content"].startswith("(You said what you would do next")
+    assert history[-1]["content"] == "The note says hello."
+
+
+def test_announcing_is_asked_about_twice_at_most_and_never_without_steps(parts, workspace):
+    from axiom_ai_engine.agents import _announces_next_step
+    assert _announces_next_step("Let me search for the test file:")
+    assert _announces_next_step("I found it. I'll fix the export next.")
+    assert not _announces_next_step("Fixed: the export was missing. Let me know if you want more.")
+    assert not _announces_next_step("The test passes now.")
+    registry, *_ = parts
+    grant = registry.add(str(workspace), "read")
+    client = ScriptedClient([tool_call("read_file", folder_id=grant.id, path="notes.txt")] + [answer("Let me look again:")] * 3)
+    _finish(make_team(parts, client), Run("c000000000000"))
+    assert len(client.calls) == 4
+    client = ScriptedClient([answer("Let me think about that:")])  # no steps taken: a chat reply, left alone
+    _finish(make_team(parts, client), Run("c000000000000"))
+    assert len(client.calls) == 1
