@@ -148,6 +148,7 @@ def test_a_question_goes_to_the_model_with_only_the_course_and_no_answer(desk):
     learner.say("start onboarding with Dana")
     learner.say("What does copy mean here?")
     system = learner.reply.ask[0]["content"]
+    assert "[On screen now: " in system
     assert "Forty sites can copy one report." in system and "good question for Robin" in system
     learner.say("next")
     learner.say("what is a source?")
@@ -351,3 +352,18 @@ def test_a_bad_for_is_refused(who):
 def test_a_lesson_must_have_something_for_everyone(own):
     with pytest.raises(CourseError, match="nothing for people"):
         parse_course({**COURSE, "lessons": [{"id": "1", "title": "T", "steps": [{"type": "say", "text": "Yours.", "for": ["Karina"]}]}]})
+
+
+def test_the_model_knows_which_question_is_open_and_not_to_praise_a_wrong_answer(desk):
+    learner = Learner(desk)
+    learner.say("start onboarding with Dana")
+    assert "How many sources" in learner.say("next")
+    learner.say("I don't get it, can you say that more simply?")
+    system = learner.reply.ask[0]["content"]
+    question = next(step for step in desk.course("welcome")["lessons"][0]["steps"] if step["type"] == "check")
+    assert f"A question for the learner to answer: {question['q']}" in system
+    assert question["why"] not in system and "never say or hint which answer is right" in system
+    while "In your own words" not in learner.say("skip"):
+        pass
+    learner.say("More people saying it makes it true.")
+    assert "don't call any of it correct" in learner.reply.ask[0]["content"]
