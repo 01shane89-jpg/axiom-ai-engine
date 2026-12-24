@@ -112,6 +112,22 @@ Set it up once in **Settings > Voice**:
   answer stops it" must be on as well. It runs on the processor and needs `onnxruntime`. It does
   nothing for the Windows voices, and goes back to loudness whenever anything goes wrong.
 
+## Add files to a chat
+
+Press **Add files** under the message box, drop files on the window, or paste them, then ask about them.
+
+- **What works:** PDF and Word (.docx) up to 50 MB, and text, Markdown, CSV and code files up to 2 MB. Up to
+  five files go with one message. Save Excel sheets as CSV and slides as PDF first.
+- **Not pictures or scans.** The chat model reads text only. Pictures would need a model that can see.
+- **Long files:** about 14,000 characters fit at once with the standard context size. The chat says how much was
+  read, and she looks up the rest when you ask about it.
+- Only that chat can read the file. The app keeps a copy of its text in its data folder and never touches your
+  file. The copy goes once the deleted chat has left the trash (30 days). With the chat model on another computer,
+  the text goes to that computer.
+- Files whose names look like passwords or keys, or match your keep-out list, are refused. The app sees only the
+  file's name, not its folder, so a kept-out folder doesn't stop you from adding a file from it. Off in safe mode,
+  in course chats, in the assist window and on phones.
+
 ## Courses: let Sam teach
 
 The Courses button in the left strip lets Sam take one person through written lessons, one short step at a

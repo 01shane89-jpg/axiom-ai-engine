@@ -57,6 +57,12 @@ def _match(words: list[str], text: str) -> bool:
     return any(word.replace("\\", "/").strip("/") in text for word in words)
 
 
+def _holds_secrets(name: str) -> bool:
+    """A lower-case file name that says it holds passwords, keys or sign-ins."""
+    ending = Path(name).suffix
+    return bool(SECRET_FILES.fullmatch(name) or ending in SECRET_ENDINGS or (SECRET_WORDS.search(name) and ending not in CODE_ENDINGS))
+
+
 @dataclass
 class FileRequest:
     """What the person sees before a file change that asks. The key is unique: one yes, one change."""
@@ -95,6 +101,15 @@ class Computer:
     def _words(self) -> list[str]:
         return [word for word in (part.strip().lower() for part in re.split(r"[,\n]", str(self._settings().get("computer_keep_out") or ""))) if word]
 
+    def secret_name(self, name: str) -> str:
+        """Why a file with this name is off limits wherever it is, or ''."""
+        name = name.lower()
+        if _holds_secrets(name):
+            return "That can hold passwords, keys or sign-ins, so it is off limits. Only the person opens it."
+        if _match(self._words(), name):
+            return "That is on the person's keep-out list."
+        return ""
+
     def secret(self, path: Path) -> str:
         """Why this (already resolved) path is off limits altogether, or ''."""
         parts = [part.lower() for part in path.relative_to(self._root).parts]
@@ -105,9 +120,7 @@ class Computer:
         person = parts[len(self._home.relative_to(self._root).parts):] if self._home in path.parents else parts[2:] if parts[:1] == ["users"] else []
         if person and (person[0].startswith(".") or person[0].startswith("onedrive") and len(person) > 1 and person[1].startswith(".")) or (".git" in parts and name == "config"):
             return "Programs keep sign-ins there, so it is off limits. Only the person opens it."
-        ending = Path(name).suffix
-        if (SECRET_FOLDERS & set(parts) or SECRET_FILES.fullmatch(name) or ending in SECRET_ENDINGS
-                or (SECRET_WORDS.search(name) and ending not in CODE_ENDINGS)):
+        if SECRET_FOLDERS & set(parts) or _holds_secrets(name):
             return "That place can hold passwords, keys or sign-ins, so it is off limits. Only the person opens it."
         if _match(self._words(), "/".join(parts)):
             return "That is on the person's keep-out list."

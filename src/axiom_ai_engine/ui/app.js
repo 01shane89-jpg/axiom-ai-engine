@@ -621,7 +621,7 @@ function renderConversation(conversation) {
     return;
   }
   for (const turn of conversation.turns) {
-    box.append(el("div", { class: "user-msg", text: turn.user }));
+    box.append(userBubble(turn.user, turn.files));
     const view = new TurnView(turn.run_id);
     box.append(view.root);
     for (const event of turn.events) view.add(event, true);
@@ -707,6 +707,10 @@ class TurnView {
         this.step(item);
         break;
       }
+      case "file_part":
+        // Always in view, whatever the answer says: she has not read all of it.
+        this.approvals.before(el("p", { class: "hint", text: `Only the first ${event.percent}% of ${event.name} fits at once. Ask about something further in and ${assistantName() || "the assistant"} looks it up.` }));
+        break;
       case "approval_needed":
         this.approvals.append(this.approvalCard(event, replay));
         // The full-window face would hide the question while it waits for your click.
@@ -819,6 +823,11 @@ class TurnView {
   }
 }
 
+function userBubble(text, files) {
+  const names = files?.length ? el("ul", { class: "sent-files", "aria-label": "Files sent with this message" }, ...files.map((file) => el("li", { text: file.name }))) : null;
+  return el("div", { class: "user-msg", text }, names);
+}
+
 // ---- sending and following a turn -----------------------------------------------------
 async function send(text, { spoken = false } = {}) {
   if (!state.conversationId) {
@@ -828,12 +837,21 @@ async function send(text, { spoken = false } = {}) {
     refresh().catch(() => {});
   }
   stopSpeaking();
+  const files = await AxiomAttach.take();
   const box = $("messages");
   box.querySelector(".empty")?.remove();
   box.querySelectorAll(".choices").forEach((old) => old.remove());
-  box.append(el("div", { class: "user-msg", text }));
-  const { run_id } = await api("POST", `/api/conversations/${state.conversationId}/messages`, { text, voice: spoken });
-  follow(run_id);
+  const bubble = userBubble(text, files);
+  box.append(bubble);
+  let started;
+  try {
+    started = await api("POST", `/api/conversations/${state.conversationId}/messages`, { text, voice: spoken, ...(files.length ? { files: files.map((file) => file.id) } : {}) });
+  } catch (error) {
+    // Nothing was sent: the files go back into the message box.
+    if (files.length) { bubble.remove(); AxiomAttach.putBack(files); }
+    throw error;
+  }
+  follow(started.run_id);
 }
 
 async function follow(runId) {
@@ -917,12 +935,21 @@ function setBusy(busy) {
   $("stop").hidden = !busy;
 }
 
+AxiomAttach.start();
 $("composer").addEventListener("submit", async (event) => {
   event.preventDefault();
-  const text = $("input").value.trim();
-  if (!text || state.runId) return;
+  if (state.runId) return;
+  if (AxiomAttach.reading()) { hint("Still reading your file. Send again in a moment."); return; }
+  const files = AxiomAttach.count();
+  const text = $("input").value.trim() || (files ? `Read the added file${files === 1 ? "" : "s"} and tell me the main points.` : "");
+  if (!text) return;
+  const typed = $("input").value;
   $("input").value = "";
-  try { await send(text); } catch (error) { alertInline(error.message); setBusy(false); }
+  try { await send(text); } catch (error) {
+    if (files && !$("input").value) $("input").value = typed;
+    alertInline(error.message);
+    setBusy(false);
+  }
 });
 $("input").addEventListener("keydown", (event) => {
   if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); $("composer").requestSubmit(); }
