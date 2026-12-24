@@ -100,6 +100,8 @@ class Backend(Protocol):
     def launch(self, app_id: str) -> None: ...
     def open_url(self, url: str) -> None: ...
     def spot(self, window: Window, control: Control | None) -> tuple[int, int, bool] | None: ...  # the middle of it on the screen, and whether another window covers it
+    def frame(self, window: Window) -> tuple[int, int, int, int] | None: ...  # where the window is on the screen
+    def text_area(self, window: Window, chars: int) -> tuple[int, int, int, int] | None: ...  # where the first so many characters of the last read are; None when that can't be told
     # Her own browser window: a separate browser profile, kept in the folder given.
     def own_pid(self, profile: str) -> int: ...  # 0 when it isn't running
     def open_own(self, url: str, profile: str) -> None: ...
@@ -122,6 +124,12 @@ BLOCKED_APPS = {
 BROWSERS = {"chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "vivaldi.exe", "arc.exe"}
 OWN_TITLE = "Axiom AI Engine"
 SCREEN_BUSY = "You are already working on the screen in another chat. Say that, and that they can ask again when that one is done."
+# What is written under her on the screen (overlay.py) during a step; after it, its own summary.
+DOING = {
+    "list_windows": "Looking at your open windows", "read_window": "Taking in this window", "press": "Clicking", "type_text": "Typing", "press_keys": "Pressing keys",
+    "scroll": "Scrolling", "switch_window": "Switching windows", "open_app": "Opening an app", "open_website": "Opening a website",
+}
+READ_IT = "Read this, thinking it over"
 RISKY_SITE = "{} is on the high-risk website list, so I don't open it or work there. Don't look for another way in; tell the person."
 POINTS_AT_SCREEN = re.compile(r"\b(this|these|that|here|it says|(the|my) (page|screen|window|site|website|tab|document|form|e-?mail|message|article|sheet)|on screen|in front|looking at|reading)\b", re.I)
 COMMON_WORDS = {"open", "this", "that", "with", "from", "your", "page", "window", "untitled", "home", "work", "what", "type", "send", "file", "document", "message", "google", "microsoft", "times"}
@@ -512,7 +520,10 @@ class Desktop:
             return
         if what in self._refused:
             raise DesktopError(f"The person already said no to this: {what[:200]}. It was not done, and I'm not asking them twice. Stop here. Tell them you left it alone because they said no, not that it doesn't work.", shown="You already said no to this, so she left it alone")
-        if approve(DesktopRequest(command=what + (f"\n({reason})" if reason else ""), folder_label=app)) == "deny":
+        self._say("Waiting for your OK", busy=False)
+        answer = approve(DesktopRequest(command=what + (f"\n({reason})" if reason else ""), folder_label=app))
+        self._say("You said no" if answer == "deny" else "Thank you, going on")
+        if answer == "deny":
             self._refused.add(what)
             raise DesktopError("The answer to this step was no: the person pressed Deny, so it was not done. Nothing is broken. Don't retry it or look for another way to do it. Stop here, say that you left it alone because they said no, and ask: what would you like me to do instead?", shown="You said no, so she left it alone")
 
@@ -572,7 +583,24 @@ class Desktop:
             self._shown_for = self._chat
             self._overlay.show()
 
-    def _point(self, window: Window, control: Control | None = None, *, click: bool = False) -> bool:
+    def _say(self, text: str, busy: bool = True) -> None:
+        """The step she is on, for the person to see on the screen."""
+        if self._overlay is not None and self.settings().get("assist_show", True):
+            self._overlay.say(text, busy)
+
+    def _outline(self, window: Window, text: str) -> None:
+        """Outline what she was given of a window: its text up to where it was cut off."""
+        if self._overlay is None or self._backend is None or not text or not self.settings().get("assist_show", True):
+            return
+        try:
+            spot = self._backend.spot(window, None)
+            area = self._backend.text_area(window, MAX_TEXT_CHARS)
+        except DesktopError:
+            return
+        if spot is not None and not spot[2] and area is not None:
+            self._overlay.mark(area)
+
+    def _point(self, window: Window, control: Control | None = None, *, click: bool = False, wait: bool = True) -> bool:
         """Her pointer goes to what she is about to use. Only a picture: no step fails over it.
         True when another window covers that place."""
         if self._overlay is None or self._backend is None or not self.settings().get("assist_show", True):
@@ -581,10 +609,11 @@ class Desktop:
             spot = self._backend.spot(window, control)
             if spot is None and control is not None:  # scrolled out of sight
                 spot, click = self._backend.spot(window, None), False
+            frame = self._backend.frame(window) if spot is not None else None
         except DesktopError:
             return False
         if spot is not None:
-            self._overlay.point(spot[0], spot[1], click=click, covered=spot[2])
+            self._overlay.point(spot[0], spot[1], click=click, covered=spot[2], window=frame, wait=wait)
         return spot is not None and spot[2]
 
     def finish(self, chat: str) -> None:
@@ -594,6 +623,20 @@ class Desktop:
             self._user = ""
         if self._overlay is not None and self._shown_for == chat:
             self._overlay.hide()
+
+    def stay(self, on: bool, text: str | None = None) -> bool:
+        """Assist mode with its window folded: she stays on the screen, her words under her.
+        False when she can't be shown, so the window shows them instead."""
+        settings = self.settings()
+        if self._overlay is None:
+            return False
+        if not on or self.locked() or not (settings.get("assist_show", True) and settings.get("assist_show_her", True)):
+            self._overlay.leave()
+            return False
+        shown = self._overlay.home(settings.get("assist_side") or "right")
+        if shown and text is not None:
+            self._overlay.tell(text)
+        return shown
 
     # ---- the tools -------------------------------------------------------------------
     def call(self, name: str, args: dict[str, Any], approve: Callable[[DesktopRequest], str], stop: threading.Event | None = None) -> tuple[dict[str, Any], str]:
@@ -605,9 +648,14 @@ class Desktop:
         with self._lock:
             backend = self._ready(stop)
             self._show()
-            if self._for_sealed(name, args):
-                return self._sealed_step(name, args, approve, stop)
-            return tool(backend, args, approve, stop)
+            self._say(DOING.get(name, ""))
+            try:
+                result, summary = self._sealed_step(name, args, approve, stop) if self._for_sealed(name, args) else tool(backend, args, approve, stop)
+            except DesktopError:
+                self._say("That step didn't go through")
+                raise
+            self._say(READ_IT if name == "read_window" else summary)
+            return result, summary
 
     def _do_list_windows(self, backend: Backend, args: dict[str, Any], approve: Any, stop: Any) -> tuple[dict[str, Any], str]:
         rows, hidden = [], 0
@@ -626,8 +674,10 @@ class Desktop:
         window = self._window(str(args.get("window") or ""))
         self._look_into(window, approve, stop)
         window = self._window(window.id)
-        if approve is not None:  # not for the look at the window in front that comes with a question
-            self._point(window)
+        if approve is None:  # the look at the window in front that comes with a question about it
+            self._show()
+            self._say(DOING["read_window"])
+        self._point(window, wait=False)
         controls, text = backend.read(window)
         controls = [item for item in controls if not self._own_tab(window, item)]
         find = str(args.get("find") or "").strip().lower()
@@ -643,6 +693,9 @@ class Desktop:
             lines.append(f"[{key}] {control.kind} “{control.name[:90]}”" + (f" = {value}" if value else "") + ("" if control.enabled else " (greyed out)"))
         body = {**({"note": KEEP_HERE} if self.is_own(window) else {}), "title": window.title[:150], "app": window.app, "controls": lines, "text": text[:MAX_TEXT_CHARS]}
         self._current = window.id
+        self._outline(window, text)
+        if approve is None:
+            self._say(READ_IT)
         result = {"window": window.id, "from_window": body}
         if len(controls) > MAX_CONTROLS:
             result["note"] = f"{len(controls) - MAX_CONTROLS} more controls not shown. Use find to narrow it."
@@ -1050,8 +1103,9 @@ ASSIST_RULES = (
 
 
 # ---- Windows -----------------------------------------------------------------------------
-def open_desktop(**kwargs: Any) -> Desktop:
-    """The real thing on Windows with the "assist" extra installed; otherwise says what's missing."""
+def open_desktop(figure: Callable[[], dict[str, Any]] = dict, **kwargs: Any) -> Desktop:
+    """The real thing on Windows with the "assist" extra installed; otherwise says what's missing.
+    figure: her clips for the overlay (companion.py)."""
     if sys.platform != "win32":
         return Desktop(None, "Assist mode can only work apps on Windows.", **kwargs)
     if find_spec("uiautomation") is None:
@@ -1060,7 +1114,13 @@ def open_desktop(**kwargs: Any) -> Desktop:
     from .overlay import Overlay
 
     settings = kwargs.get("settings", dict)
-    return Desktop(OneThread(WindowsBackend), overlay=Overlay(lambda: str(settings().get("assistant_name") or "")), **kwargs)
+    overlay = Overlay(
+        lambda: str(settings().get("assistant_name") or ""),
+        figure=lambda: figure() if settings().get("assist_show_her", True) else {},
+        side=lambda: "right" if settings().get("assist_side") == "left" else "left",  # away from the assist window
+        allowed=lambda: not kwargs.get("locked", bool)(),
+    )
+    return Desktop(OneThread(WindowsBackend), overlay=overlay, **kwargs)
 
 
 class OneThread:
