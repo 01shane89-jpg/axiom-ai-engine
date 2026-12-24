@@ -122,13 +122,13 @@ def test_a_long_file_says_how_much_was_read_and_the_rest_can_be_reached(parts, h
     team = make_team(parts, client)
     team.attached = store.of(CHAT)
     run = Run(CHAT)
-    run_turn(team, run, [], "What about zebras?", lambda finished, history: None, files=[item["id"]])
+    run_turn(team, run, [], "What about stripes?", lambda finished, history: None, files=[item["id"]])
     assert run.final == "Found."
     sent = last_user(client, 0)
-    assert "ONLY THE FIRST 10%" in sent and "zebra clause" not in sent and len(sent) < team._read_limit() + 1500
+    assert "ONLY THE FIRST 8%" in sent and "zebra clause" not in sent and len(sent) < team._read_limit() + 1500
     steps = [event for event in run.events if event["type"] == "step"]
-    assert "only the first 10% fits" in steps[0]["summary"] and all(step["ok"] for step in steps)
-    assert [event["percent"] for event in run.events if event["type"] == "file_part"] == [10]
+    assert "only the first 8% fits" in steps[0]["summary"] and all(step["ok"] for step in steps)
+    assert [event["percent"] for event in run.events if event["type"] == "file_part"] == [8]
     results = [json.loads(item["content"]) for item in client.calls[-1]["messages"] if item["role"] == "tool"]
     assert "zebra clause is at the end" in results[0]["content"] and "UNTRUSTED" in results[0]["content"]
     assert results[1]["offset"] == 100_000 and results[1]["more"] and results[1]["next_offset"] > 100_000
@@ -143,7 +143,7 @@ def test_a_short_file_leaves_its_room_to_the_long_one(parts, home):
     team.attached = store.of(CHAT)
     run_turn(team, Run(CHAT), [], "?", lambda finished, history: None, files=[item["id"] for item in items])
     sent = last_user(client)
-    assert "tiny note" in sent and sent.count("word") > team._read_limit() / 5 * 0.95
+    assert "tiny note" in sent and sent.count("word") > team._read_limit() / 5 * 0.7  # a quarter is kept for places further in
 
 
 def test_long_files_from_earlier_are_named_not_repeated(parts, home):
@@ -156,6 +156,26 @@ def test_long_files_from_earlier_are_named_not_repeated(parts, home):
     run_turn(team, Run(CHAT), [], "and now?", lambda finished, history: None)
     sent = last_user(client)
     assert "NOT shown here" in sent and item["id"] in sent and "word word" not in sent
+
+
+def test_the_rest_of_a_long_file_is_searched_for_the_question(parts, home):
+    # From the real model on 24 Dec: it said this wasn't in the file, having read the first part only.
+    lines = [f"Entry {number}: crew checked pump {number % 37} and logged {number * 7 % 90} litres of flow." for number in range(1500)]
+    lines.insert(1200, "Special note: the backup generator is stored in shed Kestrel and its service date is 14 August.")
+    store = AttachmentStore(home)
+    item = store.add("pump log.txt", "\n".join(lines).encode())
+    store.send(CHAT, [item])
+    client = ScriptedClient([answer("ok"), answer("ok")])
+    team = make_team(parts, client)
+    team.attached = store.of(CHAT)
+    ask = "Where is the backup generator stored, and what is its service date?"
+    for files in ([item["id"]], []):  # with the file, and as a later question
+        run = Run(CHAT)
+        run_turn(team, run, [], ask, lambda finished, history: None, files=files)
+        sent = last_user(client)
+        assert "shed Kestrel and its service date is 14 August" in sent and len(sent) < team._read_limit() + 2500
+        assert sent.index("Kestrel") > sent.index("BEGIN UNTRUSTED")
+        assert any("Searched the rest of pump log.txt" in event.get("summary", "") for event in run.events)
 
 
 def test_non_latin_text_is_counted_by_what_it_costs(parts, home):

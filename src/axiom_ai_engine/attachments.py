@@ -12,12 +12,14 @@ A deleted chat's files go when the chat leaves the trash; a file added but never
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import shutil
 import tempfile
 import threading
 import time
+from collections import Counter
 from pathlib import Path
 from typing import Any, Callable
 from uuid import uuid4
@@ -140,20 +142,25 @@ def part(text: str, offset: int, limit: int, weigh: Callable[[str], int]) -> str
     return piece
 
 
-def find(text: str, query: str) -> list[dict[str, Any]]:
-    """The places that hold most of the words asked for, in the order they appear."""
-    words = list(dict.fromkeys(re.findall(r"\w+", query.lower())))[:12]
+def find(text: str, query: str, start: int = 0, limit: int = MAX_HITS) -> list[dict[str, Any]]:
+    """The places from start on that best match the words asked for, in the order they appear.
+    A word that is rare in the file counts for more than one that is everywhere."""
+    words = [word for word in dict.fromkeys(re.findall(r"\w+", query.lower())) if len(word) > 2 or word.isdigit() or ord(word[0]) > 0x24F][:40]
     if not words:
-        raise AttachmentError("Give words to find.")
+        return []
     pattern = re.compile("|".join(re.escape(word) for word in sorted(words, key=len, reverse=True)), re.I)
+    seen: Counter[str] = Counter()
     spots: dict[int, tuple[set[str], int]] = {}
     for match in pattern.finditer(text):
-        block = match.start() // 400
-        found, first = spots.get(block, (set(), match.start()))
-        found.add(match.group().lower())
-        spots[block] = (found, first)
-    best = sorted(spots.values(), key=lambda spot: (-len(spot[0]), spot[1]))[:MAX_HITS]
-    return [{"offset": max(0, first - 150), "text": text[max(0, first - 150):first + 450]} for _found, first in sorted(best, key=lambda spot: spot[1])]
+        word = match.group().lower()
+        seen[word] += 1
+        if match.start() < start:
+            continue
+        found, _first = spots.setdefault(match.start() // 400, (set(), match.start()))
+        found.add(word)
+    scored = [(sum(1 / (1 + math.log(seen[word])) for word in found), first) for found, first in spots.values()]
+    best = sorted(scored, key=lambda spot: (-spot[0], spot[1]))[:limit]
+    return [{"offset": max(0, first - 150), "text": text[max(0, first - 150):first + 450]} for score, first in sorted(best, key=lambda spot: spot[1]) if score >= best[0][0] / 2]
 
 
 class AttachmentStore:
