@@ -33,6 +33,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable
 from uuid import uuid4
 
+from .artifacts import ARTIFACT_SPECS, ARTIFACT_TOOLS, ARTIFACT_WRITES, ArtifactError, ChatArtifacts
 from .mathtext import CalcError, calculate, plain_maths
 from .audit import AuditLog
 from .brain import FileIndex
@@ -68,7 +69,7 @@ WRITE_TOOLS = CODE_TOOLS | {"write_draft"}
 FOLDER_TOOLS = set(READ_TOOLS) | {"write_draft"} | CODE_TOOLS
 # What still works in a chat that holds something from her own website (desktop.own_site).
 # Everything else could carry it off this computer or into another chat.
-PRIVATE_TOOLS = set(READ_TOOLS) | DESKTOP_TOOLS | {"use_computer", "read_attachment", "update_tasks", "calculate", "delegate", "use_skill", "system_status"}
+PRIVATE_TOOLS = set(READ_TOOLS) | DESKTOP_TOOLS | {"use_computer", "read_attachment", "update_tasks", "calculate", "delegate", "use_skill", "system_status"} | set(ARTIFACT_TOOLS)
 PRIVATE_REFUSAL = "This chat holds things from your own website, which stay on this computer, so {} is off in this chat. Give the answer here instead; for anything else the person can start a new chat."
 # A chat that has looked inside recorded traffic: packets show who this computer talks to, and
 # anyone can put words in one, so nothing in that chat goes to Claude or an outside service.
@@ -645,8 +646,11 @@ class AgentTeam:
         private_client: Callable[[], Any] | None = None,
         computer: Desktop | None = None,
         wake: Callable[[], dict[str, Any]] | None = None,
+        artifacts: ChatArtifacts | None = None,
     ) -> None:
         self.wake = wake  # wake the other computer (wake.py); None = no other computer is set up
+        # artifacts: this chat's pages, documents and charts (artifacts.py), for the lead only.
+        self.artifacts = artifacts
         # private_client: this computer's own model, the only one that sees a private chat.
         self.private_client = private_client
         # desktop: the screen, for the lead only. Messages from the assist window have it from the
@@ -768,6 +772,8 @@ class AgentTeam:
             tools.append({"type": "function", "function": {"name": "wake_other_computer", **TOOL_SPECS["wake_other_computer"]}})
         if role == "lead" and self.gpu is not None:
             tools.append({"type": "function", "function": {"name": "gpu_status", **TOOL_SPECS["gpu_status"]}})
+        if role == "lead" and self.artifacts is not None and not self.read_only:
+            tools += [{"type": "function", "function": {"name": name, **ARTIFACT_SPECS[name]}} for name in ARTIFACT_TOOLS]
         if self.read_only:
             tools = [tool for tool in tools if tool["function"]["name"] not in WRITE_TOOLS]
         if role == "lead" and self.desktop is not None and not self.read_only:
@@ -976,7 +982,7 @@ class AgentTeam:
         Any write starts the count again, so re-running tests after an edit always works."""
         seen = run.__dict__.setdefault("calls_seen", {})
         mine = seen.setdefault(agent, {})
-        if name in WRITE_TOOLS:
+        if name in WRITE_TOOLS | ARTIFACT_WRITES:
             mine.clear()
             return ""
         key = name + " " + json.dumps(args, sort_keys=True, ensure_ascii=False)
@@ -998,6 +1004,9 @@ class AgentTeam:
             run.emit("step", agent=agent, tool=name, ok=False, summary=f"{name}: arguments were not valid JSON")
             size = len(raw) if isinstance(raw, str) else 0
             if size > 1500:  # almost always an answer that ran out of room part way through the call
+                if name in ARTIFACT_WRITES:
+                    return json.dumps({"error": f"Your {name} call was cut off after about {size} characters, so nothing was made. "
+                                                "Make a shorter first version, then add to it with change_artifact and an empty old_text."})
                 return json.dumps({"error": f"Your {name} call was cut off after about {size} characters, so nothing was done. "
                                             "Make it smaller: change only the lines you need with edit_file, or write a long file in parts."})
             return json.dumps({"error": "Your tool arguments were not valid JSON. Nothing was done. Try again."})
@@ -1038,7 +1047,7 @@ class AgentTeam:
             content, summary, extra, ok = json.dumps({"error": f"That failed: {error.__class__.__name__}"}), f"{name} failed ({error.__class__.__name__})", {}, False
         except LLMError as error:
             content, summary, extra, ok = json.dumps({"error": f"A helper could not reach the model: {error}"}), "A helper could not reach the model", {}, False
-        except (SkillError, PluginError, McpError, ClaudeLineError, DesktopError, WiresharkError, NmapError) as error:
+        except (SkillError, PluginError, McpError, ClaudeLineError, DesktopError, WiresharkError, NmapError, ArtifactError) as error:
             content, summary, extra, ok = json.dumps({"error": str(error)}), getattr(error, "shown", "") or f"{name}: {error}", {}, False
         run.emit("step", agent=agent, tool=name, ok=ok, summary=summary, **extra)
         self.audit.record(
@@ -1137,6 +1146,16 @@ class AgentTeam:
             return self._wireshark_capture(args, run, agent)
         if name == "wireshark_read":
             return self._wireshark_read(args, run)
+        if name in ARTIFACT_TOOLS and self.artifacts is not None:
+            result, summary, shown = self.artifacts.call(name, args, self._read_limit())
+            if "text" in result:
+                self._budget(run, len(result["text"].encode("utf-8")))
+                result["text"], _signals = wrap_untrusted(f"artifact {result['id']}", result["text"])
+            if shown:
+                if run.away:
+                    result["shown"] = "It is kept in this chat on the person's computer; their phone can't show it. Tell them that, and what it is, in a sentence or two."
+                run.emit("artifact", agent=agent, **shown)
+            return json.dumps(result, ensure_ascii=False), summary, {}
         if name == "list_folder":
             result = self.files.list_folder(folder, path)
             return json.dumps(result, ensure_ascii=False), f"Listed {result['folder']}/{result['path']} ({len(result['entries'])} items)", {"path": result["path"]}
@@ -1743,7 +1762,7 @@ def front_note(result: dict[str, Any]) -> str:
     return f"\n\n(In front of the person right now: window {result['window']}. {how})\n{wrapped}"
 
 
-def run_turn(team: AgentTeam, run: Run, history: list[dict[str, Any]], text: str, on_done: Callable[[Run, list[dict[str, Any]]], None], *, voice: bool = False, memory: str = "", passages: list[dict[str, Any]] | None = None, skills: list[tuple[str, str]] | None = None, language: str | None = None, exact_note: str = "", quote_check: dict | None = None, files: list[str] | None = None) -> None:
+def run_turn(team: AgentTeam, run: Run, history: list[dict[str, Any]], text: str, on_done: Callable[[Run, list[dict[str, Any]]], None], *, voice: bool = False, memory: str = "", passages: list[dict[str, Any]] | None = None, skills: list[tuple[str, str]] | None = None, language: str | None = None, exact_note: str = "", quote_check: dict | None = None, files: list[str] | None = None, artifacts: str = "") -> None:
     """Run the lead agent for one message. Called on a background thread.
 
     quote_check: from SkillLibrary.exact_check; the answer's quotes are checked against the
@@ -1764,7 +1783,7 @@ def run_turn(team: AgentTeam, run: Run, history: list[dict[str, Any]], text: str
     # Models follow a reminder next to the question far better than one in the system
     # prompt, so a spoken turn also carries a short note. It is taken off again before
     # the conversation is saved.
-    user_message = {"role": "user", "content": text + skill_note(skills or []) + context_note(passages or []) + (voice_note(language) if voice else "")}
+    user_message = {"role": "user", "content": text + skill_note(skills or []) + context_note(passages or []) + artifacts + (voice_note(language) if voice else "")}
     if exact_note:
         # A switched-on playbook's own note for exactly this message goes last, after the voice
         # note, so the model reads it right before it answers. It overrides the playbook's other

@@ -1,0 +1,31 @@
+/* The artifact panel (artifacts.js). It takes the last column, where Sam's face is, while it is open. */
+body.artifact-open .shell, body.sam-on.artifact-open .shell { grid-template-columns: 56px 264px minmax(320px, 1fr) minmax(380px, 1fr); }
+body.artifact-open.list-closed .shell, body.sam-on.artifact-open.list-closed .shell { grid-template-columns: 56px 0 minmax(320px, 1fr) minmax(380px, 1.2fr); }
+body.sam-on.artifact-open .sam-panel { display: none; }
+@media (max-width: 1040px) {
+  body.artifact-open .shell, body.sam-on.artifact-open .shell { grid-template-columns: 56px 0 minmax(300px, 1fr) minmax(320px, 1.1fr); }
+  body.artifact-open .sidebar { visibility: hidden; padding: 0; border: 0; overflow: hidden; }
+}
+.artifact-panel { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--panel); border-left: 1px solid var(--line); }
+.artifact-head { display: flex; align-items: center; gap: 8px; padding: 12px 14px 8px; }
+.artifact-head select { flex: 1; min-width: 0; font-size: var(--fs-4); font-weight: 600; background: transparent; border: 1px solid transparent; border-radius: 8px; padding: 5px 6px; text-overflow: ellipsis; }
+.artifact-head select:hover { border-color: var(--line); }
+.artifact-head option { background: var(--panel); color: var(--text); font-weight: 400; }
+.artifact-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 0 14px 10px; border-bottom: 1px solid var(--line); font-size: var(--fs-2); }
+.artifact-bar .grow { flex: 1; }
+.artifact-bar button { padding: 4px 10px; min-height: 30px; }
+.artifact-tabs { display: flex; gap: 2px; margin-right: 6px; padding: 2px; border-radius: 10px; background: var(--panel-2); }
+.artifact-tabs button { border-color: transparent; }
+.artifact-tabs button[aria-pressed="true"] { background: var(--panel); border-color: var(--line); font-weight: 600; }
+.artifact-version { color: var(--muted); white-space: nowrap; }
+.artifact-save { display: flex; gap: 8px; align-items: center; padding: 10px 14px; border-bottom: 1px solid var(--line); }
+.artifact-save select { flex: 1; min-width: 0; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); }
+.artifact-save .hint { margin: 0; }
+.artifact-line { margin: 0; padding: 8px 14px; font-size: var(--fs-2); border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.artifact-problem { display: flex; gap: 10px; align-items: center; justify-content: space-between; padding: 8px 14px; font-size: var(--fs-2); background: var(--warn-soft); border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.artifact-problem button { white-space: nowrap; }
+.artifact-body { flex: 1; min-height: 0; display: flex; }
+.artifact-body iframe { flex: 1; width: 100%; border: 0; }
+.artifact-source { flex: 1; min-width: 0; margin: 0; border: 0; border-radius: 0; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.artifact-card { align-self: flex-start; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; max-width: 100%; text-align: left; padding: 10px 14px; border-radius: 10px; background: var(--panel); }
+.artifact-card:hover { border-color: var(--accent); }

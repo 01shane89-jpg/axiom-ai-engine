@@ -27,6 +27,7 @@ from urllib.parse import parse_qs, urlsplit
 from .mathtext import plain_maths
 from . import APP_NAME, __version__
 from .agents import turn_record, SCREEN_STEPS, AgentTeam, DraftStream, Run, lead_system, memory_block, rules_block, run_turn
+from .artifacts import ArtifactServer, ArtifactStore, ChatArtifacts, artifacts_note, file_for, render
 from .brain import FileIndex
 from .audit import AuditLog
 from .attachments import MAX_UPLOAD_BYTES, AttachmentStore, clean_name as clean_file_name
@@ -76,6 +77,8 @@ STATIC_FILES = {
     "/avatar.js": ("avatar.js", "text/javascript; charset=utf-8"),
     "/claude.js": ("claude.js", "text/javascript; charset=utf-8"),
     "/courses.js": ("courses.js", "text/javascript; charset=utf-8"),
+    "/artifacts.js": ("artifacts.js", "text/javascript; charset=utf-8"),
+    "/artifacts.css": ("artifacts.css", "text/css; charset=utf-8"),
     "/sealed.js": ("sealed.js", "text/javascript; charset=utf-8"),
     "/people.js": ("people.js", "text/javascript; charset=utf-8"),
     "/room.js": ("room.js", "text/javascript; charset=utf-8"),
@@ -186,6 +189,7 @@ class Services:
         self.face = LiveFace(home)
         self.closeup = Closeup(home, self.face, say=lambda text: self.tts.synthesize(text, self.settings.load()), quiet=self._unused, record=self.audit.record)
         self.conversations = ConversationStore(home)
+        self.artifacts = ArtifactStore(home)
         self.attachments = AttachmentStore(home)
         self.attachments.sweep(self.conversations.root)
         self.guard = Guard(home)
@@ -431,10 +435,11 @@ class Services:
         chat = self.conversations.memory(conversation_id) if conversation_id else ""
         return rules_block(self.rules()) + memory_block(self.memory.load(), chat) + courses_line(self.courses.load()[0])
 
-    def make_team(self, client: ChatClient, settings: dict[str, Any], remember: Callable[[str, str], str] | None, *, read_only: bool = False, skills: Any = None, assist: bool = False, screen: bool = True) -> AgentTeam:
+    def make_team(self, client: ChatClient, settings: dict[str, Any], remember: Callable[[str, str], str] | None, *, read_only: bool = False, skills: Any = None, assist: bool = False, screen: bool = True, chat: str = "") -> AgentTeam:
+        # chat: the chat whose artifacts the lead may make and change; none in tests and benches.
         return AgentTeam(client=client, folders=self.folders, files=self.files, commands=self.commands, audit=self.audit, settings=settings, skills=skills or self.skills, plugins=self.plugins, remember=remember, brain=self.brain, read_only=read_only, claude=self.claude, desktop=self.desktop if assist else None, private_client=lambda: self.private_client(settings),
                          computer=self.desktop if screen and not read_only else None, system=self.system_report, gpu=self.gpu_report,
-                         wake=self.wake_other_computer if settings.get("remote_model_url") and not read_only else None)
+                         wake=self.wake_other_computer if settings.get("remote_model_url") and not read_only else None, artifacts=ChatArtifacts(self.artifacts, chat) if chat else None)
 
     def system_report(self, view: str, name: str = "") -> dict[str, Any]:
         """Sam's read-only look at this computer, plus the link to the other computer's model."""
@@ -839,7 +844,7 @@ class Services:
             settings = {**settings, "max_steps_per_turn": max(SCREEN_STEPS, settings["max_steps_per_turn"])}
         if away:
             settings = {**settings, "network_scan": False, "wireshark": False}
-        team = self.make_team(client, settings, remember, assist=assist and not away and self.desktop.available, screen=not away)
+        team = self.make_team(client, settings, remember, assist=assist and not away and self.desktop.available, screen=not away, chat=conversation_id)
         memory = self.instructions(conversation_id)
         try:
             self.attachments.send(conversation_id, added)
@@ -851,7 +856,7 @@ class Services:
         self.audit.record("turn_started", run_id=run.id, conversation_id=conversation_id, chars=len(text), voice=voice, assist=assist, away=away, files=len(added))
 
         def on_done(finished: Run, history: list[dict[str, Any]]) -> None:
-            steps = [event for event in finished.events if event["type"] in ("step", "file_part", "note", "tasks", "helper_started", "helper_finished", "approval_needed", "approval_answered", "error")]
+            steps = [event for event in finished.events if event["type"] in ("step", "file_part", "note", "tasks", "helper_started", "helper_finished", "approval_needed", "approval_answered", "error", "artifact")]
             turn = {"run_id": finished.id, "user": text, "final": finished.final, "events": steps}
             if added:
                 turn["files"] = [{"name": item["name"], "chars": item["chars"]} for item in added]
@@ -865,7 +870,7 @@ class Services:
         language = self.turn_language.pop(conversation_id, None) if voice else None
         if voice and not away:  # a phone names the chat it speaks for, so the window's voice stays as it is
             self.speaking_language = language or self.spoken_language.get(conversation_id)
-        thread = threading.Thread(target=run_turn, args=(team, run, list(conversation.get("history") or []), text, on_done), kwargs={"voice": voice, "memory": memory, "passages": passages, "skills": self.skills_for(text), "language": language, "exact_note": self.skills.exact_note(text, [str(item.get("content") or "") for item in conversation.get("history") or [] if item.get("role") == "user"]), "quote_check": self.skills.exact_check(text), "files": [item["id"] for item in added]}, daemon=True)
+        thread = threading.Thread(target=run_turn, args=(team, run, list(conversation.get("history") or []), text, on_done), kwargs={"voice": voice, "memory": memory, "passages": passages, "skills": self.skills_for(text), "language": language, "exact_note": self.skills.exact_note(text, [str(item.get("content") or "") for item in conversation.get("history") or [] if item.get("role") == "user"]), "quote_check": self.skills.exact_check(text), "files": [item["id"] for item in added], "artifacts": artifacts_note(self.artifacts.list(conversation_id))}, daemon=True)
         thread.start()
         return run
 
@@ -992,7 +997,7 @@ class Services:
         def work() -> None:
             try:
                 client = self.private_client(settings) if private else self.model_client(settings)
-                team = self.make_team(client, settings, lambda fact, scope: "", assist=assist and self.desktop.available)
+                team = self.make_team(client, settings, lambda fact, scope: "", assist=assist and self.desktop.available, chat=conversation_id)
                 team.attached = self.attachments.of(conversation_id)
                 system = lead_system(team, self.instructions(conversation_id), voice)
                 messages = [{"role": "system", "content": system}, *(conversation.get("history") or []), {"role": "user", "content": "…"}]
@@ -1744,6 +1749,56 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
         services.audit.record("chat_restored", conversation_id=conversation_id)
         return {"restored": True}
 
+    # Artifacts (artifacts.py). None of these are in LOCKED_ROUTES: locked means none.
+    ARTIFACT = "/api/conversations/(?P<conversation_id>c[0-9a-f]{12})/artifacts"
+
+    def version_wanted(value: Any) -> int | None:
+        if value is None:
+            return None
+        if isinstance(value, bool) or not str(value).isdigit():
+            raise ApiError(400, "A version is a number.")
+        return int(value)
+
+    @route("GET", ARTIFACT)
+    def list_artifacts(body: dict, query: dict, conversation_id: str) -> Any:
+        return {"artifacts": services.artifacts.list(conversation_id)}
+
+    @route("POST", ARTIFACT + "/(?P<artifact_id>a[0-9]{1,3})/view")
+    def view_artifact(body: dict, query: dict, conversation_id: str, artifact_id: str) -> Any:
+        """One version: its source, and a one-off address for the walled-off frame."""
+        about, version = services.artifacts.get(conversation_id, artifact_id, version_wanted(body.get("version")))
+        page = render(about, version["content"], services.settings.load().get("theme", "light"))
+        return {**about, "showing": version["n"], "source": version["content"], "url": services.artifact_pages.view(page)}
+
+    @route("POST", ARTIFACT + "/(?P<artifact_id>a[0-9]{1,3})/restore")
+    def restore_artifact(body: dict, query: dict, conversation_id: str, artifact_id: str) -> Any:
+        number = version_wanted(body.get("version"))
+        if number is None:
+            raise ApiError(400, "Say which version.")
+        about = services.artifacts.restore(conversation_id, artifact_id, number)
+        services.audit.record("artifact_restored", conversation_id=conversation_id, artifact=artifact_id, version=number)
+        return about
+
+    @route("POST", ARTIFACT + "/(?P<artifact_id>a[0-9]{1,3})/save")
+    def save_artifact(body: dict, query: dict, conversation_id: str, artifact_id: str) -> Any:
+        """The person's own click: a new file in a folder's "AI drafts", never over another."""
+        if services.conversations.get(conversation_id).get("private"):
+            raise ApiError(400, "This chat holds things from your own website, so what is made in it stays here.")
+        about, version = services.artifacts.get(conversation_id, artifact_id, version_wanted(body.get("version")))
+        name, text = file_for(about, version["content"])
+        stem, dot, ending = name.rpartition(".")
+        for number in range(1, 100):
+            try:
+                saved = services.files.write_draft(str(body.get("folder_id") or ""), f"{stem} ({number}){dot}{ending}" if number > 1 else name, text)
+                break
+            except FolderError as error:
+                if "already exists" not in str(error):
+                    raise ApiError(400, str(error)) from error
+        else:
+            raise ApiError(400, "There are too many files with that name already.")
+        services.audit.record("artifact_saved", conversation_id=conversation_id, artifact=artifact_id, version=version["n"], path=saved["path"])
+        return saved
+
     @route("POST", "/api/conversations/(?P<conversation_id>c[0-9a-f]{12})/messages")
     def send_message(body: dict, query: dict, conversation_id: str) -> Any:
         run = services.start_chat(conversation_id, str(body.get("text") or ""), voice=body.get("voice") is True, assist=body.get("assist") is True, files=body.get("files"))
@@ -2004,9 +2059,7 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
             self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(payload)))
-            for name, value in (extra or {}).items():
-                self.send_header(name, value)
-            for name, value in SECURITY_HEADERS.items():
+            for name, value in {**SECURITY_HEADERS, **(extra or {})}.items():
                 self.send_header(name, value)
             self.end_headers()
             self.wfile.write(payload)
@@ -2030,7 +2083,12 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
                     data = data.replace(b"__AXIOM_TOKEN__", token.encode("ascii"))
                     theme = services.settings.load().get("theme", "light")
                     data = data.replace(b'data-theme="light"', f'data-theme="{theme}"'.encode("ascii"), 1)
-                self._send(HTTPStatus.OK, data, kind)
+                extra = None
+                if name == "index.html":
+                    # The one page that shows artifacts. Naming only their address also stops a
+                    # page in the frame from going anywhere else.
+                    extra = {"Content-Security-Policy": f"{SECURITY_HEADERS['Content-Security-Policy']}; frame-src {services.artifact_pages.origin}"}
+                self._send(HTTPStatus.OK, data, kind, extra)
                 return
             if not parts.path.startswith("/api/"):
                 self._json(HTTPStatus.NOT_FOUND, {"error": "Not found."})
@@ -2117,6 +2175,7 @@ class AppServer:
         self.httpd = ThreadingHTTPServer(("127.0.0.1", port), make_handler(services, self.token, self._port))
         self.httpd.daemon_threads = True
         self._port["port"] = int(self.httpd.server_address[1])
+        services.artifact_pages = ArtifactServer(self._port["port"], services.guard.locked)
         self._thread: threading.Thread | None = None
 
     @property
@@ -2130,10 +2189,12 @@ class AppServer:
     def start(self) -> None:
         self._thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
         self._thread.start()
+        self.services.artifact_pages.start()
 
     def stop(self) -> None:
         self.services.face.stop()
         self.services.prefsync.stop()
         self.services.sealed.app_closing()
+        self.services.artifact_pages.stop()
         self.httpd.shutdown()
         self.httpd.server_close()
