@@ -24,6 +24,7 @@ from typing import Any, Callable
 from urllib.parse import urlsplit
 
 from .safety import KEEP_HERE
+from .wake import WAIT_SECONDS, WakeBook, neighbour_mac, same_network, send_packet
 
 CHECK_SECONDS = 30
 CONNECT_SECONDS = 1.5
@@ -150,6 +151,9 @@ class RemoteModel:
         self.checked_at = 0.0
         self._stop = threading.Event()
         self._wake = threading.Event()
+        self.wake_book = WakeBook(key.path.parent)  # the other computer's network card (wake.py)
+        self._learned: set[str] = set()
+        self._waking = threading.Lock()
         self._thread: threading.Thread | None = None
         # Called (with the state) after every check, so the app can free or reload this
         # computer's own model. Must be quick and must not raise.
@@ -204,7 +208,20 @@ class RemoteModel:
         if wanted and wanted not in names:
             return self._set("down", f"The other computer has no model called {wanted!r}.")
         self.model = wanted or (names[0] if names else "local")
+        self._learn_card(urlsplit(url).hostname or "")
         return self._set("up", "")
+
+    def _learn_card(self, host: str) -> None:
+        """While it is awake, note its network card, so it can be woken later. Once per run."""
+        if host in self._learned:
+            return
+        try:
+            mac = neighbour_mac(host)
+            if mac:
+                self.wake_book.learn(host, mac)
+                self._learned.add(host)
+        except OSError:  # a full or locked disk must not stop the chat
+            pass
 
     def headers(self) -> dict[str, str]:
         key = self._key.get()
@@ -258,10 +275,49 @@ class RemoteModel:
             steps.append({"step": "model", "ok": state == "up", "detail": f"The model answers: {self.model}." if state == "up" else self.error})
         else:
             self.mark_down(port_words[outcome])
+        seen_awake = outcome in ("open", "refused")
         connected = all(step["ok"] for step in steps)
         summary = (f"Connected: chat runs on the other computer ({self.model})." if connected
                    else next(step["detail"] for step in steps if not step["ok"]) + " Until then chat uses this computer's own model.")
-        return {"connected": connected, "address": host, "summary": summary, "steps": steps}
+        can_wake = not seen_awake and same_network(mine, host) and bool(self.wake_book.get(host))
+        return {"connected": connected, "address": host, "summary": summary, "steps": steps, "can_wake": can_wake}
+
+    def wake(self, *, wait: float = WAIT_SECONDS, send: Callable[[str, str, str], None] = send_packet,
+             pause: Callable[[float], None] = time.sleep) -> dict[str, Any]:
+        """Wake the other computer over the cable and wait until it answers. In plain words."""
+        url = str(self._settings().get("remote_model_url") or "")
+        if not url:
+            return {"awake": False, "summary": "No other computer is set up (Settings, other computer's model)."}
+        parts = urlsplit(url)
+        host, port = parts.hostname or "", parts.port or 80
+        if connect(host, port)[0] in ("open", "refused"):
+            return {"awake": True, "summary": "The other computer is already awake. " + self._model_words()}
+        mine = own_address_for(host)
+        if not same_network(mine, host):
+            return {"awake": False, "summary": "This computer isn't on the other computer's cable right now, so a wake signal can't reach it. Check the cable. If it is plugged in, the other computer is fully off or its network card is asleep too: press its power button."}
+        mac = self.wake_book.get(host)
+        if not mac:
+            return {"awake": False, "summary": "I don't know the other computer's network card yet. I learn it by myself the next time it is awake and connected."}
+        if not self._waking.acquire(blocking=False):
+            return {"awake": False, "summary": "I'm already waking it. Give it a moment."}
+        try:
+            began = time.monotonic()
+            while True:
+                try:
+                    send(mine, host, mac)
+                except OSError:
+                    return {"awake": False, "summary": "The wake signal couldn't be sent: the cable connection just dropped."}
+                if connect(host, port)[0] in ("open", "refused"):
+                    took = round(time.monotonic() - began)
+                    return {"awake": True, "seconds": took, "summary": f"The other computer is awake ({took} seconds). " + self._model_words()}
+                if time.monotonic() - began >= wait:
+                    return {"awake": False, "summary": f"I sent the wake signal for {round(wait)} seconds and it didn't answer. It may be fully off, which this can't wake, or awake with its model server stopped. Press its power button."}
+                pause(1)
+        finally:
+            self._waking.release()
+
+    def _model_words(self) -> str:
+        return f"Chat runs on it ({self.model})." if self.check() == "up" else self.error
 
     def status(self) -> dict[str, Any]:
         # The address is the person's own setting; the key is never part of this.

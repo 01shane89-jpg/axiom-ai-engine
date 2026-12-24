@@ -76,6 +76,20 @@ def local_gpus(run: Callable[[list[str]], str] | None = None) -> dict[str, Any]:
     return {"gpus": cards} if cards else {"gpus": [], "note": "nvidia-smi reported no graphics card."}
 
 
+def computer_name() -> str:
+    """The short name for this computer in the top bar: "ROG" on a ROG laptop, else "This computer"."""
+    if sys.platform != "win32":
+        return "This computer"
+    try:
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DESCRIPTION\System\BIOS") as bios:
+            model = str(winreg.QueryValueEx(bios, "SystemProductName")[0])
+    except OSError:
+        return "This computer"
+    return "ROG" if "ROG" in model.upper().split() else "This computer"
+
+
 def report_url(remote_model_url: str, port: int) -> str:
     """Where the other computer's report server is: same address as its model, its own port."""
     parts = urlsplit(remote_model_url or "")

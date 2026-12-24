@@ -149,6 +149,18 @@ key files, files named like a password list), Windows' own files, this app itsel
 list there. A command you allow is not held back by this list, so read it before you allow it. With
 the chat model on another computer, what she reads goes to that computer.
 
+## Waking the other computer
+
+If the computer that runs the chat model is asleep, ask her to wake it, or press **Check Nitro link**
+and then **Wake it**. She sends a wake signal over the cable and waits up to 45 seconds for an answer.
+
+- She learns the other computer's network card by herself while it is awake and connected; until then
+  she says she can't wake it yet.
+- The signal goes to the cable's own small network and nowhere else. It holds no key and no words.
+- It can't start a computer that is fully off, and it doesn't sign in or unlock anything.
+- On the other computer, Windows must allow its Ethernet adapter to wake it (Device Manager, the
+  adapter, Power Management, and "Wake on Magic Packet" under Advanced).
+
 ## Another computer of yours (off by default)
 
 She can also use a second computer, for example a laptop on a network cable, while it is connected:

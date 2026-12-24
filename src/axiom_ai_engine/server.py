@@ -45,7 +45,7 @@ from .people import People
 from .remote import FallbackClient, ModelKey, RemoteModel
 from .other_computer import OtherComputer, PairingCode
 from .prefsync import PrefSync
-from .gpustat import local_gpus, remote_gpus, report_url
+from .gpustat import computer_name, local_gpus, remote_gpus, report_url
 from .sealed_net import NetError
 from .sealed_vm import SealedBrowser, SealedError
 from .sysinfo import SystemInfo
@@ -133,6 +133,8 @@ def _compact_history(history: list[dict[str, Any]], limit: int = 4000) -> list[d
     return result[-200:]
 
 
+METER_SECONDS = 4.0  # the top bar's graphics readings are at most this old
+
 # What still works while the app is locked (safe mode, see guard.py). Everything else
 # answers 423 until the owner unlocks with the PIN. "<chat>" and "<run>" routes are also
 # limited to chats started in safe mode.
@@ -194,6 +196,9 @@ class Services:
         self.engine.key = self.model_key.get
         self.remote = RemoteModel(self.settings.load, self.model_key)
         self.remote.on_check = self._remote_checked
+        self._computer_name = computer_name()
+        self._meters: tuple[float, dict[str, Any]] | None = None
+        self._meters_lock = threading.Lock()
         self.private_until = float("-inf")  # until then this computer's model stays loaded for a private chat
         self.parked_for_remote = False  # this computer's model was unloaded for the other's
         self.stt = SpeechToText(home)
@@ -409,13 +414,47 @@ class Services:
 
     def make_team(self, client: ChatClient, settings: dict[str, Any], remember: Callable[[str, str], str] | None, *, read_only: bool = False, skills: Any = None, assist: bool = False, screen: bool = True) -> AgentTeam:
         return AgentTeam(client=client, folders=self.folders, files=self.files, commands=self.commands, audit=self.audit, settings=settings, skills=skills or self.skills, plugins=self.plugins, remember=remember, brain=self.brain, read_only=read_only, claude=self.claude, desktop=self.desktop if assist else None, private_client=lambda: self.private_client(settings),
-                         computer=self.desktop if screen and not read_only else None, system=self.system_report, gpu=self.gpu_report)
+                         computer=self.desktop if screen and not read_only else None, system=self.system_report, gpu=self.gpu_report,
+                         wake=self.wake_other_computer if settings.get("remote_model_url") and not read_only else None)
 
     def system_report(self, view: str, name: str = "") -> dict[str, Any]:
         """Sam's read-only look at this computer, plus the link to the other computer's model."""
         if view == "other_computer":
             return self.remote.diagnose()
         return self.system_info.report(view, name)
+
+    def wake_other_computer(self) -> dict[str, Any]:
+        result = self.remote.wake()
+        self.audit.record("wake_other_computer", awake=result["awake"], summary=result["summary"][:200])
+        return result
+
+    def meters(self) -> dict[str, Any]:
+        """The top bar: is the other computer connected, and how busy each graphics card is.
+        A missing reading is None with the reason, never zero. Kept for a few seconds, so
+        several windows asking don't each run a check."""
+        with self._meters_lock:
+            now = time.monotonic()
+            if self._meters is None or now - self._meters[0] > METER_SECONDS:
+                self._meters = (now, self._read_meters())
+            return self._meters[1]
+
+    def _read_meters(self) -> dict[str, Any]:
+        settings = self.settings.load()
+        here = local_gpus()
+        machines = [{"name": self._computer_name, "gpu": next(iter(here["gpus"]), None), "note": here.get("note", "")}]
+        if settings.get("remote_model_url"):
+            state = self.remote.state
+            other: dict[str, Any] = {"name": "Nitro", "state": state, "gpu": None, "note": ""}
+            url = report_url(settings["remote_model_url"], int(settings.get("remote_gpu_port") or 0))
+            if state != "up":
+                other["note"] = self.remote.error or "Checking the connection."
+            elif not url:
+                other["note"] = "Its graphics report is switched off in Settings (port 0)."
+            else:
+                report = remote_gpus(url, self.model_key.get(), timeout=1.5)
+                other.update(gpu=next(iter(report["gpus"]), None), note=report.get("note", ""))
+            machines.append(other)
+        return {"machines": machines}
 
     def gpu_report(self) -> dict[str, Any]:
         """Read-only: load, memory and temperature here and on the other computer."""
@@ -1296,10 +1335,19 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
         services.remote.recheck()
         return {"model_key_set": services.model_key.is_set()}
 
+    @route("GET", "/api/meters")
+    def get_meters(body: dict, query: dict) -> Any:
+        return services.meters()
+
     @route("POST", "/api/remote-model/check")
     def check_remote_model(body: dict, query: dict) -> Any:
         """Check the other computer now, step by step (cable, model server port, model and key)."""
         return services.remote.diagnose()
+
+    @route("POST", "/api/remote-model/wake")
+    def wake_remote_model(body: dict, query: dict) -> Any:
+        """Wake the other computer when it is asleep (a wake signal on its own cable only)."""
+        return services.wake_other_computer()
 
     @route("POST", "/api/pairing-code")
     def post_pairing_code(body: dict, query: dict) -> Any:
