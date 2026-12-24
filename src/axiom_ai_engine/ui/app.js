@@ -1632,7 +1632,7 @@ async function startConversation() {
     convo.over = new TalkOver({
       rate, downsample,
       ask: (sound, start) => apiAudio(`/api/voice/talkover${start ? "?start=1" : ""}`, sound, "application/octet-stream"),
-      hear: async (frames) => (await apiAudio("/api/voice/transcribe", encodeWav(downsample(frames, rate), TARGET_RATE))).text,
+      hear: async (frames) => (await apiAudio(state.conversationId ? `${transcribePath()}&aside=1` : transcribePath(), encodeWav(downsample(frames, rate), TARGET_RATE))).text,
       stop: (frames) => { if (convo.on && convo.phase === "speaking") cutIn(frames, rate); },
     });
   }
@@ -1706,7 +1706,7 @@ function onConvoAudio(frame, rate) {
       if (convo.over.working) { convo.loudRun = 0; convo.over.push(frame, convo.detector.floor); return; }
     }
     if (!voice.audio || voice.audio.paused || !voice.playingSince || Date.now() - voice.playingSince < 600) { convo.loudRun = 0; return; }
-    const loud = SpeechDetector.rms(frame) > Math.max(0.05, convo.detector.floor * 8);
+    const loud = SpeechDetector.rms(frame) > SpeechDetector.overHer(convo.detector.floor);
     convo.loudRun = loud ? convo.loudRun + 1 : 0;
     if (convo.loudRun >= 6) cutIn([frame], rate);
     return;
@@ -1863,8 +1863,11 @@ function beginSpeech() {
   speechQueue.done = runSpeech(voice.speakToken);
 }
 
-// Pieces shorter than this are joined to a neighbour before they are spoken.
-const MIN_PIECE = 40;
+// Pieces shorter than this are joined to a neighbour before they are spoken: about 5 s of
+// her voice. Her face holds back the last ~3 s of a piece until the next one's sound comes,
+// so after a piece under ~4 s she often fell silent for 1-3 s (15 of 21 such joins in the
+// 23 Dec overnight run, 2 of 32 after longer ones).
+const MIN_PIECE = 80;
 function joinShort(pieces) {
   const out = [];
   for (const piece of pieces) {
@@ -1885,10 +1888,11 @@ function addSpeech(text) {
 // The first piece of an answer, cut short so her voice starts quickly (but about 3 s or
 // more: her face needs that much sound before it shows a first frame): after the first
 // sentence, colon or semicolon (answers often open "Here are three tips:"), else at a
-// comma, else at a word near 160 characters.
+// comma, else at a word near 160 characters. Pieces up to 110 characters (~7 s) are left
+// whole: short enough to make quickly.
 function firstSentence(text) {
   text = text || "";
-  if (text.length <= 160) return [text];
+  if (text.length <= 110) return [text];
   const cut = /^(.{40,200}?[.!?:;])\s+(\S.*)$/s.exec(text) || /^(.{50,160}?,)\s+(\S.*)$/s.exec(text);
   if (cut) return [cut[1], cut[2]];
   const space = text.lastIndexOf(" ", 160);
@@ -1906,13 +1910,26 @@ async function runSpeech(token) {
   const settings = state.data?.settings || {};
   const live = () => token === voice.speakToken;
   const chunks = [];
-  let ahead = null;
+  // Pieces asked for ahead of the one playing (their texts are chunks[0], chunks[1], ...).
+  // Two ahead: her face holds back the last ~3 s of a piece until the next one's sound
+  // comes, so with only one ahead she fell silent after short pieces (~4 s).
+  const AHEAD = 2;
+  const ahead = [];
   let face = null;  // Sam's face session for this answer, made with the first sound
   let first = true;
   const say = (text) => (face ? apiSpeechFace(text, AxiomSam.nextPiece(face)) : apiSpeech(text).then((blob) => ({ blob, faceStart: null })));
   // Once the answer is complete and every piece has been asked for, tell her face at once.
   // (the next piece, made ahead, is still in chunks until it plays)
-  const allAsked = () => speechQueue.closed && !speechQueue.pending.length && (!chunks.length || (chunks.length === 1 && ahead?.text === chunks[0]));
+  const allAsked = () => speechQueue.closed && !speechQueue.pending.length && chunks.length <= ahead.length;
+  // Without her face, one ahead is enough (nothing waits for the next piece's sound).
+  const topUp = () => {
+    const most = face ? AHEAD : 1;
+    while (live() && ahead.length < most && chunks.length > ahead.length) {
+      const piece = { text: chunks[ahead.length], audio: say(chunks[ahead.length]) };
+      piece.audio.catch(() => {});
+      ahead.push(piece);
+    }
+  };
   speechQueue.onClose = () => { if (face && allAsked()) AxiomSam.endReply(face); };
   // In conversation the next sentence often arrives while this one plays. Ask for its sound
   // then, not after this one ends: her face holds back the last ~3 s of a piece until it
@@ -1920,15 +1937,18 @@ async function runSpeech(token) {
   const makeNextWhilePlaying = async (played) => {
     let over = false;
     played.finally(() => { over = true; speechQueue.wake?.(); }).catch(() => {});
-    while (live() && !over && !ahead && !chunks.length) {
-      if (speechQueue.pending.length) { chunks.push(...await speechQueue.pending.shift()); break; }
+    while (live() && !over && chunks.length < AHEAD) {
+      if (speechQueue.pending.length) {
+        chunks.push(...await speechQueue.pending.shift());
+        if (face) topUp();  // ask for each piece as soon as it is there
+        continue;
+      }
       if (speechQueue.closed) break;
       await new Promise((resolve) => { speechQueue.wake = resolve; });
       speechQueue.wake = null;
     }
-    if (live() && !ahead && chunks.length && face && settings.voice_tts !== "system" && settings.voice_tts !== "off") {
-      ahead = { text: chunks[0], audio: say(chunks[0]) };
-      ahead.audio.catch(() => {});
+    if (live() && face) {
+      topUp();
       if (allAsked()) AxiomSam.endReply(face);
     }
   };
@@ -1945,7 +1965,15 @@ async function runSpeech(token) {
       if (settings.voice_tts === "off") { chunks.length = 0; continue; }
       if (!voice.speaking) { voice.speaking = true; $("stop-speaking").hidden = false; }
       // Start with one short sentence, so the first sound comes quickly.
-      if (first) { first = false; chunks.splice(0, 1, ...firstSentence(chunks[0])); }
+      if (first) {
+        first = false;
+        const [opening, rest] = firstSentence(chunks[0]);
+        // A short leftover spoken on its own brings back the pause (her face holds back its
+        // last ~3 s): join it to the next piece, or don't cut when there is none yet.
+        if (rest && rest.length < MIN_PIECE) {
+          if (chunks.length > 1) chunks.splice(0, 2, opening, `${rest} ${chunks[1]}`);
+        } else if (rest) chunks.splice(0, 1, opening, rest);
+      }
       const chunk = chunks.shift();
       if (settings.voice_tts === "system") {
         if (!localSystemVoices().length) throw new Error("No Windows voices are installed on this computer.");
@@ -1955,9 +1983,8 @@ async function runSpeech(token) {
       if (face === null && AxiomSam.live()) face = (await AxiomSam.beginReply()) || false;
       if (!live()) return;
       // Make the next piece while this one plays, so there are no long gaps.
-      const audio = ahead && ahead.text === chunk ? ahead.audio : say(chunk);
-      ahead = null;
-      if (chunks.length) { ahead = { text: chunks[0], audio: say(chunks[0]) }; ahead.audio.catch(() => {}); }
+      const audio = ahead.length && ahead[0].text === chunk ? ahead.shift().audio : say(chunk);
+      topUp();
       if (face && allAsked()) AxiomSam.endReply(face);
       const { blob, faceStart, gesture } = await audio;
       if (!live()) return;
@@ -2195,7 +2222,8 @@ $("face-save").addEventListener("click", async () => {
 });
 $("open-settings").addEventListener("click", fillFaceSettings);
 AxiomSam.mount();
-AxiomSam.workingWhen(() => avatarMode() === "thinking");
+// She keeps working until her voice actually starts, not just until the answer is written.
+AxiomSam.workingWhen(() => avatarMode() === "thinking" || (voice.speaking && !voice.playingSince));
 loadBodyPicture();
 // ---- kids' safe mode (see guard.py) -------------------------------------------------
 // Locked: only safe chats show, and the owner's tools are hidden. The server enforces

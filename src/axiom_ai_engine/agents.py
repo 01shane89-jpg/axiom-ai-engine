@@ -137,7 +137,8 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
             "Call it straight away whenever the person corrects you or tells you something to keep. Write the fact so it "
             "makes sense on its own later: say who or what it is and how it relates to the person, not just the spelling. "
             "scope 'always' keeps it for every chat (people in the person's life, facts about them, lasting preferences); "
-            "'chat' keeps it only for this chat (details of the current task)."
+            "'chat' keeps it only for this chat (details of the current task). Something that happened today or a passing feeling "
+            "(a loss, an illness, a bad day) is 'chat', and isn't kept at all unless the person asks you to keep it."
         ),
         "parameters": {"type": "object", "properties": {"fact": {"type": "string", "description": "One short line that stands alone, e.g. \"The person's colleague Kelsea: spelled K-E-L-S-E-A, not Kelsey.\""}, "scope": {"type": "string", "enum": ["chat", "always"]}}, "required": ["fact"]},
     },
@@ -741,8 +742,12 @@ class AgentTeam:
             # to this call only, never the history, and sits at the very end, with the same tools as
             # every other step: the prompt keeps the same start, so the model server's cache still holds.
             left = limit - _step
-            last = limit > 1 and left == 1
-            note = LAST_STEP_NOTE if last else (STEPS_LEFT_NOTE.format(left=left) if limit >= 8 and left <= 4 else "")
+            # Blocked repeats mean it is stuck: overnight one coding task made the same search 49
+            # times, kept retrying after every refusal, and only stopped at the step cap. After
+            # REPEAT_STOP refusals in a row the next step is its last, with no tools: it says where it got stuck.
+            stuck = run.__dict__.get("repeat_blocks", {}).get(agent, 0) >= REPEAT_STOP
+            last = (limit > 1 and left == 1) or stuck
+            note = STUCK_NOTE if stuck else LAST_STEP_NOTE if last else (STEPS_LEFT_NOTE.format(left=left) if limit >= 8 and left <= 4 else "")
             asked = messages + [{"role": "user", "content": note}] if note else messages
 
             def call(step_tools: list[dict[str, Any]], **how: bool) -> dict[str, Any]:
@@ -807,6 +812,22 @@ class AgentTeam:
         run.emit("note", agent=agent, text=f"Reached the limit of {limit} steps.")
         return f"I reached my limit of {limit} steps before finishing. Here is where things stand; ask me to continue."
 
+    def _repeated(self, name: str, args: dict[str, Any], run: Run, agent: str) -> str:
+        """The 9B's commonest failure on long jobs is repeating a step. The same call with the same
+        arguments a third time, with no file changed since, is not run; the model is told why.
+        Any write starts the count again, so re-running tests after an edit always works."""
+        seen = run.__dict__.setdefault("calls_seen", {})
+        mine = seen.setdefault(agent, {})
+        if name in WRITE_TOOLS:
+            mine.clear()
+            return ""
+        key = name + " " + json.dumps(args, sort_keys=True, ensure_ascii=False)
+        mine[key] = mine.get(key, 0) + 1
+        if mine[key] <= 2:
+            return ""
+        return (f"You already made this exact {name} call twice in this turn and nothing has changed since, so it was not "
+                "run again. Use the result you already have, try a different step, or give your answer now.")
+
     # ---- tools ---------------------------------------------------------------------
     def dispatch(self, role: str, call: dict[str, Any], run: Run, agent: str) -> str:
         name = call["name"]
@@ -834,6 +855,16 @@ class AgentTeam:
         if run.packets and _leaves_home(name):
             run.emit("step", agent=agent, tool=name, ok=False, summary=f"{name}: off in this chat, which holds recorded network traffic")
             return json.dumps({"error": PACKETS_REFUSAL.format(name)})
+        repeat = self._repeated(name, args, run, agent)
+        if repeat:
+            run.emit("step", agent=agent, tool=name, ok=False, summary=f"{name}: same call a third time, not run")
+            self.audit.record("repeat_blocked", run_id=run.id, agent=agent, tool=name)
+            blocks = run.__dict__.setdefault("repeat_blocks", {})
+            blocks[agent] = blocks.get(agent, 0) + 1
+            return json.dumps({"error": repeat})
+        # Only refusals in a row count as stuck: on the bench, scattered refusals between real
+        # reads and edits cut short a task that was solving (thplaces, keeper).
+        run.__dict__.setdefault("repeat_blocks", {})[agent] = 0
         started = time.monotonic()
         try:
             content, summary, extra = self._call(name, args, run, agent)
@@ -1286,6 +1317,14 @@ STEPS_LEFT_NOTE = (
     "({left} steps left for this message. If you already have enough, stop searching and write the answer now.)"
 )
 
+REPEAT_STOP = 3
+
+STUCK_NOTE = (
+    "(You have repeated the same step several times without anything changing, so you are stuck and the tools "
+    "are now off for this message. Answer now from what you have found: say what you tried, where you got stuck, "
+    "and what you would try next.)"
+)
+
 LAST_STEP_NOTE = (
     "(This is your last step for this message: no more tools. Answer now from what you have already found, "
     "and say plainly what you could not finish or check.)"
@@ -1337,7 +1376,8 @@ def memory_block(always: str, chat: str) -> str:
     """Remembered facts, put in the lead's instructions on every turn."""
     if not (always or chat):
         return ""
-    parts = ["\n\nThings to remember. The person told you these; follow them exactly, including how names are spelled:"]
+    parts = ["\n\nThings to remember. The person told you these; follow them exactly, including how names are spelled. "
+             "Use one only when it bears on what the person is asking now; never bring one up otherwise:"]
     if always:
         parts.append("About the person and every chat:\n" + always)
     if chat:
