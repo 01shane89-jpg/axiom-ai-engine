@@ -44,6 +44,17 @@ def atomic_write_json(path: Path, value: Any) -> None:
     atomic_write_bytes(path, json.dumps(value, indent=2, ensure_ascii=False).encode("utf-8"))
 
 
+def read_text_shared(path: Path, attempts: int = 20) -> str:
+    """The other side of _replace: while another thread is saving the file, Windows refuses to
+    open it for a moment (Permission denied). Waiting lets the save finish."""
+    for attempt in range(attempts - 1):
+        try:
+            return path.read_text(encoding="utf-8")
+        except PermissionError:
+            time.sleep(0.005 * (attempt + 1))
+    return path.read_text(encoding="utf-8")
+
+
 def sha256_file(path: Path, *, chunk: int = 1024 * 1024) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as stream:
