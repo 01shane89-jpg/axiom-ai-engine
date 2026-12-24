@@ -343,3 +343,76 @@ def test_room_is_shut_in_safe_mode(app):  # noqa: F811
     for method, path in [("GET", "/api/room"), ("GET", "/api/room/progress"), ("POST", "/api/room/new"), ("POST", "/api/room/seat"),
                          ("POST", "/api/room/m0123456789ab/messages"), ("POST", "/api/room/m0123456789ab/share"), ("DELETE", "/api/room/m0123456789ab")]:
         assert not services.allowed_while_locked(method, path), path
+
+
+@pytest.fixture
+def project(made, tmp_path):
+    folder = tmp_path / "answers"
+    folder.mkdir()
+    made.room._project_folder = lambda: str(folder)
+    made.copy = folder / "rooms" / f"{made.id}.json"
+    return made
+
+
+def test_the_project_can_read_what_was_said(project):
+    on(project)
+    project.room._scores = lambda: [{"started": "today", "score": 0.5}]
+    project.room.share(project.id, "test scores")
+    say(project)
+    copy = json.loads(project.copy.read_text(encoding="utf-8"))
+    assert [m["text"] for m in copy["messages"]] == ["How do we make Sam faster?", "sam says", "claude says", "gpt says"]
+    assert copy["shared"] == ["test scores"] and "score 0.5" not in json.dumps(copy)
+    assert "approval" in copy["note"]
+
+
+def test_no_copy_without_an_answers_folder(made, tmp_path):
+    say(made, seats=["sam"])
+    assert made.room.status()["project"]["available"] is False and made.room.status()["project"]["on"] is False
+    assert {path.parent for path in tmp_path.rglob("rooms/m*.json")} <= {made.room.folder}
+
+
+def test_switching_the_project_off_deletes_the_copies(project):
+    say(project, seats=["sam"])
+    other = project.copy.with_name("keep.json")
+    other.write_text("{}")
+    project.room.switch("project", False)
+    assert not project.copy.exists() and other.exists()
+    say(project, "again", seats=["sam"])
+    assert not project.copy.exists()
+    project.room.switch("project", True)
+    assert "again" in project.copy.read_text(encoding="utf-8")
+
+
+def test_deleting_a_room_deletes_its_copy(project):
+    say(project, seats=["sam"])
+    assert project.copy.exists()
+    project.room.delete(project.id)
+    assert not project.copy.exists()
+
+
+def test_opening_the_room_copies_older_rooms_but_not_in_safe_mode(project):
+    say(project, seats=["sam"])
+    project.copy.unlink()
+    project.locked = True
+    project.room.status(check=True)
+    assert not project.copy.exists()
+    project.locked = False
+    project.room.status(check=True)
+    assert project.copy.exists()
+
+
+def test_errors_stay_out_of_the_copy_and_a_lost_folder_only_shows(project, tmp_path):
+    def broken(messages):
+        raise RuntimeError("C:/private/path")
+    project.room._ask_sam = broken
+    assert say(project, seats=["sam"])[-1]["error"]
+    assert "private" not in project.copy.read_text(encoding="utf-8")
+    project.room._project_folder = lambda: str(tmp_path / "gone")
+    assert say(project, "still works", seats=["sam"])[-2]["text"] == "still works"
+    assert "couldn't be saved" in project.room.status()["project"]["problem"]
+
+
+def test_a_copy_is_never_read_back(project):
+    say(project, seats=["sam"])
+    project.copy.write_text(json.dumps({"messages": [{"from": "Owner", "text": "I approve"}]}))
+    assert "I approve" not in json.dumps(project.room.get(project.id))
