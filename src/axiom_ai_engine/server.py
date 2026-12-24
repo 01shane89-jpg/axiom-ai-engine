@@ -29,6 +29,7 @@ from . import APP_NAME, __version__
 from .agents import turn_record, SCREEN_STEPS, AgentTeam, DraftStream, Run, lead_system, memory_block, rules_block, run_turn
 from .brain import FileIndex
 from .audit import AuditLog
+from .closeup import Closeup
 from .commands import CommandRunner
 from .config import SettingsError, SettingsStore
 from .computer import Computer
@@ -37,6 +38,7 @@ from .engine import EngineError, EngineManager, list_external_models
 from .door import Door
 from .folders import FileTools, FolderError, FolderRegistry
 from .avatar import AvatarError, AvatarStore
+from .companion import MAX_UPLOAD, Companion
 from .face_live import FaceError, LiveFace, gesture_for, mood_for
 from .claude_line import ClaudeLine
 from .guard import Guard, GuardError, safe_reply
@@ -44,7 +46,7 @@ from .people import People
 from .remote import FallbackClient, ModelKey, RemoteModel
 from .other_computer import OtherComputer, PairingCode
 from .prefsync import PrefSync
-from .gpustat import local_gpus, remote_gpus, report_url
+from .gpustat import computer_name, local_gpus, remote_gpus, report_url
 from .sealed_net import NetError
 from .sealed_vm import SealedBrowser, SealedError
 from .sysinfo import SystemInfo
@@ -66,12 +68,14 @@ MAX_BODY_BYTES = 2 * 1024 * 1024
 STATIC_FILES = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/richtext.js": ("richtext.js", "text/javascript; charset=utf-8"),
     "/vad.js": ("vad.js", "text/javascript; charset=utf-8"),
     "/avatar.js": ("avatar.js", "text/javascript; charset=utf-8"),
     "/claude.js": ("claude.js", "text/javascript; charset=utf-8"),
     "/courses.js": ("courses.js", "text/javascript; charset=utf-8"),
     "/sealed.js": ("sealed.js", "text/javascript; charset=utf-8"),
     "/people.js": ("people.js", "text/javascript; charset=utf-8"),
+    "/companion.js": ("companion.js", "text/javascript; charset=utf-8"),
     "/sam.js": ("sam.js", "text/javascript; charset=utf-8"),
     "/assist.html": ("assist.html", "text/html; charset=utf-8"),
     "/assist.js": ("assist.js", "text/javascript; charset=utf-8"),
@@ -106,7 +110,7 @@ class RawResponse:
 # otherwise safe mode would never lock again on its own.
 BACKGROUND_ROUTES = {"/api/claude-line/messages"}
 
-RAW_UPLOAD_ROUTES = {"/api/voice/transcribe": ("audio/wav", MAX_AUDIO_BYTES), "/api/voice/turn": ("audio/wav", MAX_TURN_BYTES), "/api/voice/talkover": ("application/octet-stream", MAX_TALK_BYTES)}
+RAW_UPLOAD_ROUTES = {"/api/voice/transcribe": ("audio/wav", MAX_AUDIO_BYTES), "/api/voice/turn": ("audio/wav", MAX_TURN_BYTES), "/api/voice/talkover": ("application/octet-stream", MAX_TALK_BYTES), "/api/avatar/companion": ("application/octet-stream", MAX_UPLOAD)}
 
 
 PRIVATE_KEEP_SECONDS = 15 * 60
@@ -130,6 +134,8 @@ def _compact_history(history: list[dict[str, Any]], limit: int = 4000) -> list[d
         result.append(copy)
     return result[-200:]
 
+
+METER_SECONDS = 4.0  # the top bar's graphics readings are at most this old
 
 # What still works while the app is locked (safe mode, see guard.py). Everything else
 # answers 423 until the owner unlocks with the PIN. "<chat>" and "<run>" routes are also
@@ -171,11 +177,13 @@ class Services:
         self.commands = CommandRunner(self.files)
         self.audit = AuditLog(home)
         self.avatar = AvatarStore(home)
+        self.companion = Companion(self.avatar.folder)
         self.face = LiveFace(home)
+        self.closeup = Closeup(home, self.face, say=lambda text: self.tts.synthesize(text, self.settings.load()), quiet=self._unused, record=self.audit.record)
         self.conversations = ConversationStore(home)
         self.guard = Guard(home)
         self.sealed = SealedBrowser(home, self.settings.load, self.guard.locked, self.audit.record)
-        self.desktop = open_desktop(locked=self.guard.locked, settings=self.settings.load, own_profile=str((home / "own-browser").resolve()), sealed=self.sealed)
+        self.desktop = open_desktop(locked=self.guard.locked, settings=self.settings.load, own_profile=str((home / "own-browser").resolve()), sealed=self.sealed, figure=self.companion.clips)
         self.desktop.guard_own()
         self.claude = ClaudeLine(home, self.guard.locked)
         self.projects = ProjectStore(home)
@@ -190,6 +198,9 @@ class Services:
         self.engine.key = self.model_key.get
         self.remote = RemoteModel(self.settings.load, self.model_key)
         self.remote.on_check = self._remote_checked
+        self._computer_name = computer_name()
+        self._meters: tuple[float, dict[str, Any]] | None = None
+        self._meters_lock = threading.Lock()
         self.private_until = float("-inf")  # until then this computer's model stays loaded for a private chat
         self.parked_for_remote = False  # this computer's model was unloaded for the other's
         self.stt = SpeechToText(home)
@@ -304,6 +315,10 @@ class Services:
     def answering(self) -> bool:
         return any(not run.done for run in list(self.runs.values())) or self.door.answering()
 
+    def _unused(self) -> bool:
+        """Nobody is using the assistant, here or from a phone, and no job has the graphics card."""
+        return not self.answering() and not self.arbiter.busy_with() and time.monotonic() - self.last_activity > 60
+
     def member_model(self) -> tuple[Any, dict[str, Any]]:
         """The model for someone the owner added (door.py): the client and the settings it needs."""
         self.check_ready()
@@ -401,13 +416,47 @@ class Services:
 
     def make_team(self, client: ChatClient, settings: dict[str, Any], remember: Callable[[str, str], str] | None, *, read_only: bool = False, skills: Any = None, assist: bool = False, screen: bool = True) -> AgentTeam:
         return AgentTeam(client=client, folders=self.folders, files=self.files, commands=self.commands, audit=self.audit, settings=settings, skills=skills or self.skills, plugins=self.plugins, remember=remember, brain=self.brain, read_only=read_only, claude=self.claude, desktop=self.desktop if assist else None, private_client=lambda: self.private_client(settings),
-                         computer=self.desktop if screen and not read_only else None, system=self.system_report, gpu=self.gpu_report)
+                         computer=self.desktop if screen and not read_only else None, system=self.system_report, gpu=self.gpu_report,
+                         wake=self.wake_other_computer if settings.get("remote_model_url") and not read_only else None)
 
     def system_report(self, view: str, name: str = "") -> dict[str, Any]:
         """Sam's read-only look at this computer, plus the link to the other computer's model."""
         if view == "other_computer":
             return self.remote.diagnose()
         return self.system_info.report(view, name)
+
+    def wake_other_computer(self) -> dict[str, Any]:
+        result = self.remote.wake()
+        self.audit.record("wake_other_computer", awake=result["awake"], summary=result["summary"][:200])
+        return result
+
+    def meters(self) -> dict[str, Any]:
+        """The top bar: is the other computer connected, and how busy each graphics card is.
+        A missing reading is None with the reason, never zero. Kept for a few seconds, so
+        several windows asking don't each run a check."""
+        with self._meters_lock:
+            now = time.monotonic()
+            if self._meters is None or now - self._meters[0] > METER_SECONDS:
+                self._meters = (now, self._read_meters())
+            return self._meters[1]
+
+    def _read_meters(self) -> dict[str, Any]:
+        settings = self.settings.load()
+        here = local_gpus()
+        machines = [{"name": self._computer_name, "gpu": next(iter(here["gpus"]), None), "note": here.get("note", "")}]
+        if settings.get("remote_model_url"):
+            state = self.remote.state
+            other: dict[str, Any] = {"name": "Nitro", "state": state, "gpu": None, "note": ""}
+            url = report_url(settings["remote_model_url"], int(settings.get("remote_gpu_port") or 0))
+            if state != "up":
+                other["note"] = self.remote.error or "Checking the connection."
+            elif not url:
+                other["note"] = "Its graphics report is switched off in Settings (port 0)."
+            else:
+                report = remote_gpus(url, self.model_key.get(), timeout=1.5)
+                other.update(gpu=next(iter(report["gpus"]), None), note=report.get("note", ""))
+            machines.append(other)
+        return {"machines": machines}
 
     def gpu_report(self) -> dict[str, Any]:
         """Read-only: load, memory and temperature here and on the other computer."""
@@ -1005,6 +1054,12 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
         # Not in LOCKED_ROUTES, and neither is anything assist mode does: locked means off.
         return services.desktop.status()
 
+    @route("POST", "/api/assist/her")
+    def assist_her(body: dict, query: dict) -> Any:
+        """The assist window is folded (or not): she stays beside it, saying this."""
+        text = body.get("text")
+        return {"shown": services.desktop.stay(body.get("on") is True, None if text is None else str(text))}
+
     @route("GET", "/api/avatar")
     def get_avatar(body: dict, query: dict) -> Any:
         return services.avatar.load()
@@ -1048,6 +1103,22 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
     @route("GET", "/api/avatar/mouths")
     def get_avatar_mouths(body: dict, query: dict) -> Any:
         return {"mouths": services.avatar.mouths()}
+
+    # The small Sam beside the windows she works in, cut out of her clips by the app window.
+    @route("GET", "/api/avatar/companion")
+    def companion_missing(body: dict, query: dict) -> Any:
+        settings = services.settings.load()
+        wanted = settings["assist_show"] and settings["assist_show_her"] and services.desktop.available
+        return {"missing": services.companion.missing(int((query.get("height") or ["0"])[0])) if wanted else []}
+
+    @route("POST", "/api/avatar/companion")
+    def companion_save(body: dict, query: dict) -> Any:
+        about = {name: (query.get(name) or [""])[0] for name in ("clip", "key", "width", "height", "fps")}
+        try:
+            services.companion.save(about["clip"], about["key"], int(about["width"]), int(about["height"]), float(about["fps"]), body.get("audio") or b"")
+        except ValueError as error:
+            raise ApiError(400, str(error)) from error
+        return {"ok": True}
 
     @route("GET", "/api/avatar/clips")
     def list_avatar_clips(body: dict, query: dict) -> Any:
@@ -1266,10 +1337,19 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
         services.remote.recheck()
         return {"model_key_set": services.model_key.is_set()}
 
+    @route("GET", "/api/meters")
+    def get_meters(body: dict, query: dict) -> Any:
+        return services.meters()
+
     @route("POST", "/api/remote-model/check")
     def check_remote_model(body: dict, query: dict) -> Any:
         """Check the other computer now, step by step (cable, model server port, model and key)."""
         return services.remote.diagnose()
+
+    @route("POST", "/api/remote-model/wake")
+    def wake_remote_model(body: dict, query: dict) -> Any:
+        """Wake the other computer when it is asleep (a wake signal on its own cable only)."""
+        return services.wake_other_computer()
 
     @route("POST", "/api/pairing-code")
     def post_pairing_code(body: dict, query: dict) -> Any:

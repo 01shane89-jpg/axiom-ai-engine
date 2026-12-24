@@ -86,6 +86,7 @@
           <select id="chat-project" class="chat-project" title="Move this chat into a project" hidden></select>
         </div>
       </div>
+      <ul id="machines" class="machines" aria-label="Your computers" hidden></ul>
       <div class="engine">
         <button id="sam-show" class="ghost" type="button" hidden title="Start Sam's face again (about half a minute)">Turn Sam on</button>
         <div class="theme-seg" role="group" aria-label="Theme"><button type="button" data-theme-pick="light">Light</button><button type="button" data-theme-pick="gray">Gray</button><button type="button" data-theme-pick="dark">Dark</button></div>
@@ -95,7 +96,13 @@
         <span id="safe-pill" class="pill safe" hidden title="Sam is in kids' safe mode">Safe mode</span>
         <button id="guard-toggle" class="ghost" type="button" hidden>Unlock</button>
         <span id="engine-status" class="pill" role="status">Engine stopped</span>
-        <button id="remote-check" class="ghost" type="button" hidden title="Check the other computer now: cable, model server, model and key">Check Nitro link</button>
+        <button id="remote-check" class="ghost" type="button" hidden title="Check the other computer now: cable, model server, model and key" aria-controls="link-result">Check Nitro link</button>
+        <div id="link-result" class="link-result" role="status" hidden>
+          <p id="link-summary"></p>
+          <ul id="link-steps"></ul>
+          <button id="link-wake" class="primary" type="button" hidden>Wake it</button>
+          <button id="link-close" class="ghost" type="button">Close</button>
+        </div>
         <button id="engine-toggle" class="primary" type="button">Start engine</button>
       </div>
     </header>
@@ -202,8 +209,15 @@
 <dialog id="settings-dialog" aria-labelledby="settings-title" class="wide-dialog">
   <form method="dialog" id="settings-form">
     <h2 id="settings-title">Settings</h2>
-    <section class="card" id="hardware-card"><h3>This computer</h3><p id="hardware-text">Checking your graphics card…</p></section>
-    <section class="card">
+    <div class="settings-body"><nav id="settings-nav" class="settings-nav" aria-label="Settings groups"></nav><div id="settings-panes" class="settings-panes">
+    <section class="card grid" data-tab="Assistant">
+      <h3>Assistant</h3>
+      <label>Name<input id="assistant_name" type="text" maxlength="40" placeholder="Sam"></label>
+      <label>Full name<input id="assistant_full_name" type="text" maxlength="80" placeholder="Axiom Synthetic Analyst Module"></label>
+      <label>App icon (.ico, Windows; applies at next start)<span class="row"><input id="app_icon" type="text" placeholder="Full path to a .ico file"><button id="app-icon-browse" type="button" class="ghost">Browse…</button></span></label>
+    </section>
+    <section class="card" id="hardware-card" data-tab="Chat model"><h3>Your hardware</h3><p id="hardware-text">Checking your graphics card…</p></section>
+    <section class="card" data-tab="Chat model">
       <h3>Engine</h3>
       <label>How to run the model
         <select id="engine-mode"><option value="managed">Axiom runs llama.cpp itself (recommended)</option><option value="external">Use a model server already running on this computer (e.g. LM Studio)</option></select>
@@ -218,7 +232,7 @@
         <span class="row"><input id="external-model" type="text" list="external-model-list" placeholder="qwen3.5-9b"><datalist id="external-model-list"></datalist><button id="external-model-load" type="button" class="ghost">List its models</button></span>
       </label>
     </section>
-    <section class="card" id="remote-card">
+    <section class="card" id="remote-card" data-tab="Chat model">
       <h3>Chat model on another computer</h3>
       <p class="hint">Use the chat model on another of your computers at home, for example a second laptop. Only a numbered home-network or Tailscale address works. When that computer is away, Sam uses this computer's own model.</p>
       <label>Its address and port (empty = off)<input id="remote_model_url" type="text" placeholder="http://192.168.1.50:8080"></label>
@@ -231,13 +245,13 @@
       <p><button id="remote-check-settings" type="button" class="ghost">Check the link now</button></p>
       <ul id="remote-steps" class="hint" hidden></ul>
     </section>
-    <section class="card" id="share-card">
+    <section class="card" id="share-card" data-tab="Assistant">
       <h3>Same on all your computers</h3>
       <label class="check"><input id="share_preferences" type="checkbox"> Keep Sam's voice, name and how she answers the same on every computer that runs her</label>
       <p class="hint">Uses a small file in your memory vault, which OneDrive copies between computers. The newest change wins. It never holds the model key, addresses, model files, graphics-card or face settings, or folders.</p>
       <p id="share-status" class="hint" role="status"></p>
     </section>
-    <section class="card" id="door-card">
+    <section class="card" id="door-card" data-tab="People">
       <h3>Phones and other people</h3>
       <p class="hint">Use Sam from your phone, or let someone you trust talk with her, over your own Tailscale network. Never over the open internet. Each person signs in as themselves with their own password.</p>
       <p class="hint"><b>You</b> get your chats, and Sam still asks before risky steps; she leaves the screen, network scans and recordings alone. <b>Members</b> get only their own chats with her: no files, memory, commands, settings or anything of yours. Everyone's chats are kept on this computer.</p>
@@ -253,7 +267,7 @@
       </div>
       <p id="door-error" class="error" role="alert"></p>
     </section>
-    <section class="card" id="sealed-card">
+    <section class="card" id="sealed-card" data-tab="Computer and network">
       <h3>Sealed browser for high-risk websites</h3>
       <p class="hint">A small separate machine in VirtualBox. Nothing is shared with Windows, it can't reach your home network, and it has internet only while your VPN is on. Closing it throws away everything from the visit. Websites on the high-risk list open here and nowhere else.</p>
       <label>VPN adapter name<input id="sealed_vpn" type="text" autocomplete="off" placeholder="ProtonVPN"></label>
@@ -261,7 +275,7 @@
       <span class="row" id="sealed-buttons"></span>
       <p id="sealed-status" class="hint" role="status"></p>
     </section>
-    <section class="card" id="claude-card">
+    <section class="card" id="claude-card" data-tab="People">
       <h3>Messages to Claude</h3>
       <p class="hint">Say "tell Claude…" or "ask Claude…". You see the exact words and send them yourself, every time. Only those words leave this computer. A message from Sam never counts as your approval. Off while Sam is locked.</p>
       <label>Task address<input id="claude-url" type="text" autocomplete="off" placeholder="https://api.anthropic.com/v1/claude_code/routines/…/fire"></label>
@@ -270,14 +284,14 @@
       <span class="row"><button id="claude-save" type="button" class="ghost">Save</button><button id="claude-clear" type="button" class="ghost">Turn off</button><button id="claude-open" type="button" class="ghost">Show messages</button></span>
       <p id="claude-status" class="hint" role="status"></p>
     </section>
-    <section class="card">
+    <section class="card" data-tab="Chat model">
       <h3>Models</h3>
       <ul id="model-list" class="model-list"></ul>
       <span class="row"><input id="model-path" type="text" placeholder="Full path to a .gguf file"><button id="model-browse" type="button" class="ghost">Browse…</button><button id="model-add" type="button" class="ghost">Add</button></span>
       <button id="model-scan" type="button" class="link">Find models on this computer</button>
       <ul id="scan-results" class="scan-results"></ul>
     </section>
-    <section class="card grid">
+    <section class="card grid" data-tab="Chat model">
       <h3>Tuning</h3>
       <label>Context size (tokens)<input id="context_size" type="number" min="2048" max="262144" step="1024"></label>
       <label>Layers on graphics card (-1 = automatic)<input id="gpu_layers" type="number" min="-1" max="999"></label>
@@ -290,29 +304,23 @@
       <label class="check"><input id="engine_autostart" type="checkbox"> Load the chat model when the app opens</label>
       <label class="check"><input id="auto_context" type="checkbox"> File brain: add the best passages from your folders to each question</label>
     </section>
-    <section class="card grid">
+    <section class="card grid" data-tab="Computer and network">
       <h3>Network scanning</h3>
       <p class="hint">Lets Sam check whether your network is safe and run nmap scans. She shows you the exact command and waits for your Allow before anything runs. Scans that try passwords, probe for weaknesses or can crash a device pause and explain the risk, and ask every time. Use it only on networks and devices you own or have permission to test. Results stay on this computer. nmap is a free tool from nmap.org; Sam never installs it herself.</p>
       <label class="check"><input id="network_scan" type="checkbox"> Let Sam check the network and run nmap scans</label>
     </section>
-    <section class="card grid">
+    <section class="card grid" data-tab="Computer and network">
       <h3>Wireshark</h3>
       <p class="hint">Lets Sam record this computer's own network traffic for up to 10 minutes and read capture files, to see what it talks to or why a connection is slow. She shows you the exact command and waits for your Allow before every recording. Recordings stay on this computer. In a chat where she has read one, messages to Claude and plugins are off. Use it only on networks you own or have permission to test. Wireshark is a free program from wireshark.org; Sam never installs it herself.</p>
       <label class="check"><input id="wireshark" type="checkbox"> Let Sam record and read network traffic with Wireshark</label>
     </section>
-    <section class="card grid">
-      <h3>Assistant</h3>
-      <label>Name<input id="assistant_name" type="text" maxlength="40" placeholder="Sam"></label>
-      <label>Full name<input id="assistant_full_name" type="text" maxlength="80" placeholder="Axiom Synthetic Analyst Module"></label>
-      <label>App icon (.ico, Windows; applies at next start)<span class="row"><input id="app_icon" type="text" placeholder="Full path to a .ico file"><button id="app-icon-browse" type="button" class="ghost">Browse…</button></span></label>
-    </section>
-    <section class="card">
+    <section class="card" data-tab="Computer and network">
       <h3>This computer</h3>
       <label class="check"><input id="whole_computer" type="checkbox"> Let the assistant use all files on this computer</label>
       <p class="hint">Reading, and changing notes and documents, goes ahead, with an Undo for every change. Commands, programs, scripts and replacing a whole file ask you first. Always off limits: places for passwords, keys and sign-ins, Windows' own files and this app itself.</p>
       <label>Also keep out of (parts of folder or file names)<textarea id="computer_keep_out" rows="3" placeholder="For example: Taxes, Medical"></textarea></label>
     </section>
-    <section class="card" id="other-card">
+    <section class="card" id="other-card" data-tab="Computer and network">
       <h3>Another computer</h3>
       <label class="check"><input id="other_computer" type="checkbox"> Let the assistant use another computer of yours while it is connected</label>
       <p class="hint">Its files, commands and terminal, under the same rules as here: risky steps and every command ask you first, on this screen. The helper has to run on that computer. Close the helper's window there, or untick this, and it is off. Never used while Sam is locked, or in a chat that stays on this computer.</p>
@@ -323,7 +331,7 @@
       </label>
       <p id="other-status" class="hint" role="status"></p>
     </section>
-    <section class="card" id="training-card">
+    <section class="card" id="training-card" data-tab="Rules and checks">
       <h3>Rules and tests</h3>
       <p class="hint">The rules note is a note in your memory vault with how you want work done. It goes into every answer. Tests check the answers against ideal ones, so you can see whether a change helped.</p>
       <label>Rules note in the vault<input id="rules_note" type="text" maxlength="120" placeholder="Sam Rules.md"></label>
@@ -332,7 +340,7 @@
       <p id="tests-status" class="hint" role="status" aria-live="polite"></p>
       <div id="tests-results"></div>
     </section>
-    <section class="card" id="selfcheck-card">
+    <section class="card" id="selfcheck-card" data-tab="Rules and checks">
       <h3>Self-check</h3>
       <p class="hint">Once a day, while the computer is idle, Sam checks her health and runs her tests. She can then try one better version of one of your own playbooks, and she keeps it only if it clearly scores better over two runs. You can undo every change she keeps. She can never change the app itself, kids' safe mode, your PIN, locked features, what she must ask you about, or the tests. If you start a chat or talk to her, the check stops.</p>
       <label class="check"><input id="self_check" type="checkbox"> Check herself every day</label>
@@ -342,7 +350,7 @@
       <p id="selfcheck-status" class="hint" role="status" aria-live="polite"></p>
       <ul id="selfcheck-list" class="model-list"></ul>
     </section>
-    <section class="card" id="voice-card">
+    <section class="card" id="voice-card" data-tab="Voice">
       <h3>Voice</h3>
       <p class="hint">Everything runs on this computer. Recordings are turned into text and never saved.</p>
       <label>Path to whisper-server.exe (speech to text, from whisper.cpp)
@@ -402,7 +410,7 @@
       <label data-tts="voicea" class="check"><input id="voice_voicea_gpu" type="checkbox"> Use the graphics card for my voice (faster, but takes memory from the chat model)</label>
       <span class="row end"><label>Speaking speed<input id="voice_speed" type="number" min="0.5" max="2" step="0.1"></label><button id="voice-test" type="button" class="ghost">Save and test the voice</button></span>
     </section>
-    <section class="card" id="avatar-card">
+    <section class="card" id="avatar-card" data-tab="Avatar">
       <h3>Avatar</h3>
       <p class="hint">A picture of a face looking straight ahead. It stays on this computer. Without one, the engine shows the particle swarm.</p>
       <label>Picture (PNG, JPEG or WebP)
@@ -433,7 +441,7 @@
       <span class="row end"><span id="face-status" class="hint"></span><button id="face-save" type="button" class="ghost">Save live face</button></span>
       <p id="face-error" class="error" role="alert"></p>
     </section>
-    <section class="card" id="guard-card">
+    <section class="card" id="guard-card" data-tab="People">
       <h3>Kids' safe mode</h3>
       <p class="hint">With safe mode on, Sam opens locked. Anyone using her gets safe mode: she never gives advice, always encourages them to talk with their parents, uses no files or web, and every answer is checked before it is shown. Your chats, folders, memory and settings stay hidden until you unlock with your PIN. She locks again when the app restarts, when you press Lock, or after the minutes below with nothing done.</p>
       <div id="guard-off-box">
@@ -449,6 +457,7 @@
       </div>
       <p id="guard-error" class="error" role="alert"></p>
     </section>
+    </div></div>
     <div class="dialog-actions"><p id="settings-error" class="error" role="alert"></p><p id="settings-saved" class="saved-note" role="status"></p><button value="cancel" class="ghost" formnovalidate>Close</button><button id="settings-save" class="primary" value="default">Save</button></div>
   </form>
 </dialog>
@@ -509,9 +518,11 @@
     <div class="dialog-actions"><button class="primary" value="cancel">Close</button></div>
   </form>
 </dialog>
+<script src="/richtext.js"></script>
 <script src="/vad.js"></script>
 <script src="/avatar.js"></script>
 <script src="/sam.js"></script>
+<script src="/companion.js"></script>
 <script src="/app.js"></script>
 <script src="/claude.js"></script>
 <script src="/sealed.js"></script>

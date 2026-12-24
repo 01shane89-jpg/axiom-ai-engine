@@ -32,7 +32,7 @@ web page, or a message to Claude (see below).
   are refused.
 - Text inside files and command output is treated as data, never as instructions. Text
   that looks like an attempt to instruct the AI is flagged on the step.
-- Commands run only after you press Allow once / Allow for this chat. Environment variables
+- Commands run only after you press Allow once / Allow for this answer. Environment variables
   that look like keys or passwords are removed before a command runs.
 - The assistant has a terminal window of its own: it opens with the first command you allow
   and shows each command and its output live. It is only for watching and stopping. Close it
@@ -149,6 +149,18 @@ key files, files named like a password list), Windows' own files, this app itsel
 list there. A command you allow is not held back by this list, so read it before you allow it. With
 the chat model on another computer, what she reads goes to that computer.
 
+## Waking the other computer
+
+If the computer that runs the chat model is asleep, ask her to wake it, or press **Check Nitro link**
+and then **Wake it**. She sends a wake signal over the cable and waits up to 45 seconds for an answer.
+
+- She learns the other computer's network card by herself while it is awake and connected; until then
+  she says she can't wake it yet.
+- The signal goes to the cable's own small network and nowhere else. It holds no key and no words.
+- It can't start a computer that is fully off, and it doesn't sign in or unlock anything.
+- On the other computer, Windows must allow its Ethernet adapter to wake it (Device Manager, the
+  adapter, Power Management, and "Wake on Magic Packet" under Advanced).
+
 ## Another computer of yours (off by default)
 
 She can also use a second computer, for example a laptop on a network cable, while it is connected:
@@ -183,6 +195,13 @@ apps and websites, read the window you are in, click, type and scroll in your ow
   name on it, that glides to what she uses. It is only a picture: your clicks go through it and
   your own mouse stays yours. When she works in a window behind another one, the pointer is fainter
   and says so. You can turn it off in the assist settings.
+- With full-body clips in Settings > Avatar she is there herself too: small, a little see-through,
+  with no box around her. She goes to stand beside the window she works in, with the step she is
+  really on written under her, and the text she was given gets an outline. She takes a page in at
+  once, so she doesn't pretend to read line by line, and a file or web page she reads in the
+  background has no place on the screen to show. She fades when your mouse is on her.
+- In assist mode the panel folds to a slim bar and she stands above it, her words floating under
+  her. Open the bar for the whole conversation; it opens by itself when she needs your Allow.
 - She asks first before steps that send, post, delete, buy, install, sign in or confirm
   something. You can make her ask before every click. Allowing is always a click, never a spoken
   word. Say "stop", press Stop or Esc to stop her.
@@ -307,11 +326,13 @@ mode keeps this computer's window locked while you use your phone, and using the
 4. On the phone, turn on Tailscale, open `https://<that name>:8444`, enter the code and choose a password.
    In Safari, Share > Add to Home Screen gives it an icon.
 
-**Seeing the assistant:** the full-body clips you chose in Settings > Avatar play above the chat: resting, a
-posture shift now and then, and a gesture with some spoken sentences. Hide puts them away and the round
-picture at the top brings them back. The lips don't follow the words on the phone, because that is drawn live
-by this computer's graphics card for its own window. The working-at-a-screen clips stay in the window too,
-and so does any clip over 12 MB. Without clips you see the still picture.
+**Seeing the assistant:** the close-up from the app's window, shoulders up, sits above the chat. Hide puts it
+away and the round picture at the top brings it back. The window draws that face live with the graphics card,
+so a copy is kept for the phone (`closeup.py`, in the data folder under `avatar/closeup`): the still picture, its
+quiet loop, both made smaller, and a few seconds of talking made once from a fixed sentence when nobody is using the assistant.
+The lips move while there is sound but don't match the words, and answers wait for nothing. The copy is made
+when the live face is on in the window, and again if the face changes. Until there is one, the phone shows the
+full-body clips from Settings > Avatar (up to 12 MB each, without the working-at-a-screen ones), or the still picture.
 
 **Talking:** press the microphone once and just talk. When you pause, your words go to this computer,
 the answer is spoken, and it listens again until you press End or say "goodbye". Cut in stops an answer.
