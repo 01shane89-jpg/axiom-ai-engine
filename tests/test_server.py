@@ -114,5 +114,6 @@ def test_theme_is_saved_and_served_without_a_flash(app):
 
 def test_her_cut_out_is_taken_only_for_a_clip_that_is_there(app):
     server, _, _ = app
+    server, _, _ = app
     assert request(server, "GET", "/api/avatar/companion?height=230")[1] == {"missing": []}  # no clips, nothing to do
     assert request(server, "POST", "/api/assist/her", {"on": True, "text": "Hello"})[1] == {"shown": False}
