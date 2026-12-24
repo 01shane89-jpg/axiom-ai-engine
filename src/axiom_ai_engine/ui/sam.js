@@ -869,13 +869,13 @@ function makeSortingScene(image,create,gaze){
     }
     ctx.restore()
     const angle=.019*sin(time*1.5)+A*look;
-    // Her mouth on this picture, measured on the ROG against the live lips: 6.5 px higher
-    // looking at you, 4.5 px higher and 10% narrower looking down at her hands.
+    // Her mouth on this picture, measured on the ROG against the live lips: 4.5 px higher and
+    // 10% narrower looking down at her hands than looking at you.
     const down=1-direct;
-    const lip=rotate(522,252.5+2*down+3*sin(time*2.3),angle,512,279);
-    // Fifth number: her nose is 0.19 mouth widths above her mouth looking at you, 0.29 looking
-    // down, so the lip patch stops short of it (see reachUp).
-    return [ox+s*(lip[0]+twist),oy+s*(lip[1]+breath),50*s*(1-.1*down),angle*180/PI-4,.19+.1*down];
+    const lip=rotate(522,259-4.5*down+3*sin(time*2.3),angle,512,279);
+    // Fifth number: how far up the lip patch may reach (see reachUp), tuned on the ROG so no
+    // dark smudge shows under her nose when her mouth opens.
+    return [ox+s*(lip[0]+twist),oy+s*(lip[1]+breath),50*s*(1-.1*down),angle*180/PI-4,.32-.03*down];
   }
   return scene
 }
