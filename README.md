@@ -32,7 +32,7 @@ web page, or a message to Claude (see below).
   are refused.
 - Text inside files and command output is treated as data, never as instructions. Text
   that looks like an attempt to instruct the AI is flagged on the step.
-- Commands run only after you press Allow once / Allow for this chat. Environment variables
+- Commands run only after you press Allow once / Allow for this answer. Environment variables
   that look like keys or passwords are removed before a command runs.
 - The assistant has a terminal window of its own: it opens with the first command you allow
   and shows each command and its output live. It is only for watching and stopping. Close it
