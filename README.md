@@ -347,6 +347,10 @@ reaches the assistant's own chats or memory.
   would bill every answer. Both start with their tools off, in an empty folder, and are stopped if they
   start one anyway. They do send the folder's path and your time zone along.
 - Each has at most 40 answers a day here, and the room shows how many tokens of your plan it used.
+- Pick the **model and thinking level** for each one. ChatGPT offers the models Codex lists for your
+  sign-in and starts on GPT-6.3 Astra, Medium. Each answer says which model gave it; for ChatGPT that
+  is the one asked for, because Codex doesn't report it. Deeper thinking uses your plan up faster.
+- ChatGPT gets this room's rules, not the coding instructions Codex normally gives it.
 - The Claude in the room is a separate one. It knows only that room.
 - Your Claude project can read the rooms, if you set up an answers folder under Settings > Messages to
   Claude. A copy of each room (what was said, and only the names of what you shared) goes in its `rooms`
