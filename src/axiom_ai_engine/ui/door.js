@@ -77,6 +77,7 @@ function extras(shown, live) {
 function gate(title, text, { form = false, code = false, retry = false } = {}) {
   now.run = "";
   DoorTalk.end();
+  DoorLook.off();
   $("app").hidden = true;
   $("gate").hidden = false;
   $("gate-title").textContent = title;
@@ -108,6 +109,7 @@ async function start() {
   $("text").placeholder = `Message ${name()}`;
   AxiomAvatar.mount($("chat-swarm"), () => (now.me.ready ? DoorTalk.mode() || now.mode : "off"));
   DoorTalk.offer(now.me.talk);
+  DoorLook.offer(now.me.look, name());
   if (wide.matches) blank(); else show("list");
   loadChats();
 }
@@ -181,6 +183,11 @@ function bottom(force) {
   const box = $("messages");
   if (force || box.scrollHeight - box.scrollTop - box.clientHeight < 160) box.scrollTop = box.scrollHeight;
 }
+
+// Whoever is reading the newest words keeps seeing them when the room for the chat changes.
+let low = true;
+$("messages").addEventListener("scroll", () => { const box = $("messages"); low = box.scrollHeight - box.scrollTop - box.clientHeight < 40; });
+new ResizeObserver(() => { if (low) bottom(true); }).observe($("messages"));
 
 // A long step is read from its first line, so it stays on screen when its picture arrives.
 function bottomOf(first) {
@@ -314,5 +321,6 @@ async function follow(runId, voice = null) {
 }
 
 DoorTalk.wire();
+DoorLook.wire();
 document.addEventListener("visibilitychange", () => { if (!document.hidden && now.me?.signed_in && !now.run && document.body.dataset.view === "list") loadChats(); });
 start();

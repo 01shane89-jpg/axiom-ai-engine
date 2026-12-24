@@ -35,11 +35,17 @@
   <main class="chat">
     <header>
       <button id="back" class="plain" aria-label="Back to chats">‹ Chats</button>
-      <canvas id="chat-swarm" class="swarm small" role="img"></canvas>
+      <button id="see" class="plain see" aria-pressed="false" disabled><canvas id="chat-swarm" class="swarm small" role="img"></canvas></button>
       <h2 id="title"></h2>
       <button id="aloud" class="plain icon" aria-pressed="false" aria-label="Read answers out loud" title="Read answers out loud" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z"/><path class="on" d="M15 9.2a4 4 0 0 1 0 5.6M17.6 6.6a7.6 7.6 0 0 1 0 10.8"/><path class="off" d="M15.5 9.5l5 5m0-5l-5 5"/></svg></button>
       <button id="delete" class="plain" hidden>Delete</button>
     </header>
+    <section id="stage" class="stage" hidden>
+      <img id="stage-still" alt="" hidden>
+      <video muted playsinline disablepictureinpicture tabindex="-1"></video>
+      <video muted playsinline disablepictureinpicture tabindex="-1"></video>
+      <button id="stage-hide" type="button">Hide</button>
+    </section>
     <div id="messages" class="messages" aria-live="polite"></div>
     <div id="talk-bar" class="talk-bar" hidden>
       <span id="talk-says" role="status"></span>
@@ -57,6 +63,7 @@
 <script src="/avatar.js"></script>
 <script src="/vad.js"></script>
 <script src="/assist_core.js"></script>
+<script src="/door_look.js"></script>
 <script src="/door_talk.js"></script>
 <script src="/door.js"></script>
 </body>

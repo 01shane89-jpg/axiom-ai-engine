@@ -283,10 +283,11 @@ to be on with the app open. Nothing is put on the open internet.
 | Your files, memory, vault, playbooks, plugins | yes, as in any chat | no | no |
 | Commands and other risky steps | she asks, you allow each one on the phone | no | no |
 | Talking out loud and hearing the answer | yes | yes, but never in your own cloned voice | no |
+| The assistant's own pictures and movement clips | yes | no, the plain swarm | no |
 | Your screen, network scans, recordings | no, only at the computer | no | no |
 | Settings, folders, models, who is on the list | no, only at the computer | no | no |
 
-The phone page is a separate, small web server (`door.py`) with twelve routes of its own. The app
+The phone page is a separate, small web server (`door.py`) with thirteen routes of its own. The app
 window's server can't be reached through it. A member's chats go to the model with no tools at all.
 Everyone's chats are stored on this computer, so its owner could open a member's files there.
 
@@ -305,6 +306,12 @@ mode keeps this computer's window locked while you use your phone, and using the
    yourself as the owner with the email you use for Tailscale. You get a one-time code.
 4. On the phone, turn on Tailscale, open `https://<that name>:8444`, enter the code and choose a password.
    In Safari, Share > Add to Home Screen gives it an icon.
+
+**Seeing the assistant:** the full-body clips you chose in Settings > Avatar play above the chat: resting, a
+posture shift now and then, and a gesture with some spoken sentences. Hide puts them away and the round
+picture at the top brings them back. The lips don't follow the words on the phone, because that is drawn live
+by this computer's graphics card for its own window. The working-at-a-screen clips stay in the window too,
+and so does any clip over 12 MB. Without clips you see the still picture.
 
 **Talking:** press the microphone once and just talk. When you pause, your words go to this computer,
 the answer is spoken, and it listens again until you press End or say "goodbye". Cut in stops an answer.

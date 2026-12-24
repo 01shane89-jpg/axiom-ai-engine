@@ -22,11 +22,14 @@ Both can talk out loud in their own chats: a recording comes in, words go out, a
 back as sound. Recordings are held in memory only. A member's are heard without the owner's
 remembered names, and the owner's own cloned voice never speaks for a member.
 
+The assistant's own pictures and movement clips, chosen on the computer, are shown to the owner only.
+
 Settings, folders, models, safe mode and this list itself have no route here at all.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import sys
@@ -42,7 +45,9 @@ from typing import TYPE_CHECKING, Any, Callable
 from urllib.parse import parse_qs, urlsplit
 
 from .agents import VOICE_RULES, DraftStream, Run, voice_note
+from .avatar import CLIPS, SLOTS
 from .courses import CourseDesk, courses_line, shown_with
+from .face_live import gesture_for
 from .llm import LLMError
 from .people import SESSION_SECONDS, People, PeopleError
 from .store import ConversationStore
@@ -65,13 +70,14 @@ FILES = {
     "/avatar.js": ("avatar.js", "text/javascript; charset=utf-8"),
     "/vad.js": ("vad.js", "text/javascript; charset=utf-8"),
     "/door_talk.js": ("door_talk.js", "text/javascript; charset=utf-8"),
+    "/door_look.js": ("door_look.js", "text/javascript; charset=utf-8"),
     "/assist_core.js": ("assist_core.js", "text/javascript; charset=utf-8"),
     "/logo.png": ("logo.png", "image/png"),
     "/plex-sans.woff2": ("plex-sans.woff2", "font/woff2"),
     "/plex-mono.woff2": ("plex-mono.woff2", "font/woff2"),
 }
 HEADERS = {
-    "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+    "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
     "Cache-Control": "no-store",
@@ -175,6 +181,13 @@ class OwnerDesk:
     def speak(self, chat_id: str, text: str) -> bytes:
         self._chat(chat_id)
         return self.services.speak_away(text, self.services.spoken_language.get(chat_id), owner=True)
+
+    def look(self) -> dict[str, Any]:
+        """How the assistant looks on the computer: which clips and pictures there are."""
+        return self.services.avatar.away(str(self.services.settings.load().get("avatar_body_pose") or "stand"))
+
+    def look_file(self, name: str) -> tuple[bytes, str]:
+        return self.services.avatar.away_file(name)
 
     def run(self, run_id: str) -> Run:
         run = self.services.runs.get(run_id)
@@ -340,6 +353,12 @@ class MemberDesk:
             raise VoiceError("No speech here.")
         return self._speech.speak(text, self._held.get(chat_id))
 
+    def look(self) -> dict[str, Any]:
+        return {"clips": [], "still": ""}  # the owner's own pictures
+
+    def look_file(self, name: str) -> tuple[bytes, str]:
+        raise KeyError("That picture isn't there.")
+
     def _messages(self, settings: dict[str, Any], history: list[dict[str, Any]], text: str, spoken: str = "") -> list[dict[str, Any]]:
         """spoken: the note that goes with words said out loud ('' for typed ones)."""
         system = MEMBER_SYSTEM.format(assistant=settings.get("assistant_name") or "the assistant", person=self.person["name"])
@@ -496,6 +515,7 @@ ROUTES = [(method, re.compile(f"^{pattern}$"), name) for method, pattern, name i
     ("POST", "/api/chats/(?P<chat>c[0-9a-f]{12})/hear", "hear"),
     ("POST", "/api/chats/(?P<chat>c[0-9a-f]{12})/speak", "speak"),
     ("POST", "/api/talk", "talk"),
+    ("GET", f"/api/look/(?P<look>{'|'.join((*CLIPS, *SLOTS))})", "look"),
     ("GET", "/api/runs/(?P<run>r[0-9a-f]{12})/events", "events"),
     ("POST", "/api/runs/(?P<run>r[0-9a-f]{12})/stop", "stop"),
     ("POST", "/api/runs/(?P<run>r[0-9a-f]{12})/approvals/(?P<approval>a[0-9a-f]{10})", "answer"),
@@ -516,13 +536,13 @@ def make_door_handler(door: Door) -> type[BaseHTTPRequestHandler]:
         def log_message(self, format: str, *args: Any) -> None:
             return
 
-        def _send(self, status: int, payload: bytes, kind: str, cookie: str = "") -> None:
+        def _send(self, status: int, payload: bytes, kind: str, cookie: str = "", more: dict[str, str] | None = None) -> None:
             self.send_response(status)
             self.send_header("Content-Type", kind)
             self.send_header("Content-Length", str(len(payload)))
             if cookie:
                 self.send_header("Set-Cookie", cookie)
-            for name, value in HEADERS.items():
+            for name, value in {**HEADERS, **(more or {})}.items():
                 self.send_header(name, value)
             self.end_headers()
             self.wfile.write(payload)
@@ -588,7 +608,7 @@ def make_door_handler(door: Door) -> type[BaseHTTPRequestHandler]:
             if (method, parts.path) == ("GET", "/api/me"):
                 assistant = door.services.settings.load().get("assistant_name") or "Sam"
                 self._json({"assistant": assistant, "name": person["name"], "signed_in": signed_in, "joined": bool(person.get("password")),
-                            "ready": door.services.chat_ready(), **({"role": person["role"], "talk": door.desk(person).can_talk()} if signed_in else {})})
+                            "ready": door.services.chat_ready(), **({"role": person["role"], "talk": door.desk(person).can_talk(), "look": door.desk(person).look()} if signed_in else {})})
                 return
             if method == "POST" and parts.path in ("/api/join", "/api/sign-in"):
                 body = self._body()
@@ -612,6 +632,9 @@ def make_door_handler(door: Door) -> type[BaseHTTPRequestHandler]:
                 if match and name == "picture":
                     self._send(HTTPStatus.OK, *door.desk(person).picture(match["course"], match["file"]))
                     return
+                if match and name == "look":
+                    self._look(*door.desk(person).look_file(match["look"]))
+                    return
                 if match and name in ("hear", "speak"):
                     self._speech(person, name, match["chat"])
                     return
@@ -619,6 +642,15 @@ def make_door_handler(door: Door) -> type[BaseHTTPRequestHandler]:
                     self._json(self._desk_answer(door.desk(person), name, match.groupdict(), parse_qs(parts.query)))
                     return
             raise DoorError(404, "Not found.")
+
+        def _look(self, data: bytes, kind: str) -> None:
+            """A clip or picture. The phone may keep it, but asks (signed in) each time if it still counts."""
+            tag = f'"{hashlib.sha256(data).hexdigest()[:32]}"'
+            more = {"Cache-Control": "private, no-cache", "ETag": tag}
+            if self._one("If-None-Match") == tag:
+                self._send(HTTPStatus.NOT_MODIFIED, b"", kind, more=more)
+            else:
+                self._send(HTTPStatus.OK, data, kind, more=more)
 
         def _speech(self, person: dict[str, Any], name: str, chat_id: str) -> None:
             desk = door.desk(person)
@@ -637,7 +669,7 @@ def make_door_handler(door: Door) -> type[BaseHTTPRequestHandler]:
                     self._json({"text": desk.hear(chat_id, sound)})
                     return
                 audio = desk.speak(chat_id, text)
-                self._send(HTTPStatus.OK if audio else HTTPStatus.NO_CONTENT, audio, "audio/wav")
+                self._send(HTTPStatus.OK if audio else HTTPStatus.NO_CONTENT, audio, "audio/wav", more={"X-Move": gesture_for(text)})
             except VoiceError as error:  # its words can name files on the computer
                 audit.record("door_speech_failed", person=person["id"], what=name, kind=type(error).__name__)
                 raise DoorError(503, "Speech isn't working on the computer right now. Look at Settings > Voice there." if person["role"] == "owner" else "Speech isn't working right now. You can still type.") from error

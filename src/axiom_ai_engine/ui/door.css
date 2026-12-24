@@ -80,7 +80,21 @@ button:disabled { opacity: .55; cursor: default; }
 .talk-bar { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-top: 1px solid var(--line); background: var(--surface); }
 .talk-bar span { flex: 1; min-width: 0; font-weight: 600; }
 
+/* How she looks: her own clips on their own dark ground, in both light and dark. */
+.see { flex: none; padding: 4px; line-height: 0; border-radius: 50%; }
+.see:disabled { opacity: 1; }
+.see[aria-pressed="true"] { display: none; }
+.stage { position: relative; flex: none; height: 38dvh; background: #02030F; overflow: hidden; transition: height .25s ease; }
+.talking .stage { height: 46dvh; }
+.stage video, .stage img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.stage video { opacity: 0; transition: opacity .3s ease; }
+.stage video.on { opacity: 1; }
+.stage button { position: absolute; top: 8px; right: 12px; background: rgba(2, 3, 15, .6); border-color: rgba(124, 195, 238, .45); color: #CFE9FA; }
+
+@media (prefers-reduced-motion: reduce) { .stage, .stage video { transition: none; } }
 @media (max-width: 760px) {
+  /* The keyboard needs the room, and what a step would do must be read before it is allowed. */
+  body:has(#text:focus) .stage, body:has(.ask .primary) .stage { height: 0; }
   .app { grid-template-columns: minmax(0, 1fr); }
   .list { border-right: 0; }
   body[data-view="list"] .chat, body[data-view="chat"] .list { display: none; }

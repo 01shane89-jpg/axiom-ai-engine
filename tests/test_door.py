@@ -256,7 +256,7 @@ def test_nothing_from_the_app_window_is_reachable(house):
             path = re.sub(r"\(\?P<\w+>([a-z])?[^)]*\)", lambda match: f"{match[1] or 'x'}000000000000", path).replace("\\\\", "")
             status, _ = phone.call(method, path, {}, **{"X-Axiom-Token": server.token})
             assert status == 404, (method, path)
-    assert len(ROUTES) == 12  # a new route here is a new thing people can reach: think, then change this
+    assert len(ROUTES) == 13  # a new route here is a new thing people can reach: think, then change this
 
 
 def test_member_cannot_answer_an_approval(house, workspace):
@@ -550,6 +550,66 @@ def test_talking_from_the_phone_with_the_window_locked(speech):
     chat = owner.call("POST", "/api/chats")[1]["id"]
     assert owner.call("POST", "/api/talk")[0] == 200 and sound(owner, chat)[0] == 200
     assert services.guard.locked()
+
+
+# ---- how the assistant looks --------------------------------------------------------------------
+MP4, PNG = b"\x00\x00\x00\x18ftypmp42 film ", b"\x89PNG\r\n\x1a\n picture"
+
+
+@pytest.fixture
+def looks(house):
+    folder = house[1].avatar.folder
+    (folder / "clips").mkdir(parents=True)
+    for name in ("idle", "shift", "sit", "sit-shift", "explain", "work"):
+        (folder / "clips" / f"{name}.mp4").write_bytes(MP4 + name.encode())
+    (folder / "picture.png").write_bytes(PNG)
+    (folder / "fullbody.png").write_bytes(PNG + b" all")
+    return house
+
+
+def test_owner_sees_the_look_chosen_on_the_computer(looks):
+    server, services, _, owner, member = looks
+    assert owner.call("GET", "/api/me")[1]["look"] == {"clips": ["idle", "shift", "explain"], "still": "fullbody"}
+    status, film = owner.call("GET", "/api/look/idle")
+    assert (status, film, owner.last["Content-Type"]) == (200, MP4 + b"idle", "video/mp4")
+    assert owner.call("GET", "/api/look/fullbody")[1] == PNG + b" all" and owner.last["Content-Type"] == "image/png"
+    services.settings.update({"avatar_body_pose": "sit"})
+    assert owner.call("GET", "/api/me")[1]["look"]["clips"] == ["sit", "sit-shift"]
+
+
+def test_a_kept_clip_still_needs_the_person_signed_in(looks):
+    server, services, _, owner, member = looks
+    owner.call("GET", "/api/look/idle")
+    kept = {"If-None-Match": owner.last["ETag"]}
+    assert owner.last["Cache-Control"] == "private, no-cache"
+    assert owner.call("GET", "/api/look/idle", **kept)[:2] == (304, b"")
+    (services.avatar.folder / "clips" / "idle.mp4").write_bytes(MP4 + b"new")
+    assert owner.call("GET", "/api/look/idle", **kept) == (200, MP4 + b"new")
+    owner.cookie = ""
+    assert owner.call("GET", "/api/look/idle", **kept)[0] == 401
+    assert "look" not in owner.call("GET", "/api/me")[1]
+
+
+def test_members_and_other_names_get_no_pictures(looks, monkeypatch):
+    server, services, _, owner, member = looks
+    assert member.call("GET", "/api/me")[1]["look"] == {"clips": [], "still": ""}
+    for name in ("idle", "picture", "fullbody"):
+        assert member.call("GET", f"/api/look/{name}")[0] == 404
+    for name in ("work", "talk", "mouths", "mouths.json", "..%2fsettings", "../settings.json"):
+        assert owner.call("GET", f"/api/look/{name}")[0] == 404, name
+    # Not a film, or too big for a phone.
+    (services.avatar.folder / "clips" / "explain.mp4").write_bytes(b"not a film at all")
+    assert owner.call("GET", "/api/look/explain")[0] == 404
+    monkeypatch.setattr("axiom_ai_engine.avatar.MAX_AWAY_CLIP_BYTES", 5)
+    assert owner.call("GET", "/api/me")[1]["look"]["clips"] == [] and owner.call("GET", "/api/look/idle")[0] == 404
+
+
+def test_spoken_piece_comes_with_its_gesture(speech):
+    server, services, holder, owner, member, log = speech
+    chat = owner.call("POST", "/api/chats")[1]["id"]
+    for text, move in (("Shall I send it now?", "question"), ("It is three.", "")):
+        assert owner.call("POST", f"/api/chats/{chat}/speak", {"text": text})[0] == 200
+        assert owner.last["X-Move"] == move
 
 
 # ---- courses for people who sign in ------------------------------------------------------------

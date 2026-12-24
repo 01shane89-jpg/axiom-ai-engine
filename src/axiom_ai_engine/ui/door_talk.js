@@ -19,6 +19,7 @@ const DoorTalk = (() => {
     const box = $("messages"), low = box.scrollHeight - box.scrollTop - box.clientHeight < 160;
     state.phase = next;
     $("talk-bar").hidden = !state.on;
+    document.body.classList.toggle("talking", state.on);
     $("talk-says").textContent = says[next] || "";
     $("talk").hidden = state.on || !state.can.hear;
     $("talk-act").hidden = !["hearing", "speaking"].includes(next);
@@ -125,7 +126,8 @@ const DoorTalk = (() => {
     if (response.status === 401) { window.start(); throw new Error("Sign in again."); }
     if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || `${name()} isn't answering (${response.status}).`);
     if (response.status === 204) return null;
-    return (response.headers.get("Content-Type") || "").includes("json") ? response.json() : response.arrayBuffer();
+    if ((response.headers.get("Content-Type") || "").includes("json")) return response.json();
+    return { bytes: await response.arrayBuffer(), move: response.headers.get("X-Move") || "" };
   }
 
   // ---- speaking --------------------------------------------------------------------------
@@ -142,7 +144,7 @@ const DoorTalk = (() => {
     return out.filter(Boolean);
   }
 
-  async function play(bytes) {
+  async function play({ bytes, move }) {
     const token = state.token, out = state.out;
     if (out.state !== "running") await Promise.race([out.resume().catch(() => {}), new Promise((resolve) => setTimeout(resolve, 1000))]);
     if (out.state !== "running" || token !== state.token) return;
@@ -156,6 +158,7 @@ const DoorTalk = (() => {
       source.onended = resolve;
       state.source = source; state.done = resolve;
       source.start();
+      DoorLook.move(move);
       state.sounding = true;
     });
     state.source = state.done = null;
