@@ -170,6 +170,14 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
                                                         "filter": {"type": "string", "description": "Optional: part of a program or service name, or a port number."}},
                        "required": ["view"]},
     },
+    "wake_other_computer": {
+        "description": (
+            "Wake the person's other computer (the Nitro) when it is asleep, over the cable, and wait up to a minute until it answers. "
+            "Use it when they ask you to wake it or turn it on, or when they ask for something on it and it is asleep. "
+            "It can't start a computer that is fully off, and it doesn't sign in. Read its summary to them."
+        ),
+        "parameters": {"type": "object", "properties": {}},
+    },
     "message_claude": {
         "description": (
             "Send one message to Claude, the person's other assistant, who runs their projects in the cloud. Use it only when the "
@@ -610,7 +618,9 @@ class AgentTeam:
         system: Callable[[str, str], dict[str, Any]] | None = None,
         private_client: Callable[[], Any] | None = None,
         computer: Desktop | None = None,
+        wake: Callable[[], dict[str, Any]] | None = None,
     ) -> None:
+        self.wake = wake  # wake the other computer (wake.py); None = no other computer is set up
         # private_client: this computer's own model, the only one that sees a private chat.
         self.private_client = private_client
         # desktop: the screen, for the lead only. Messages from the assist window have it from the
@@ -715,6 +725,8 @@ class AgentTeam:
             if extra["files_on"] and self.folders.other and self.folders.other.grant():
                 spec = {**spec, "parameters": {**spec["parameters"], "properties": {**spec["parameters"]["properties"], "computer": {"type": "string", "enum": ["this", "other"], "description": "Which computer. Default: this."}}}}
             tools.append({"type": "function", "function": {"name": "system_status", **spec}})
+        if role == "lead" and self.wake is not None and not self.read_only:
+            tools.append({"type": "function", "function": {"name": "wake_other_computer", **TOOL_SPECS["wake_other_computer"]}})
         if role == "lead" and self.gpu is not None:
             tools.append({"type": "function", "function": {"name": "gpu_status", **TOOL_SPECS["gpu_status"]}})
         if self.read_only:
@@ -1127,6 +1139,9 @@ class AgentTeam:
             report = there.call("system_status", {"view": view, "filter": str(args.get("filter") or "")}) if there else self.system(view, str(args.get("filter") or ""))
             found = next((f"{report[key]} {key.split('_')[0]}" for key in ("programs_found", "services_found", "ports_found") if key in report), "")
             return json.dumps(report, ensure_ascii=False), f"Checked {there.label if there else 'this computer'} ({view}{', ' + found if found else ''})", {}
+        if name == "wake_other_computer" and agent == "lead" and self.wake is not None and not self.read_only:
+            woken = self.wake()
+            return json.dumps(woken, ensure_ascii=False), "Woke the other computer" if woken["awake"] else "Tried to wake the other computer", {}
         if name == "update_tasks":
             tasks = []
             for item in (args.get("tasks") or [])[:30]:

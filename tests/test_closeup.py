@@ -1,6 +1,7 @@
 """The close-up kept for the phone: copied from the live face, its talking loop made only when nobody is using it."""
 from __future__ import annotations
 
+import io
 import struct
 import time
 
@@ -86,6 +87,42 @@ def test_whoever_talks_with_it_goes_first(keeper):
     free["now"] = True
     wait_for(lambda: log)
     assert log[0][0] == "closeup_kept"
+
+
+BIG_FACE = FAKE_FACE.replace("import numpy as np", """import io
+import numpy as np
+from PIL import Image
+
+def picture(w, h, seed):
+    noise = np.random.default_rng(seed).integers(0, 255, (h // 8, w // 8, 3), dtype=np.uint8)
+    out = io.BytesIO()
+    Image.fromarray(noise).resize((w, h)).save(out, "JPEG", quality=95)
+    return out.getvalue()
+
+STILL, PATCHES = picture(1440, 1440, 0), [picture(960, 900, n) for n in range(1, 4)]""").replace("[10, 20, 74, 84], [128, 160], b\"STILL\"", "[240, 30, 1200, 930], [1440, 1440], STILL").replace("b\"JPG%d\" % self.sent", "PATCHES[self.sent % 3]")
+
+
+def test_big_pictures_are_made_small_for_the_phone(keeper, runtime):  # noqa: F811
+    Image = pytest.importorskip("PIL.Image")
+    keep, face, settings, log, _ = keeper
+    (runtime / "live" / "face.py").write_text(BIG_FACE)
+    face.start(settings)
+    wait_for(lambda: log, 50)
+    assert log[0][0] == "closeup_kept", log
+    assert keep.info() == {"box": [240, 30, 1200, 930], "size": [1440, 1440], "talk": True}  # where they are drawn stays
+    size = lambda data: Image.open(io.BytesIO(data)).size  # noqa: E731
+    assert size(keep.file("closeup-still")[0]) == (720, 720)
+    for name in ("closeup-idle", "closeup-talk"):
+        assert {size(frame) for frame in frames(keep.file(name)[0])} == {(480, 450)}
+    assert len(keep.file("closeup-idle")[0]) < sum(map(len, face.idle)) / 3
+
+
+def test_it_says_so_when_the_pictures_cannot_be_made_small(keeper, runtime):  # noqa: F811
+    keep, face, settings, log, _ = keeper
+    (runtime / "live" / "face.py").write_text(FAKE_FACE.replace("[128, 160]", "[1440, 1440]"))  # its pictures aren't real ones
+    face.start(settings)
+    wait_for(lambda: log)
+    assert log == [("closeup_failed", {"kind": "ValueError", "why": "the pictures could not be made smaller"})] and keep.info() is None
 
 
 def test_a_voice_that_fails_leaves_the_quiet_closeup(keeper):

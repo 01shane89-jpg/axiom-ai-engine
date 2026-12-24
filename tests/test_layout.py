@@ -30,3 +30,12 @@ def test_page_has_the_rail_search_and_panes(app):  # noqa: F811
     for marker in ('class="rail"', 'id="rail-sam"', 'data-view="chats"', 'data-view="folders"', 'data-view="jobs"',
                    'id="chat-search"', 'data-pane="folders"', 'data-pane="jobs"', 'id="open-memory"', 'id="open-settings"'):
         assert marker in page, marker
+
+
+def test_the_link_check_has_its_own_place_for_the_answer(app):  # noqa: F811
+    server, *_ = app
+    page = request(server, "GET", "/")[1].decode()
+    script = request(server, "GET", "/app.js")[1].decode()
+    assert 'id="link-result"' in page and 'id="link-summary"' in page
+    # Not the line by the message box: every refresh wipes it and a conversation hides it.
+    assert 'checkRemoteNow($("composer-hint")' not in script

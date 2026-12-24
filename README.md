@@ -32,7 +32,7 @@ web page, or a message to Claude (see below).
   are refused.
 - Text inside files and command output is treated as data, never as instructions. Text
   that looks like an attempt to instruct the AI is flagged on the step.
-- Commands run only after you press Allow once / Allow for this chat. Environment variables
+- Commands run only after you press Allow once / Allow for this answer. Environment variables
   that look like keys or passwords are removed before a command runs.
 - The assistant has a terminal window of its own: it opens with the first command you allow
   and shows each command and its output live. It is only for watching and stopping. Close it
@@ -164,6 +164,18 @@ Off limits even with a yes: places that hold passwords, keys and sign-ins (AppDa
 key files, files named like a password list), Windows' own files, this app itself, and whatever you
 list there. A command you allow is not held back by this list, so read it before you allow it. With
 the chat model on another computer, what she reads goes to that computer.
+
+## Waking the other computer
+
+If the computer that runs the chat model is asleep, ask her to wake it, or press **Check Nitro link**
+and then **Wake it**. She sends a wake signal over the cable and waits up to 45 seconds for an answer.
+
+- She learns the other computer's network card by herself while it is awake and connected; until then
+  she says she can't wake it yet.
+- The signal goes to the cable's own small network and nowhere else. It holds no key and no words.
+- It can't start a computer that is fully off, and it doesn't sign in or unlock anything.
+- On the other computer, Windows must allow its Ethernet adapter to wake it (Device Manager, the
+  adapter, Power Management, and "Wake on Magic Packet" under Advanced).
 
 ## Another computer of yours (off by default)
 
@@ -333,7 +345,7 @@ mode keeps this computer's window locked while you use your phone, and using the
 **Seeing the assistant:** the close-up from the app's window, shoulders up, sits above the chat. Hide puts it
 away and the round picture at the top brings it back. The window draws that face live with the graphics card,
 so a copy is kept for the phone (`closeup.py`, in the data folder under `avatar/closeup`): the still picture, its
-quiet loop, and a few seconds of talking made once from a fixed sentence when nobody is using the assistant.
+quiet loop, both made smaller, and a few seconds of talking made once from a fixed sentence when nobody is using the assistant.
 The lips move while there is sound but don't match the words, and answers wait for nothing. The copy is made
 when the live face is on in the window, and again if the face changes. Until there is one, the phone shows the
 full-body clips from Settings > Avatar (up to 12 MB each, without the working-at-a-screen ones), or the still picture.
