@@ -126,7 +126,9 @@ never over another file.
   something from the internet won't get it. `tests/test_artifact_wall.py` tries the ways out in a real browser.
 - A page forgets what you typed when it is closed or changed. A saved page opens in your browser, outside the
   app's frame; it still can't load or send anything by itself, but it could take you to another website.
-- A small model manages small pages. For a chart it only gives the numbers, and the app draws it.
+- Charts and documents are the safe choice: for a chart the model only gives the numbers, and the app draws it.
+  A small model writes pages without trying them, so try each button. In a trial with the 9B model a one-job page
+  worked, and a week planner with many features mostly did not. Ask for one thing at a time.
 - None of this in kids' safe mode, for members on their own devices, or for the helpers.
 
 ## Add files to a chat

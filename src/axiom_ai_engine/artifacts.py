@@ -330,20 +330,24 @@ SERIES = {"light": ("#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac", "#008
 FONT = '"IBM Plex Sans",system-ui,"Segoe UI",sans-serif'
 
 # Runs before the page's own scripts. The wall is the headers, not this: it keeps ordinary
-# pages working inside it, and passes the first mistakes on to the app, as text.
+# pages working inside it, and passes the first mistakes on to the app, as text. Pop-ups are
+# off in the frame (one in a loop would block the app), so their words show in the page.
 PRELUDE = """<script>(()=>{
 for(const n of ["RTCPeerConnection","webkitRTCPeerConnection","RTCDataChannel"])try{Object.defineProperty(window,n,{value:undefined})}catch(e){}
 for(const n of ["localStorage","sessionStorage"]){const m=new Map();try{Object.defineProperty(window,n,{value:{getItem:k=>m.has(String(k))?m.get(String(k)):null,setItem:(k,v)=>{m.set(String(k),String(v))},removeItem:k=>{m.delete(String(k))},clear:()=>m.clear(),key:i=>[...m.keys()][i]??null,get length(){return m.size}}})}catch(e){}}
+let bar,off;const show=t=>{if(!bar||!bar.isConnected){bar=document.createElement("div");bar.setAttribute("role","status");bar.style.cssText="position:fixed;left:12px;right:12px;bottom:12px;z-index:2147483647;padding:10px 14px;border-radius:8px;background:#141B23;color:#F1F4F7;font:14px/1.4 system-ui,sans-serif;white-space:pre-wrap;max-height:40vh;overflow:auto";(document.body||document.documentElement).append(bar)}bar.textContent=String(t).slice(0,500);clearTimeout(off);off=setTimeout(()=>bar.remove(),6000)};
+window.alert=t=>show(t===undefined?"":t);window.confirm=t=>{show((t===undefined?"":t)+" (Done: pages here can't ask first.)");return true};window.prompt=(t,d)=>{show((t===undefined?"":t)+" (Pages here can't ask in a pop-up.)");return d===undefined?null:String(d)};
 let left=3;const tell=t=>{if(left-->0)parent.postMessage({artifactProblem:String(t).slice(0,300)},"*")};
 addEventListener("error",e=>{if(e.message)tell(e.message+(e.lineno?" (line "+e.lineno+")":""))});
 addEventListener("unhandledrejection",e=>tell(e.reason&&e.reason.message||e.reason));
 addEventListener("securitypolicyviolation",e=>{const what=e.blockedURI==="eval"?"code made from text (eval)":/^(https?|wss?):/.test(e.blockedURI)?new URL(e.blockedURI).host:"";if(what)tell("Blocked: "+what)});
 })();</script>"""
 # A plain page looks decent without the model spending words on it. :where() gives way to
-# any rule of the page's own.
+# any rule of the page's own. Buttons are dark on light like a browser's, because a page
+# that sets only their background counts on dark text.
 PAGE_BASE = f"""<style>:where(html){{color-scheme:light;background:#fff;color:#141B23}}:where(body){{font:16px/1.55 {FONT};margin:0;padding:20px}}:where(*){{box-sizing:border-box}}
 :where(h1,h2,h3){{line-height:1.25;margin:1.1em 0 .4em}}:where(table){{border-collapse:collapse}}:where(th,td){{border-bottom:1px solid #C5CED8;padding:6px 10px;text-align:left}}
-:where(button){{font:inherit;padding:7px 14px;border-radius:8px;border:1px solid #1D5A86;background:#1D5A86;color:#fff;cursor:pointer}}:where(input,select,textarea){{font:inherit;padding:6px 9px;border:1px solid #98A5B3;border-radius:8px}}:where(img,svg,canvas){{max-width:100%}}</style>"""
+:where(button){{font:inherit;padding:7px 14px;border-radius:8px;border:1px solid #98A5B3;background:#E7EBF0;color:#141B23;cursor:pointer}}:where(input,select,textarea){{font:inherit;padding:6px 9px;border:1px solid #98A5B3;border-radius:8px}}:where(img,svg,canvas){{max-width:100%}}</style>"""
 
 
 def _shell(title: str, body: str, theme: str, css: str) -> str:
@@ -695,7 +699,7 @@ ARTIFACT_SPECS: dict[str, dict[str, Any]] = {
         "parameters": {"type": "object", "properties": {
             "title": {"type": "string", "description": "Short name. The same title again replaces it with a new version."},
             "kind": {"type": "string", "enum": list(KINDS)},
-            "content": {"type": "string", "description": "page: one complete HTML file with its CSS and JavaScript inside, under 9,000 characters; nothing can load from the internet, and nothing is remembered after closing. document: Markdown. Leave out for a chart."},
+            "content": {"type": "string", "description": "page: one complete HTML file with its CSS and JavaScript inside, under 9,000 characters; nothing can load from the internet, nothing is remembered after closing, and there are no pop-ups (alert, confirm, prompt): show messages in the page. document: Markdown. Leave out for a chart."},
             "chart": {"type": "object", "description": "For kind chart only.", "properties": {
                 "type": {"type": "string", "enum": ["bar", "line"]},
                 "labels": {"type": "array", "items": {"type": "string"}},
@@ -747,11 +751,14 @@ class ChatArtifacts:
         else:
             about, note = self.store.change(self.chat, args.get("id"), str(args.get("old_text") or ""), str(args.get("new_text") or ""), self.turn)
         number = about["version"]
-        answer = {"id": about["id"], "version": number, "shown": "It is beside the chat now. Say in a sentence what it is; do not repeat its content."}
+        answer = {"id": about["id"], "version": number, "shown": "It is beside the chat now. Say in a sentence what it is, and that you have not tried it out if it is a page with buttons; do not repeat its content."}
         if note:
             answer["note"] = note
         if about["kind"] == "page":
-            blocked = outside_links(self.store.get(self.chat, about["id"])[1]["content"])
+            source = self.store.get(self.chat, about["id"])[1]["content"]
+            if re.search(r"\b(?:localStorage|sessionStorage|indexedDB)\b", source):
+                answer["not_saved"] = "This page can't keep what is typed into it: it is gone when the page closes. Don't say that it saves."
+            blocked = outside_links(source)
             if blocked:
                 answer["problem"] = "These can't load, because the page has no internet: " + ", ".join(blocked) + ". Put what the page needs inside it with change_artifact."
         verb = "Made" if number == 1 and name == "make_artifact" else "Changed"

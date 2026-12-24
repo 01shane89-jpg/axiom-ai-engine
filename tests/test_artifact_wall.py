@@ -58,6 +58,7 @@ def pages(web: int, stun: str, app: int) -> dict[str, str]:
         "link": f'<a id=a href="{out}link">x</a><script>a.click()</script>',
         "rtc": f"<script>{RTC % stun}</script>",
         "rtc-child": f"<script>const i=document.createElement('iframe');i.srcdoc={child};document.documentElement.append(i)</script>",
+        "popups": f"<script>alert('hello there');{say('alert', 'document.documentElement.innerText')}{say('confirm', "confirm('Clear all?')")}</script>",
         "problem": "<script>\nnotThere()</script>",
         "loop": f"<script>{say('loop', "'started'")}setTimeout(()=>{{for(;;);}},100)</script>",
     }
@@ -121,7 +122,7 @@ def test_nothing_gets_out(tmp_path):
                                 *(["--no-sandbox"] if sys.platform != "win32" else []), f"http://127.0.0.1:{port}/"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     leaks = {"inside": 0, "outside": 0}
     try:
-        wanted = {"alive", "fetch", "app", "submit", "top", "storage", "problem-notThere"}
+        wanted = {"alive", "fetch", "app", "submit", "top", "storage", "alert", "confirm", "problem-notThere"}
         deadline = time.monotonic() + 60
         settled = None
         while time.monotonic() < deadline and (settled is None or time.monotonic() < settled + 2):
@@ -147,5 +148,6 @@ def test_nothing_gets_out(tmp_path):
     assert settled is not None, f"some pages never ran: {heard}"  # "alive" missing = a stuck page froze the app
     assert (heard["fetch"], heard["app"], heard["top"]) == ("shut", "shut", "shut")
     assert heard["submit"] == "fires" and heard["storage"] == "1" and heard.get("origin") == "null" and heard.get("mic") != "open"
+    assert "hello%20there" in heard["alert"] and heard["confirm"] == "true"
     assert "(line%202)" in heard["problem-notThere"]
     assert reached == [] and leaks["inside"] == 0

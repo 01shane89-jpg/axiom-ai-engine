@@ -59,6 +59,12 @@ def test_one_request_is_one_version_however_many_steps(parts, store):
     assert store.list(CHAT)[0]["version"] == 4 and "Three" not in store.get(CHAT, "a1", 3)[1]["content"]
 
 
+def test_the_model_is_told_when_a_page_only_seems_to_save(parts, store):
+    call = ChatArtifacts(store, CHAT).call
+    assert "Don't say that it saves" in call("make_artifact", {"title": "Plan", "kind": "page", "content": "<script>localStorage.setItem('a',1)</script>"}, 9000)[0]["not_saved"]
+    assert "not_saved" not in call("make_artifact", {"title": "Clock", "kind": "page", "content": "<p>hi</p>"}, 9000)[0]
+
+
 def test_next_message_names_the_artifacts_but_the_chat_keeps_only_the_words(parts, store):
     store.make(CHAT, "Budget", "chart", CHART)
     client = ScriptedClient([answer("ok")])
