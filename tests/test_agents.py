@@ -416,3 +416,28 @@ def test_remembered_facts_are_used_only_when_they_bear_on_the_question():
     assert "only when it bears on what the person is asking now" in block
     assert "never bring one up otherwise" in block
     assert "passing feeling" in TOOL_SPECS["remember"]["description"]
+
+
+def test_reading_again_after_trimming_removed_the_result_is_not_a_repeat(parts, workspace):
+    # trimming says "run the tool again if you need it"; the repeat guard must then let it run
+    registry, *_ = parts
+    for name in ("lib", "b", "c", "d", "e", "f"):
+        (workspace / f"{name}.js").write_text("const a = 1;\n" * 300, encoding="utf-8")
+    grant = registry.add(str(workspace), "read")
+    order = ["lib", "b", "c", "lib", "d", "e", "f", "lib"]
+    reads = [tool_call("read_file", call_id=str(i), folder_id=grant.id, path=f"{name}.js") for i, name in enumerate(order)]
+    client = ScriptedClient(reads + [answer("done")])
+    run = Run("c000000000000")
+    _finish(make_team(parts, client, context_size=4096, max_output_tokens=256), run)
+    steps = [event for event in run.events if event.get("type") == "step"]
+    assert len(steps) == 8 and not any("not run" in str(event.get("summary")) for event in steps)
+
+
+def test_the_same_read_three_times_with_nothing_trimmed_is_still_refused(parts, workspace):
+    registry, *_ = parts
+    grant = registry.add(str(workspace), "read")
+    same = [tool_call("read_file", call_id=str(i), folder_id=grant.id, path="notes.txt") for i in range(3)]
+    client = ScriptedClient(same + [answer("done")])
+    run = Run("c000000000000")
+    _finish(make_team(parts, client, context_size=16384), run)
+    assert "not run" in str([event for event in run.events if event.get("type") == "step"][-1].get("summary"))

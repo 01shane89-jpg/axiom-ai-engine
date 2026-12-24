@@ -479,6 +479,13 @@ def _token_chars(text: str) -> int:
     return len(text) + int(other * 2.5)
 
 
+REMOVED_RESULT = "[Older tool result removed to save memory. Run the tool again if you need it.]"
+
+
+def _removed_results(messages: list[dict[str, Any]]) -> int:
+    return sum(1 for item in messages if item.get("role") == "tool" and item.get("content") == REMOVED_RESULT)
+
+
 def _leaves_home(tool: str) -> bool:
     return tool == "message_claude" or tool.startswith(TOOL_PREFIX)
 
@@ -580,7 +587,7 @@ class AgentTeam:
         while total() > target and index < len(messages) - 4:
             item = messages[index]
             if item.get("role") == "tool" and len(str(item.get("content") or "")) > 300:
-                item["content"] = "[Older tool result removed to save memory. Run the tool again if you need it.]"
+                item["content"] = REMOVED_RESULT
             elif item.get("role") == "assistant" and len(str(item.get("content") or "")) > 2000:
                 item["content"] = str(item["content"])[:1500] + " [...shortened]"
             index += 1
@@ -730,7 +737,13 @@ class AgentTeam:
         while (_step := _step + 1) < limit:
             if run.stop.is_set():
                 return "Stopped by the person."
-            if self._trim(messages) and agent == "lead" and not run.__dict__.get("history_note"):
+            removed = _removed_results(messages)
+            dropped = self._trim(messages)
+            if dropped or _removed_results(messages) != removed:
+                # Trimming took away results the model had; reading them again is not a loop.
+                # (On the bench, trimming said "run the tool again" and the repeat guard then refused it.)
+                run.__dict__.get("calls_seen", {}).pop(agent, None)
+            if dropped and agent == "lead" and not run.__dict__.get("history_note"):
                 run.__dict__["history_note"] = True
                 run.emit("note", agent=agent, text="The start of this chat no longer fits in the model's memory, so the oldest messages were left out. Remembered facts are always kept.")
             run.emit("thinking", agent=agent)
