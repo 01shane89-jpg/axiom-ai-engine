@@ -310,7 +310,7 @@ mode keeps this computer's window locked while you use your phone, and using the
 **Seeing the assistant:** the close-up from the app's window, shoulders up, sits above the chat. Hide puts it
 away and the round picture at the top brings it back. The window draws that face live with the graphics card,
 so a copy is kept for the phone (`closeup.py`, in the data folder under `avatar/closeup`): the still picture, its
-quiet loop, and a few seconds of talking made once from a fixed sentence when nobody is using the assistant.
+quiet loop, both made smaller, and a few seconds of talking made once from a fixed sentence when nobody is using the assistant.
 The lips move while there is sound but don't match the words, and answers wait for nothing. The copy is made
 when the live face is on in the window, and again if the face changes. Until there is one, the phone shows the
 full-body clips from Settings > Avatar (up to 12 MB each, without the working-at-a-screen ones), or the still picture.
