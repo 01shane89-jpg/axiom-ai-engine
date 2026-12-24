@@ -325,6 +325,10 @@ reaches the assistant's own chats or memory.
   start one anyway. They do send the folder's path and your time zone along.
 - Each has at most 40 answers a day here, and the room shows how many tokens of your plan it used.
 - The Claude in the room is a separate one. It knows only that room.
+- Your Claude project can read the rooms, if you set up an answers folder under Settings > Messages to
+  Claude. A copy of each room (what was said, and only the names of what you shared) goes in its `rooms`
+  folder. It is on once that folder is set. A switch in the room turns it off and deletes the copies.
+  The app never reads that folder back, and nothing in a copy counts as your approval.
 - Both companies' terms forbid using their answers to train another model, so don't train on a room.
 - Safe mode closes the room, and phones and other people can't open it.
 

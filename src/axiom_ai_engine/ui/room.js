@@ -35,7 +35,7 @@ function drawRoomSeats() {
     }
     if (seat.problem) box.append(el("p", { class: "room-problem", text: seat.problem }));
     return box;
-  }));
+  }), ...drawRoomProject());
   const busy = Boolean(room.status?.working);
   $("room-who").replaceChildren(el("legend", { class: "sr-only", text: "Who answers" }), ...roomSeats().map((seat) => {
     const pick = el("input", { type: "checkbox", value: seat.id, checked: roomCan(seat) && !room.skip.has(seat.id), disabled: !roomCan(seat) || busy,
@@ -45,11 +45,26 @@ function drawRoomSeats() {
   drawRoomLeaves();
 }
 
+// The owner's Claude project isn't a seat: it never answers here, it can only read a copy.
+function drawRoomProject() {
+  const project = room.status?.project;
+  if (!project?.available) return [];
+  const toggle = el("input", { type: "checkbox", checked: project.on, onchange: () => roomDo(async () => {
+    try { room.status = await api("POST", "/api/room/seat", { seat: project.id, on: toggle.checked }); } finally { drawRoom(); }
+  }) });
+  return [el("div", { class: "room-seat", "data-seat": project.id },
+    el("label", { class: "choice" }, toggle, el("strong", { text: "Your Claude project can read this" })),
+    el("p", { class: "hint", text: "Keeps a copy of every room in your answers folder, so you don't have to paste anything into the project. What it reads goes to Anthropic. Switching this off deletes the copies." }),
+    project.problem ? el("p", { class: "room-problem", text: project.problem }) : null)];
+}
+
 function drawRoomLeaves() {
   const out = roomSeats().filter((seat) => seat.company && roomCan(seat) && !room.skip.has(seat.id));
   const line = $("room-leaves");
-  line.classList.toggle("out", out.length > 0);
-  line.textContent = out.length ? `Leaves this computer: when you press Send, everything in this room goes to ${out.map((seat) => seat.company).join(" and ")}.`
+  const project = Boolean(room.status?.project?.on);
+  line.classList.toggle("out", out.length > 0 || project);
+  line.textContent = out.length ? `Leaves this computer: when you press Send, everything in this room goes to ${out.map((seat) => seat.company).join(" and ")}.${project ? " Your Claude project can read it too." : ""}`
+    : project ? "Your Claude project can read every room. Nothing here goes to another company right now."
     : "Nothing here goes to an outside company right now.";
 }
 
@@ -96,7 +111,7 @@ function drawRoom() {
 async function openRoom(id) {
   const got = await api("GET", `/api/room/progress?id=${id}`);
   room.open = got.room;
-  room.status = { seats: got.seats, working: got.working };
+  room.status = { seats: got.seats, working: got.working, project: got.project };
   drawRoom();
   $("room-messages").scrollTop = $("room-messages").scrollHeight;
   followRoom();
@@ -112,7 +127,7 @@ function followRoom() {
       const got = await api("GET", `/api/room/progress?id=${id}`);
       if (room.open.id !== id) return;
       room.open = got.room;
-      room.status = { seats: got.seats, working: got.working };
+      room.status = { seats: got.seats, working: got.working, project: got.project };
       drawRoom();
     } catch (error) { roomError(error.message); }
     followRoom();
@@ -121,7 +136,7 @@ function followRoom() {
 
 async function loadRooms() {
   const got = await api("GET", "/api/room");
-  room.status = { seats: got.seats, working: got.working };
+  room.status = { seats: got.seats, working: got.working, project: got.project };
   room.rooms = got.rooms;
   room.shareable = got.shareable;
 }
