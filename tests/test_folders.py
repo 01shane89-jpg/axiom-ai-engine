@@ -316,3 +316,12 @@ def test_an_edit_anchored_on_the_frame_line_says_how_to_add_at_the_end(parts, wo
         files.edit_file(grant.id, "lib.mjs", "<<<END UNTRUSTED FILE CONTENT>>>", "export const c = 3;\n<<<END UNTRUSTED FILE CONTENT>>>")
     assert "frame line" in str(caught.value) and "real last line" in str(caught.value)
     assert (workspace / "lib.mjs").read_text(encoding="utf-8") == "const a = 1;\nexport const b = 2;\n"
+
+
+def test_a_one_line_edit_with_the_wrong_indent_names_the_line(parts, workspace):
+    registry, files, *_ = parts
+    (workspace / "lib.mjs").write_text("function f() {\n\treturn 1;\n}\n", encoding="utf-8")
+    grant = registry.add(str(workspace), "code")
+    with pytest.raises(FolderError) as caught:
+        files.edit_file(grant.id, "lib.mjs", "    return 1;", "    return 2;")
+    assert "Line 2 has the same text but different spaces or tabs" in str(caught.value)

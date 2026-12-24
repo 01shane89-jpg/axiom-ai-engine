@@ -781,6 +781,12 @@ def _near_miss(text: str, old_text: str) -> str:
             partial = _partial_line(plain, old_text)
             if partial:
                 return partial
+            rows = [line for line in old_text.splitlines() if line.strip()]
+            if len(rows) == 1:
+                number = next((n for n, line in enumerate(plain, 1) if line == rows[0].strip()), 0)
+                if number:
+                    return (f" Line {number} has the same text but different spaces or tabs at the start or end."
+                            f" read_file with start_line {number} and copy its indentation exactly.")
             return " Each line is in the file, but not together like this (check the line breaks, spaces and order): read that part again and copy it exactly."
         return ""
     bare = missing.rstrip(",; ")
