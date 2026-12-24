@@ -231,7 +231,8 @@ const AxiomSam = (() => {
     return video && video.videoWidth && view.file && video.src === view.clips[view.file] ? video : null;
   }
   function mouthTarget() {
-    if(useSeated())return seated.at?{at:seated.at,element:seated.layer,width:seated.layer.width,height:seated.layer.height}:null;
+    // Seated: the skin around her mouth is about 20% short on red against the live face.
+    if(useSeated())return seated.at?{at:seated.at,gain:SEAT_GAIN,element:seated.layer,width:seated.layer.width,height:seated.layer.height}:null;
     const video = clipShown();
     if (video && mouths?.clips?.[view.file]) {
       const track = mouths.clips[view.file];
@@ -868,8 +869,11 @@ function makeSortingScene(image,create,gaze){
     }
     ctx.restore()
     const angle=.019*sin(time*1.5)+A*look;
-    const lip=rotate(522,259+3*sin(time*2.3),angle,512,279);
-    return [ox+s*(lip[0]+twist),oy+s*(lip[1]+breath),50*s,angle*180/PI-4];
+    // Her mouth on this picture, measured on the ROG against the live lips: 6.5 px higher
+    // looking at you, 4.5 px higher and 10% narrower looking down at her hands.
+    const down=1-direct;
+    const lip=rotate(522,252.5+2*down+3*sin(time*2.3),angle,512,279);
+    return [ox+s*(lip[0]+twist),oy+s*(lip[1]+breath),50*s*(1-.1*down),angle*180/PI-4];
   }
   return scene
 }
@@ -878,6 +882,7 @@ function makeSortingScene(image,create,gaze){
   // "picture" looks at the person; "working" (optional) is the same picture looking down at
   // her hands, used while she works. The cut lines in makeSortingScene fit a 1024 x 1536
   // cross-legged picture; any other size keeps the sitting clip or still.
+  const SEAT_GAIN = [1.2, 1, 1];
   const seated = {run:null, ticket:0, layer:null, at:null, last:0, time:0, task:0, level:0};
   function useSeated() { return !!(view.body && view.pose==="sit" && seated.run); }
   function loadImage(url) {
@@ -908,7 +913,8 @@ function makeSortingScene(image,create,gaze){
     }
     if(!seated.layer){
       const node=document.createElement("canvas");
-      node.className="sam-work";node.setAttribute("aria-hidden","true");node.hidden=true;
+      // Under her live mouth (.sam-mouth, z-index 1, comes after it in the page), over the still.
+      node.className="sam-work";node.style.zIndex="1";node.setAttribute("aria-hidden","true");node.hidden=true;
       canvas.parentNode.insertBefore(node,canvas.parentNode.querySelector(".sam-mouth")||canvas);seated.layer=node;
     }
     const layer=seated.layer;
