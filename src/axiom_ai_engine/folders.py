@@ -773,6 +773,9 @@ def _near_miss(text: str, old_text: str) -> str:
     missing = next((line for line in wanted if not any(line in have for have in plain)), "")
     if not missing:
         if wanted:
+            partial = _partial_line(plain, old_text)
+            if partial:
+                return partial
             return " Each line is in the file, but not together like this (check the line breaks, spaces and order): read that part again and copy it exactly."
         return ""
     bare = missing.rstrip(",; ")
@@ -802,8 +805,55 @@ def _near_miss(text: str, old_text: str) -> str:
             best, where = ratio, number
     if best >= 0.6:
         shown, _signals = wrap_untrusted(f"line {where}", lines[where - 1][:400])
-        return f" The closest line is {where}; it reads (as data):\n{shown}\nIf that is the line you meant, copy it exactly from there. If not, your old_text is not in the file: read it again."
+        return (f" The closest line is {where}; it reads (as data):\n{shown}\n" + _first_difference(missing, plain[where - 1])
+                + "If that is the line you meant, copy it exactly from there. If not, your old_text is not in the file: read it again.")
     return " Read the file again first; it may have changed since you last read it."
+
+
+def _partial_line(plain: list[str], old_text: str) -> str:
+    """A line of old_text that is only part of a file line, where the whole line was needed.
+
+    Each line of old_text can be found inside some file line, yet the block is not in the file. The
+    usual cause is a copy from before an earlier edit: "function f(" where the file now reads
+    "export function f(". Only the first line may be the end of a file line and only the last line
+    may be its start; every line in between must be a whole line.
+    """
+    rows = [line.strip() for line in old_text.splitlines()]
+    if len(rows) < 2:
+        return ""
+    for index, row in enumerate(rows):
+        if not row:
+            continue
+        if index == 0:
+            fits = lambda line, row=row: line.endswith(row)
+        elif index == len(rows) - 1:
+            fits = lambda line, row=row: line.startswith(row)
+        else:
+            fits = lambda line, row=row: line == row
+        if any(fits(line) for line in plain):
+            continue
+        number = next((n for n, line in enumerate(plain, 1) if row in line), 0)
+        if not number:
+            return ""
+        place = "the start" if index == len(rows) - 1 else ("the end" if index == 0 else "the whole")
+        return (f" Line {index + 1} of your old_text is only part of file line {number}, which has more text where your copy needs {place} of the line."
+                f" Your copy may be from before an earlier edit: read_file with start_line {number} and copy the lines exactly as they are now.")
+    return ""
+
+
+def _first_difference(wrote: str, have: str) -> str:
+    """Where a rebuilt line first parts from the file line, so a one-character slip is visible."""
+    import difflib
+
+    for tag, a1, a2, b1, b2 in difflib.SequenceMatcher(None, wrote, have, autojunk=False).get_opcodes():
+        if tag == "equal":
+            continue
+        mine, theirs = wrote[a1:a2], have[b1:b2]
+        column = b1 + 1
+        if 0 < len(mine) <= 2 and 0 < len(theirs) <= 2 and not any(ch.isalnum() for ch in mine + theirs):
+            return f"Your copy has {mine!r} where the file has {theirs!r}, at character {column} of that line, not counting its indent. "
+        return f"The first difference is at character {column} of that line, not counting its indent. "
+    return ""
 
 
 _DOC_CACHE: dict[tuple[str, int, int], str | None] = {}

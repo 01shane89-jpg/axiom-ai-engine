@@ -286,3 +286,23 @@ def test_a_missed_item_points_at_the_line_with_the_same_id(parts, workspace):
     with pytest.raises(FolderError) as caught:
         files.edit_file(grant.id, "fill.json", '  {"id": "S20", "text": "SunStar reported NPA leaders killed in Abra."},', "")
     assert "closest line is 3" in str(caught.value)
+
+
+def test_a_missed_edit_copied_from_before_an_earlier_edit_names_the_line(parts, workspace):
+    registry, files, *_ = parts
+    (workspace / "lib.mjs").write_text("const a = 1;\nexport function countryWord(w) {\n  return w.trim();\n}\n", encoding="utf-8")
+    grant = registry.add(str(workspace), "code")
+    with pytest.raises(FolderError) as caught:
+        files.edit_file(grant.id, "lib.mjs", "const a = 1;\nfunction countryWord(w) {\n  return w.trim();", "x")
+    message = str(caught.value)
+    assert "only part of file line 2" in message and "start_line 2" in message and "countryWord" not in message
+
+
+def test_a_missed_edit_names_a_swapped_quote_mark(parts, workspace):
+    registry, files, *_ = parts
+    (workspace / "lib.mjs").write_text("const a = 1;\nconst label = 'Area: ' + name + ' (' + code + ')';\n", encoding="utf-8")
+    grant = registry.add(str(workspace), "code")
+    with pytest.raises(FolderError) as caught:
+        files.edit_file(grant.id, "lib.mjs", "const label = \"Area: ' + name + ' (' + code + ')';", "x")
+    message = str(caught.value)
+    assert "closest line is 2" in message and "has '\"' where the file has \"'\", at character 15" in message
