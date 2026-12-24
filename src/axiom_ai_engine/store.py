@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, Callable
 from uuid import uuid4
 
-from .fileio import atomic_write_json
+from .fileio import atomic_write_json, read_text_shared
 
 _ID = re.compile(r"^c[0-9a-f]{12}$")
 _PROJECT_ID = re.compile(r"^p[0-9a-f]{10}$")
@@ -213,13 +213,13 @@ class ConversationStore:
         path = self._path(conversation_id)
         if not path.is_file():
             raise KeyError("Unknown conversation.")
-        return json.loads(path.read_text(encoding="utf-8"))
+        return json.loads(read_text_shared(path))
 
     def list(self) -> list[dict[str, Any]]:
         items = []
         for path in self.root.glob("c*.json"):
             try:
-                data = json.loads(path.read_text(encoding="utf-8"))
+                data = json.loads(read_text_shared(path))
             except (OSError, json.JSONDecodeError):
                 continue
             item = {"id": data["id"], "title": data.get("title", "Chat"), "updated_at": data.get("updated_at", ""), "project_id": data.get("project_id"), "section": data.get("section") or None, "safe": bool(data.get("safe"))}
@@ -297,7 +297,7 @@ class ConversationStore:
         with self._lock:
             for path in self.root.glob("c*.json"):
                 try:
-                    data = json.loads(path.read_text(encoding="utf-8"))
+                    data = json.loads(read_text_shared(path))
                 except (OSError, json.JSONDecodeError):
                     continue
                 if data.get("project_id") == project_id:

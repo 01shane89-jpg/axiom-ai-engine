@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, Callable
 from uuid import uuid4
 
-from .fileio import atomic_write_json
+from .fileio import atomic_write_json, read_text_shared
 
 ROLES = ("owner", "member")
 LOGIN = re.compile(r"^[^\s@]{1,100}@[^\s@]{1,150}$")
@@ -63,7 +63,7 @@ class People:
     def _load(self) -> dict[str, Any]:
         """A missing or damaged file means the door is shut and nobody is on the list."""
         try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
+            data = json.loads(read_text_shared(self.path))
         except (OSError, json.JSONDecodeError):
             data = {}
         data = data if isinstance(data, dict) else {}
