@@ -413,6 +413,22 @@ body.locked #chat-project, body.locked #add-project, body.locked .project-list, 
 .door-new button { margin: 10px 0; }
 @media (max-width: 640px) { .door-new { grid-template-columns: 1fr; } }
 
+/* ---- files added to a message (attach.js) ---- */
+.attach { display: inline-flex; align-items: center; gap: 6px; }
+.attach svg { width: 16px; height: 16px; }
+.attach-list { list-style: none; margin: 0 0 8px; padding: 0; display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; }
+.attach-list[hidden] { display: none; }
+.attach-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 8px; max-width: 320px; padding: 6px 6px 6px 12px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; }
+.attach-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-2); }
+.attach-status { grid-row: 2; font-size: var(--fs-1); color: var(--muted); }
+.attach-list li.bad { border-color: var(--bad); }
+.attach-list li.bad .attach-status { color: var(--bad); }
+.attach-list button { grid-column: 2; grid-row: 1 / span 2; }
+.sent-files { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; white-space: normal; }
+.sent-files li { padding: 2px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); font-size: var(--fs-1); overflow-wrap: anywhere; }
+body.dropping .composer textarea { outline: 2px dashed var(--accent); outline-offset: 2px; background: var(--accent-soft); }
+body.locked .attach, body.locked .attach-list { display: none; }
+
 /* ---- answers: headings, lists, tables, code (richtext.js) ---------------------------- */
 .final > :last-child, .answer > :last-child { margin-bottom: 0; }
 .final h2, .final h3, .answer h2, .answer h3 { margin: 18px 0 6px; line-height: 1.35; font-weight: 600; }
