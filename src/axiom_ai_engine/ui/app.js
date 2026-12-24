@@ -640,6 +640,7 @@ function startWith(words) {
 }
 
 function renderConversation(conversation) {
+  document.dispatchEvent(new Event("chat-shown"));
   const box = $("messages");
   box.replaceChildren();
   $("chat-title").textContent = conversation ? conversation.title : "New chat";
@@ -760,6 +761,9 @@ class TurnView {
         }
         break;
       }
+      case "artifact":
+        AxiomArtifacts.card(this, event, replay);
+        break;
       case "links":
         this.links = new Set(event.urls);
         break;
