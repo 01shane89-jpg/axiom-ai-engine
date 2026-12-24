@@ -22,7 +22,31 @@
     throw new Refused(payload.error || `Request failed (${response.status})`, response.status);
   }
 
+  // Folded, she herself stands above this bar and her words float under her (overlay.py).
+  // Said again now and then, so she goes when this window does.
+  const her = { shown: false, text: "", sent: null, busy: false };
+  async function tellHer() {
+    if (her.busy || app.locked) return;
+    her.busy = true;
+    try {
+      const on = app.folded, text = her.text;
+      // Only new words: said again, they would cover the step she is on.
+      const fresh = her.sent !== `${on} ${text}`;
+      const { shown } = await call("POST", "/api/assist/her", fresh ? { on, text } : { on }, { headers: { "X-Axiom-Background": "1" } });
+      const changed = her.shown !== shown;
+      her.shown = shown; her.sent = `${on} ${text}`;
+      document.body.classList.toggle("with-her", shown);
+      if (changed) show();
+    } catch (error) { her.shown = false; document.body.classList.remove("with-her"); }
+    her.busy = false;
+  }
+  setInterval(() => { if (app.folded && !app.locked) tellHer(); }, 8000);
+  setInterval(() => { if (her.sent !== null && her.sent !== `${app.folded} ${her.text}`) tellHer(); }, 150);
+  function float(text) { her.text = text; clearTimeout(her.timer); }
+  const floatAway = () => { clearTimeout(her.timer); her.timer = setTimeout(() => { her.text = ""; }, Math.max(FOLLOW_UP_MS, her.text.length * 90)); };
+
   function line(kind, text) {
+    if (kind === "a-error" || kind === "a-hint") { float(text); floatAway(); }
     $("a-empty")?.remove();
     const node = document.createElement("p");
     node.className = kind;
@@ -44,6 +68,7 @@
     const ready = Date.now() < app.followUntil || app.settings.assist_need_name === false ? "Listening" : `Say “${name()}, …”`;
     const words = { asking: "Needs your OK", speaking: "Speaking…", working: "Working…", hearing: "Hearing you…", listening: ready, off: app.locked ? "Locked" : "Not listening" };
     $("a-status").textContent = detail && phase === "working" ? detail : words[phase];
+    $("a-input").placeholder = her.shown ? words[phase] : "Or type here";
     $("a-stop").hidden = !(app.run || app.talk);
     $("a-send").hidden = !$("a-stop").hidden;
     $("a-mic").setAttribute("aria-pressed", String(app.listening));
@@ -89,6 +114,7 @@
     if (app.run) { app.next = text; line("a-hint", `Next: ${text}`); return; }
     hush();
     line("a-you", text);
+    float("");
     app.run = "starting";
     show("Thinking…");
     let final = "", draft = "", said = 0;
@@ -109,6 +135,7 @@
           else if (event.type === "draft_cleared") { draft = ""; said = 0; }
           else if (event.type === "draft") {
             draft = event.text;
+            float(draft);
             const [words, upTo] = AssistCore.nextWords(draft, said, takeSentences);
             said = upTo;
             tell(words);
@@ -117,7 +144,7 @@
         }
         if (result.done && !result.events.length) break;
       }
-      if (final) line("a-sam", final);
+      if (final) { line("a-sam", final); float(final); }
     } catch (error) {
       if (error.status !== 423) line("a-error", error.message);
       final = "";
@@ -128,6 +155,7 @@
     show();
     if (final) tell(draft ? draft.slice(said) : final);
     if (app.talk) await app.talk.end();
+    floatAway();
     app.followUntil = Date.now() + FOLLOW_UP_MS;
     setTimeout(show, FOLLOW_UP_MS + 100);
     show();
@@ -143,11 +171,11 @@
       show(event.summary);
     } else if (event.type === "error") line("a-error", event.text);
     else if (event.type === "approval_needed") askCard(event, run);
-    else if (event.type === "approval_answered") { app.asks.delete(event.approval_id); document.getElementById(`ask-${event.approval_id}`)?.remove(); show(); }
+    else if (event.type === "approval_answered") { app.asks.delete(event.approval_id); document.getElementById(`ask-${event.approval_id}`)?.remove(); if (app.openedToAsk && !app.asks.size) { app.openedToAsk = false; fold(true); } show(); }
   }
 
   function askCard(event, run) {
-    if (app.folded) fold(false);
+    if (app.folded) { fold(false); app.openedToAsk = true; }  // the Allow button is always in this window
     const card = document.createElement("section");
     card.className = "a-ask"; card.id = `ask-${event.approval_id}`;
     const title = document.createElement("h2"); title.textContent = `OK for ${name()} to do this?`;
@@ -359,19 +387,21 @@
   const shell = () => window.pywebview?.api;
   function fold(folded) {
     app.folded = folded;
+    app.openedToAsk = false;
     document.body.classList.toggle("folded", folded);
     $("a-fold").setAttribute("aria-expanded", String(!folded));
     $("a-fold").title = folded ? "Open" : "Fold to a small bar";
     $("a-fold").setAttribute("aria-label", folded ? "Open" : "Fold");
     shell()?.assist_layout?.(app.settings.assist_side || "right", folded);
   }
-  async function leave() { stop(); stopListening(); if (shell()?.close_assist) await shell().close_assist(); else window.close(); }
+  async function leave() { stop(); stopListening(); app.folded = false; await tellHer(); if (shell()?.close_assist) await shell().close_assist(); else window.close(); }
 
   function fillSettings() {
     for (const input of document.querySelectorAll('[name="side"]')) input.checked = input.value === app.settings.assist_side;
     for (const input of document.querySelectorAll('[name="autonomy"]')) input.checked = input.value === app.settings.assist_autonomy;
     $("a-need-name").checked = app.settings.assist_need_name !== false;
     $("a-show").checked = app.settings.assist_show !== false;
+    $("a-show-her").checked = app.settings.assist_show_her !== false;
     $("a-blocked").value = app.settings.assist_blocked || "";
     $("a-risky").value = app.settings.assist_risky_sites || "";
     $("a-own").value = app.settings.assist_own_site || "";
@@ -383,10 +413,11 @@
     try {
       app.settings = await call("POST", "/api/settings", {
         assist_side: document.querySelector('[name="side"]:checked').value, assist_autonomy: document.querySelector('[name="autonomy"]:checked').value,
-        assist_need_name: $("a-need-name").checked, assist_show: $("a-show").checked, assist_blocked: $("a-blocked").value, assist_risky_sites: $("a-risky").value, assist_own_site: $("a-own").value,
+        assist_need_name: $("a-need-name").checked, assist_show: $("a-show").checked, assist_show_her: $("a-show-her").checked, assist_blocked: $("a-blocked").value, assist_risky_sites: $("a-risky").value, assist_own_site: $("a-own").value,
       });
       openSettings(false);
       shell()?.assist_layout?.(app.settings.assist_side, app.folded);
+      tellHer();
       show();
     } catch (error) { $("a-settings-error").textContent = error.message; }
   }
@@ -402,6 +433,8 @@
     const status = await call("GET", "/api/assist");
     if (!status.available) line("a-error", status.problem);
     show();
+    // She stands on the screen when there are clips of her; otherwise this panel is all there is.
+    if (app.settings.assist_show !== false && app.settings.assist_show_her !== false && (await call("POST", "/api/assist/her", { on: true }).catch(() => ({}))).shown) { fold(true); await tellHer(); show(); }
     await startListening();
   }
 

@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import ipaddress
 import os
+import platform
 import socket
+import subprocess
 import threading
 import time
 from pathlib import Path
@@ -22,6 +24,7 @@ from typing import Any, Callable
 from urllib.parse import urlsplit
 
 from .safety import KEEP_HERE
+from .wake import WAIT_SECONDS, WakeBook, neighbour_mac, same_network, send_packet
 
 CHECK_SECONDS = 30
 CONNECT_SECONDS = 1.5
@@ -59,6 +62,50 @@ def reachable(url: str, seconds: float = CONNECT_SECONDS) -> bool:
             return True
     except OSError:
         return False
+
+
+def connect(host: str, port: int, seconds: float = CONNECT_SECONDS) -> tuple[str, float]:
+    """Open a connection once: 'open', 'refused' (the computer answered but nothing listens on that
+    port), 'timeout' (no answer at all: asleep, off, cable out, or a firewall or VPN dropping it) or
+    'unreachable' (no route from here). Also the time it took, in milliseconds."""
+    began = time.monotonic()
+    try:
+        with socket.create_connection((host, port), timeout=seconds):
+            outcome = "open"
+    except ConnectionRefusedError:
+        outcome = "refused"
+    except (socket.timeout, TimeoutError):
+        outcome = "timeout"
+    except OSError:
+        outcome = "unreachable"
+    return outcome, round((time.monotonic() - began) * 1000)
+
+
+def own_address_for(host: str) -> str:
+    """This computer's address on the way to host (no packet is sent). Empty if there is no route."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.connect((host, 9))
+            return probe.getsockname()[0]
+    except OSError:
+        return ""
+
+
+def on_cable(host: str, run: Callable[..., Any] = subprocess.run) -> bool | None:
+    """Does the other computer answer at the network-card level (ARP)? True even when its firewall
+    drops everything else, so it tells 'there but blocking' from 'not there'. None if it can't be told.
+    One fixed command with a checked numeric address, read only."""
+    if not private_host(host):
+        return None
+    command = ["arp", "-a", host] if platform.system() == "Windows" else ["ip", "neigh", "show", host]
+    try:
+        out = run(command, capture_output=True, text=True, timeout=3).stdout or ""
+    except (OSError, subprocess.SubprocessError):
+        return None
+    out = out.lower()
+    if host not in out:
+        return False
+    return not any(word in out for word in ("failed", "incomplete", "no entries"))
 
 
 class ModelKey:
@@ -104,6 +151,9 @@ class RemoteModel:
         self.checked_at = 0.0
         self._stop = threading.Event()
         self._wake = threading.Event()
+        self.wake_book = WakeBook(key.path.parent)  # the other computer's network card (wake.py)
+        self._learned: set[str] = set()
+        self._waking = threading.Lock()
         self._thread: threading.Thread | None = None
         # Called (with the state) after every check, so the app can free or reload this
         # computer's own model. Must be quick and must not raise.
@@ -158,7 +208,20 @@ class RemoteModel:
         if wanted and wanted not in names:
             return self._set("down", f"The other computer has no model called {wanted!r}.")
         self.model = wanted or (names[0] if names else "local")
+        self._learn_card(urlsplit(url).hostname or "")
         return self._set("up", "")
+
+    def _learn_card(self, host: str) -> None:
+        """While it is awake, note its network card, so it can be woken later. Once per run."""
+        if host in self._learned:
+            return
+        try:
+            mac = neighbour_mac(host)
+            if mac:
+                self.wake_book.learn(host, mac)
+                self._learned.add(host)
+        except OSError:  # a full or locked disk must not stop the chat
+            pass
 
     def headers(self) -> dict[str, str]:
         key = self._key.get()
@@ -180,6 +243,81 @@ class RemoteModel:
 
     def up(self) -> bool:
         return self.state == "up" and bool(self.url)
+
+    def diagnose(self, *, cable: Callable[[str], bool | None] = on_cable) -> dict[str, Any]:
+        """Check the other computer now, step by step, in plain words: is it set up, is it on the cable,
+        does its model server answer, does it take the key. Read only. Also updates the background
+        watcher, so chat switches at once."""
+        settings = self._settings()
+        url = str(settings.get("remote_model_url") or "")
+        steps: list[dict[str, Any]] = []
+        if not url:
+            return {"connected": False, "summary": "No other computer is set up (Settings, other computer's model).", "steps": steps}
+        parts = urlsplit(url)
+        host, port = parts.hostname or "", parts.port or 80
+        mine = own_address_for(host)
+        steps.append({"step": "route", "ok": bool(mine), "detail": f"This computer reaches {host} from {mine}." if mine else f"No network route to {host}: the cable or network is not connected here."})
+        seen = cable(host) if mine else None
+        outcome, ms = connect(host, port) if mine else ("unreachable", 0)
+        if outcome == "open":
+            seen = True
+        if seen is not None:
+            steps.append({"step": "cable", "ok": bool(seen), "detail": "The other computer answers on the network." if seen else "Nothing answers at that address: it is asleep, off, or the cable is out."})
+        port_words = {
+            "open": f"Its model server port {port} is open ({ms} ms).",
+            "refused": f"The other computer is there, but nothing listens on port {port}: its model server is not running.",
+            "timeout": f"Port {port} gives no answer. " + ("The computer is on the cable, so either its model server has stopped (Windows then drops the connection instead of refusing it) or a firewall or VPN is blocking it. On the other computer, check the model server is running, then that the VPN allows local network connections and the cable network is Private." if seen else "It is asleep, off, or something blocks it."),
+            "unreachable": f"Port {port} can't be reached from here.",
+        }
+        steps.append({"step": "port", "ok": outcome == "open", "detail": port_words[outcome]})
+        if outcome == "open":
+            state = self.check()  # the real model call, with the key; also updates chat at once
+            steps.append({"step": "model", "ok": state == "up", "detail": f"The model answers: {self.model}." if state == "up" else self.error})
+        else:
+            self.mark_down(port_words[outcome])
+        seen_awake = outcome in ("open", "refused")
+        connected = all(step["ok"] for step in steps)
+        summary = (f"Connected: chat runs on the other computer ({self.model})." if connected
+                   else next(step["detail"] for step in steps if not step["ok"]) + " Until then chat uses this computer's own model.")
+        can_wake = not seen_awake and same_network(mine, host) and bool(self.wake_book.get(host))
+        return {"connected": connected, "address": host, "summary": summary, "steps": steps, "can_wake": can_wake}
+
+    def wake(self, *, wait: float = WAIT_SECONDS, send: Callable[[str, str, str], None] = send_packet,
+             pause: Callable[[float], None] = time.sleep) -> dict[str, Any]:
+        """Wake the other computer over the cable and wait until it answers. In plain words."""
+        url = str(self._settings().get("remote_model_url") or "")
+        if not url:
+            return {"awake": False, "summary": "No other computer is set up (Settings, other computer's model)."}
+        parts = urlsplit(url)
+        host, port = parts.hostname or "", parts.port or 80
+        if connect(host, port)[0] in ("open", "refused"):
+            return {"awake": True, "summary": "The other computer is already awake. " + self._model_words()}
+        mine = own_address_for(host)
+        if not same_network(mine, host):
+            return {"awake": False, "summary": "This computer isn't on the other computer's cable right now, so a wake signal can't reach it. Check the cable. If it is plugged in, the other computer is fully off or its network card is asleep too: press its power button."}
+        mac = self.wake_book.get(host)
+        if not mac:
+            return {"awake": False, "summary": "I don't know the other computer's network card yet. I learn it by myself the next time it is awake and connected."}
+        if not self._waking.acquire(blocking=False):
+            return {"awake": False, "summary": "I'm already waking it. Give it a moment."}
+        try:
+            began = time.monotonic()
+            while True:
+                try:
+                    send(mine, host, mac)
+                except OSError:
+                    return {"awake": False, "summary": "The wake signal couldn't be sent: the cable connection just dropped."}
+                if connect(host, port)[0] in ("open", "refused"):
+                    took = round(time.monotonic() - began)
+                    return {"awake": True, "seconds": took, "summary": f"The other computer is awake ({took} seconds). " + self._model_words()}
+                if time.monotonic() - began >= wait:
+                    return {"awake": False, "summary": f"I sent the wake signal for {round(wait)} seconds and it didn't answer. It may be fully off, which this can't wake, or awake with its model server stopped. Press its power button."}
+                pause(1)
+        finally:
+            self._waking.release()
+
+    def _model_words(self) -> str:
+        return f"Chat runs on it ({self.model})." if self.check() == "up" else self.error
 
     def status(self) -> dict[str, Any]:
         # The address is the person's own setting; the key is never part of this.

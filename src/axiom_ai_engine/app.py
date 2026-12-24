@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import re
 import sys
+import threading
 import time
 import webbrowser
 
@@ -13,6 +14,7 @@ from urllib.parse import urlsplit
 
 from . import APP_NAME, __version__
 from .config import data_home
+from .doorstep import let_go
 from .server import AppServer, Services
 
 CHAT_ID = re.compile(r"^c[0-9a-f]{12}$")
@@ -284,12 +286,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--port", type=int, default=0, help="Local port (default: pick a free one).")
     args = parser.parse_args(argv)
 
+    # Told first, so a phone can't open a second copy while this one is still starting.
+    threading.Thread(target=let_go, name="let-go", daemon=True).start()
     services = Services(data_home())
     server = AppServer(services, args.port)
     server.start()
     services.brain.start()  # the file brain indexes approved folders in the background
     services.prefsync.start()  # same voice and answers on all your computers (via the vault)
     autostart_engine(services)
+    services.door.apply()  # phones and other people, only if switched on
     try:
         if not args.no_window:
             try:
@@ -302,7 +307,8 @@ def main(argv: list[str] | None = None) -> int:
                 use_own_taskbar_identity()
                 api = WindowApi()
                 api._url, api._title = server.url, title
-                services.commands.terminal.on_start = api._command_started
+                # Not over kids' safe mode, when the owner starts one from a phone.
+                services.commands.terminal.on_start = lambda: None if services.guard.locked() else api._command_started()
                 api._window = webview.create_window(title, server.url, width=1320, height=860, min_size=(900, 600), js_api=api)
                 allow_own_microphone(api._window, server.url)
                 api._window.events.closed += api._close_terminal

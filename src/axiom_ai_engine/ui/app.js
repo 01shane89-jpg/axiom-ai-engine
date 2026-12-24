@@ -31,30 +31,6 @@ function el(tag, props = {}, ...children) {
   return node;
 }
 
-// Plain text with ``` code blocks shown as code. Nothing is parsed as HTML.
-function renderText(text) {
-  const box = el("div", { class: "final" });
-  const parts = String(text || "").split(/```[a-zA-Z0-9_+-]*\n?/);
-  parts.forEach((part, index) => {
-    if (!part.trim()) return;
-    if (index % 2 === 1) box.append(el("pre", { text: part.replace(/\n$/, "") }));
-    else part.split(/\n{2,}/).forEach((para) => para.trim() && box.append(inline(para.trim())));
-  });
-  return box;
-}
-
-// **bold** and `code` inside a paragraph, built as elements (never HTML).
-function inline(text) {
-  const p = el("p");
-  for (const piece of text.split(/(\*\*[^*]+\*\*|`[^`]+`)/)) {
-    if (!piece) continue;
-    if (piece.startsWith("**") && piece.endsWith("**") && piece.length > 4) p.append(el("strong", { text: piece.slice(2, -2) }));
-    else if (piece.startsWith("`") && piece.endsWith("`") && piece.length > 2) p.append(el("code", { text: piece.slice(1, -1) }));
-    else p.append(document.createTextNode(piece));
-  }
-  return p;
-}
-
 // ---- sidebar ---------------------------------------------------------------------
 async function refresh() {
   state.data = await api("GET", "/api/state");
@@ -151,7 +127,7 @@ function renderSidebar() {
   renderChatHead();
   const folders = $("folder-list");
   folders.replaceChildren();
-  if (!state.data.folders.length) folders.append(el("li", { class: "hint", text: "No folders yet. The AI can only work in folders you add." }));
+  if (!state.data.folders.length) folders.append(el("li", { class: "hint", text: "No folders yet. Press + Add to pick one." }));
   for (const folder of state.data.folders) {
     const indexed = state.data.brain?.folders?.[folder.id];
     const brainText = !state.data.brain?.available ? "" : !indexed || indexed.state === "indexing"
@@ -223,6 +199,7 @@ function renderEngine() {
   const pill = $("engine-status");
   pill.className = `pill ${engine.state}`;
   const remote = state.data.remote_model || {};
+  $("remote-check").hidden = !remote.url;
   if (remote.state === "up") {
     pill.className = "pill ready";
     pill.textContent = `Ready · ${remote.model} (other computer)`;
@@ -233,11 +210,57 @@ function renderEngine() {
   const labels = { ready: `Ready · ${engine.model}`, starting: "Loading model…", failed: "Engine problem", stopped: "Engine stopped", paused: "Paused for a job" };
   pill.textContent = labels[engine.state] || engine.state;
   pill.title = engine.error || "";
+  // The other computer is set up but not answering: say so, in words (never by colour alone).
+  const away = remote.url && remote.state === "down";
+  $("remote-check").hidden = !remote.url;
+  if (away) { pill.textContent += " · other computer not connected"; pill.title = remote.error || "The other computer is not answering."; }
   const toggle = $("engine-toggle");
   toggle.textContent = engine.state === "ready" || engine.state === "starting" ? "Stop engine" : "Start engine";
   $("composer-hint").textContent = engine.error || (engine.state === "ready" ? "" : engine.state === "starting" ? "Starting the model… you can already type or talk." : "Start the engine to chat.");
   if (engine.state === "starting") setTimeout(refresh, 1500);
 }
+
+// ---- the computers in the top bar: connected or not, and how busy each graphics card is ----
+const METER_MS = 5000;
+let meterTimer = 0;
+
+function machineChip(machine) {
+  const other = "state" in machine;
+  const on = !other || machine.state === "up";
+  const gpu = machine.gpu;
+  const load = gpu && Number.isFinite(gpu.load_percent) ? gpu.load_percent : null;
+  const memory = gpu && Number.isFinite(gpu.memory_used_mb) && gpu.memory_total_mb ? `${(gpu.memory_used_mb / 1024).toFixed(1)} of ${Math.round(gpu.memory_total_mb / 1024)} GB` : "";
+  const words = { up: "connected", down: "not connected", checking: "checking…" };
+  const chip = el("li", { class: `machine ${on ? "on" : "off"}` });
+  if (other) chip.append(el("span", { class: "machine-light", "aria-hidden": "true", text: on ? "●" : "○" }));
+  chip.append(el("span", { class: "machine-name", text: other ? `${machine.name} ${words[machine.state] || "not connected"}` : machine.name }));
+  if (on && load !== null) {
+    const bar = el("span", { class: `meter${load >= 90 ? " busy" : ""}`, "aria-hidden": "true" }, el("span", {}));
+    bar.firstChild.style.width = `${Math.min(100, Math.max(0, load))}%`;
+    chip.append(bar, el("span", { class: "machine-load", text: `GPU ${load}%` }));
+    if (memory) chip.append(el("span", { class: "machine-memory", text: memory }));
+  } else if (on) chip.append(el("span", { class: "machine-load", text: "GPU: no reading" }));
+  const heat = gpu && Number.isFinite(gpu.temperature_c) ? `, ${gpu.temperature_c} °C` : "";
+  chip.title = on && gpu ? `${gpu.name}: ${load === null ? "load not reported" : `${load}% busy`}${memory ? `, ${memory} of graphics memory used` : ""}${heat}` : machine.note || "";
+  return chip;
+}
+
+async function updateMeters() {
+  clearTimeout(meterTimer);
+  if (document.hidden) return; // nothing is read while the window is out of sight
+  const list = $("machines");
+  try {
+    const { machines } = await api("GET", "/api/meters");
+    list.replaceChildren(...machines.map(machineChip));
+    list.hidden = false;
+    const other = machines.find((machine) => "state" in machine);
+    if (other && state.data && state.data.remote_model && other.state !== state.data.remote_model.state) await refresh();
+  } catch { list.hidden = true; } // locked, or the app is closing: no old numbers left standing
+  clearTimeout(meterTimer);
+  meterTimer = setTimeout(updateMeters, METER_MS);
+}
+document.addEventListener("visibilitychange", updateMeters);
+updateMeters();
 
 $("engine-toggle").addEventListener("click", async () => {
   const running = ["ready", "starting"].includes(state.data.engine.state);
@@ -602,6 +625,20 @@ function aboutLine() {
   return name && full ? `${name} stands for ${full}, the analyst that runs entirely on this computer. ` : "";
 }
 
+// Starts on the empty screen. Each only fills the message box; nothing is sent.
+const STARTERS = [
+  ["Summarize a document", "Summarize this document: "],
+  ["Write a one-page brief", "Write a one-page brief on "],
+  ["Search my notes", "Search my notes for "],
+  ["Find and fix a bug", "Find and fix this bug: "],
+];
+function startWith(words) {
+  const box = $("input");
+  if (!box.value.trim()) { box.value = words; box.dispatchEvent(new Event("input", { bubbles: true })); }
+  box.focus();
+  box.setSelectionRange(box.value.length, box.value.length);
+}
+
 function renderConversation(conversation) {
   const box = $("messages");
   box.replaceChildren();
@@ -609,17 +646,40 @@ function renderConversation(conversation) {
   if (!conversation || !conversation.turns.length) {
     box.append(el("div", { class: "empty" },
       el("h2", { text: assistantName() ? `Hi, I'm ${assistantName()}. What should we work on?` : "What should we work on?" }),
-      el("p", { text: `${aboutLine()}Add a folder on the left, then ask a question, ask for a document, or ask the team to write code. ${assistantName() || "A lead agent"} plans the work and hands jobs to explorer, coder and reviewer helpers. Commands only run after you allow them.` })));
+      ...(state.data?.guard?.locked ? [] : [
+        el("p", { text: `${aboutLine()}Pick a start, or type below. Commands only run after you allow them.` }),
+        el("div", { class: "starters" }, ...STARTERS.map(([label, words]) => el("button", { type: "button", text: label, onclick: () => startWith(words) }))),
+      ])));
     return;
   }
   for (const turn of conversation.turns) {
-    box.append(el("div", { class: "user-msg", text: turn.user }));
+    box.append(userBubble(turn.user, turn.files));
     const view = new TurnView(turn.run_id);
     box.append(view.root);
     for (const event of turn.events) view.add(event, true);
     view.finish(turn.final, true);
   }
   box.scrollTop = box.scrollHeight;
+}
+
+async function coursePicture({ course, file }) {
+  const response = await fetch(`/api/courses/${course}/pictures/${file}`, { headers: { "X-Axiom-Token": TOKEN } });
+  if (!response.ok) throw new Error("The picture could not be read.");
+  const blob = await response.blob();
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = reject;
+    reader.readAsDataURL(blob);
+  });
+}
+
+// A course step from its first line when it is taller than the chat, else down to its buttons.
+function showStep(view) {
+  const box = $("messages");
+  if (box.lastElementChild !== view.root) return;
+  const top = (view.root.previousElementSibling || view.root).getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop;
+  box.scrollTop = Math.min(top - 12, box.scrollHeight);
 }
 
 // ---- one turn on screen --------------------------------------------------------------
@@ -633,6 +693,7 @@ class TurnView {
     this.summary = el("summary", { text: "Working…" });
     this.details = el("details", { class: "steps", hidden: true }, this.summary, this.steps);
     this.approvals = el("div");
+    this.after = el("div");  // a course step's picture and answer buttons, below the text
     this.thinking = el("div", { class: "thinking", text: "Thinking" });
     // The answer as it is being written. Plain text only; the finished answer replaces it.
     this.live = el("div", { class: "answer live", hidden: true, "aria-live": "off" });
@@ -678,27 +739,49 @@ class TurnView {
         this.step(item);
         break;
       }
+      case "file_part":
+        // Always in view, whatever the answer says: she has not read all of it.
+        this.approvals.before(el("p", { class: "hint", text: `Only the first ${event.percent}% of ${event.name} fits at once. Ask about something further in and ${assistantName() || "the assistant"} looks it up.` }));
+        break;
       case "approval_needed":
         this.approvals.append(this.approvalCard(event, replay));
         // The full-window face would hide the question while it waits for your click.
         if (!replay && !$("convo-stage").hidden) showStage(false);
         break;
       case "approval_auto":
-        this.step(el("li", {}, this.agentTag(event.agent), el("span", { text: `Allowed for this chat: ${event.command}` })));
+        this.step(el("li", {}, this.agentTag(event.agent), el("span", { text: `Allowed for this answer: ${event.command}` })));
         break;
       case "approval_answered": {
         const card = this.approvals.querySelector(`[data-approval="${event.approval_id}"]`);
         if (card) {
           card.classList.add("answered");
-          const words = { allow: "Allowed once", allow_session: "Allowed for this chat", deny: "Denied" };
+          const words = { allow: "Allowed once", allow_session: "Allowed for this answer", deny: "Denied" };
           card.querySelector(".actions").replaceChildren(el("span", { text: words[event.decision] || event.decision }));
         }
         break;
       }
+      case "links":
+        this.links = new Set(event.urls);
+        break;
+      case "picture": {
+        // A course step's picture. The page may only show its own data, so it is read first.
+        const picture = el("img", { class: "course-picture", alt: event.alt || "" });
+        this.after.append(picture);
+        coursePicture(event).then((url) => { picture.onload = () => showStep(this); picture.src = url; }).catch(() => picture.replaceWith(el("p", { class: "hint", text: `Picture missing: ${event.alt || event.file}` })));
+        break;
+      }
+      case "choices":
+        // Answer buttons, only under the newest message.
+        document.querySelectorAll(".choices").forEach((old) => old.remove());
+        this.after.append(el("div", { class: "choices", role: "group", "aria-label": "Answers" }, ...event.choices.map((choice) => el("button", { class: "ghost", type: "button", text: choice, onclick: () => {
+          if (!state.runId) send(choice).catch((error) => { alertInline(error.message); setBusy(false); });
+        } }))));
+        document.dispatchEvent(new Event("course-turn"));
+        break;
       case "draft":
         if (replay) break;
         this.live.hidden = false;
-        this.live.textContent = event.text;
+        this.live.replaceChildren(...renderText(event.text).childNodes);
         break;
       case "draft_cleared":
         this.live.hidden = true;
@@ -721,15 +804,15 @@ class TurnView {
     const claude = event.request_kind === "claude";
     const capture = event.request_kind === "capture";
     const warnings = Array.isArray(event.warnings) ? event.warnings : [];
-    // Risky scans (those that carry a strong warning) aren't offered "allow for this chat":
+    // Risky scans (those that carry a strong warning) aren't offered "allow for this answer":
     // the person is asked fresh each time. A message to Claude is never carried over either.
     const risky = warnings.some((text) => /CAN KNOCK|password|lock accounts|probe for weaknesses|internet/i.test(text));
     const primaryText = claude ? "Send to Claude" : scan ? "Allow this scan" : capture ? "Allow this recording" : "Allow once";
     const buttons = [el("button", { class: "primary", type: "button", text: primaryText, onclick: () => decide("allow") })];
-    if (!claude && !(scan && risky) && !["desktop", "file", "capture"].includes(event.request_kind)) buttons.push(el("button", { type: "button", text: "Allow for this chat", onclick: () => decide("allow_session") }));
+    if (!claude && !(scan && risky) && !["desktop", "file", "capture"].includes(event.request_kind)) buttons.push(el("button", { type: "button", text: "Allow for this answer", title: "The same command runs again without asking until this answer is done", onclick: () => decide("allow_session") }));
     buttons.push(el("button", { class: "danger", type: "button", text: claude ? "Don't send" : "Deny", onclick: () => decide("deny") }));
     const actions = replay ? el("div", { class: "actions" }, el("span", { text: "Expired" })) : el("div", { class: "actions" }, ...buttons);
-    const name = `${event.agent.charAt(0).toUpperCase()}${event.agent.slice(1)}`;
+    const name = event.agent === "lead" && assistantName() ? assistantName() : `${event.agent.charAt(0).toUpperCase()}${event.agent.slice(1)}`;
     let heading;
     if (claude) heading = `${assistantName() || "The assistant"} wants to send this to Claude, exactly as written`;
     else if (event.request_kind === "desktop") heading = `OK to do this in ${event.folder}?`;
@@ -750,7 +833,9 @@ class TurnView {
   async finish(text, replay = false) {
     this.thinking.remove();
     this.live.remove();
-    if (text) this.root.append(renderText(text));
+    if (text) this.root.append(renderText(text, this.links), el("div", { class: "answer-tools" }, copyButton(() => text, "Copy this answer")));
+    this.root.append(this.after);
+    if (this.after.childElementCount) showStep(this);
     if (!this.runId) return;
     try {
       const { changes } = await api("GET", `/api/runs/${this.runId}/changes`);
@@ -770,6 +855,11 @@ class TurnView {
   }
 }
 
+function userBubble(text, files) {
+  const names = files?.length ? el("ul", { class: "sent-files", "aria-label": "Files sent with this message" }, ...files.map((file) => el("li", { text: file.name }))) : null;
+  return el("div", { class: "user-msg", text }, names);
+}
+
 // ---- sending and following a turn -----------------------------------------------------
 async function send(text, { spoken = false } = {}) {
   if (!state.conversationId) {
@@ -779,11 +869,21 @@ async function send(text, { spoken = false } = {}) {
     refresh().catch(() => {});
   }
   stopSpeaking();
+  const files = await AxiomAttach.take();
   const box = $("messages");
   box.querySelector(".empty")?.remove();
-  box.append(el("div", { class: "user-msg", text }));
-  const { run_id } = await api("POST", `/api/conversations/${state.conversationId}/messages`, { text, voice: spoken });
-  follow(run_id);
+  box.querySelectorAll(".choices").forEach((old) => old.remove());
+  const bubble = userBubble(text, files);
+  box.append(bubble);
+  let started;
+  try {
+    started = await api("POST", `/api/conversations/${state.conversationId}/messages`, { text, voice: spoken, ...(files.length ? { files: files.map((file) => file.id) } : {}) });
+  } catch (error) {
+    // Nothing was sent: the files go back into the message box.
+    if (files.length) { bubble.remove(); AxiomAttach.putBack(files); }
+    throw error;
+  }
+  follow(started.run_id);
 }
 
 async function follow(runId) {
@@ -797,6 +897,12 @@ async function follow(runId) {
     setTimeout(revealAnswers, 30000);  // never hide an answer for long
   }
   $("messages").append(view.root);
+  // Keep the newest words in view, but not while you have scrolled up to read something.
+  const list = $("messages");
+  const toEnd = () => { list.scrollTop = list.scrollHeight; };
+  const atEnd = () => list.scrollHeight - list.scrollTop - list.clientHeight < 80;
+  let following = true;
+  toEnd();
   setBusy(true);
   let final = "";
   // When the answer is to be spoken (conversation mode, or voice replies on for typed
@@ -820,6 +926,7 @@ async function follow(runId) {
   try {
     for (;;) {
       const result = await api("GET", `/api/runs/${runId}/events?after=${state.after}&wait=20`);
+      following = atEnd();
       for (const event of result.events) {
         state.after = event.seq;
         if (event.type === "final") final = event.text;
@@ -828,14 +935,16 @@ async function follow(runId) {
         if (event.type === "draft_cleared") { draft = ""; said = 0; }
         view.add(event);
       }
-      $("messages").scrollTop = $("messages").scrollHeight;
+      if (following) toEnd();
       if (result.done && !result.events.some((event) => event.type !== "done")) break;
       if (result.done) continue;
     }
   } catch (error) {
     view.add({ type: "error", text: error.message });
   }
+  following = atEnd();
   await view.finish(final);
+  if (following && !view.after.childElementCount) toEnd();
   if (final) AxiomAvatar.react("pleased");
   setBusy(false);
   state.runId = null;
@@ -867,12 +976,21 @@ function setBusy(busy) {
   $("stop").hidden = !busy;
 }
 
+AxiomAttach.start();
 $("composer").addEventListener("submit", async (event) => {
   event.preventDefault();
-  const text = $("input").value.trim();
-  if (!text || state.runId) return;
+  if (state.runId) return;
+  if (AxiomAttach.reading()) { hint("Still reading your file. Send again in a moment."); return; }
+  const files = AxiomAttach.count();
+  const text = $("input").value.trim() || (files ? `Read the added file${files === 1 ? "" : "s"} and tell me the main points.` : "");
+  if (!text) return;
+  const typed = $("input").value;
   $("input").value = "";
-  try { await send(text); } catch (error) { alertInline(error.message); setBusy(false); }
+  try { await send(text); } catch (error) {
+    if (files && !$("input").value) $("input").value = typed;
+    alertInline(error.message);
+    setBusy(false);
+  }
 });
 $("input").addEventListener("keydown", (event) => {
   if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); $("composer").requestSubmit(); }
@@ -946,6 +1064,20 @@ async function pollJobs() {
 // ---- settings ------------------------------------------------------------------
 const NUMBER_FIELDS = ["context_size", "gpu_layers", "cpu_moe_layers", "parallel_agents", "max_steps_per_turn", "temperature", "max_output_tokens"];
 
+// Settings shows one group of cards at a time; each card names its group in data-tab. Save
+// still saves every group. A card without a group shows under "Other" rather than nowhere.
+const SETTINGS_TABS = ["Assistant", "Chat model", "Voice", "Avatar", "Computer and network", "People", "Rules and checks", "Other"];
+const settingsCards = [...document.querySelectorAll("#settings-panes > .card")];
+const cardTab = (card) => (SETTINGS_TABS.includes(card.dataset.tab) ? card.dataset.tab : "Other");
+function showSettingsTab(name) {
+  for (const card of settingsCards) card.classList.toggle("off", cardTab(card) !== name);
+  for (const button of $("settings-nav").children) button.setAttribute("aria-pressed", String(button.textContent === name));
+  $("settings-panes").scrollTop = 0;
+}
+$("settings-nav").append(...SETTINGS_TABS.filter((name) => settingsCards.some((card) => cardTab(card) === name))
+  .map((name) => el("button", { type: "button", text: name, onclick: () => showSettingsTab(name) })));
+showSettingsTab("Assistant");
+
 function fillSettings() {
   const settings = state.data.settings;
   $("engine-mode").value = settings.engine_mode;
@@ -975,6 +1107,11 @@ function fillSettings() {
   $("app_icon").value = settings.app_icon || "";
   $("whole_computer").checked = settings.whole_computer === true;
   $("computer_keep_out").value = settings.computer_keep_out || "";
+  $("other_computer").checked = settings.other_computer === true;
+  $("other_computer_address").value = settings.other_computer_address || "";
+  $("other_computer_name").value = settings.other_computer_name || "";
+  $("pairing-code").value = "";
+  renderOtherStatus();
   $("rules_note").value = settings.rules_note || "";
   $("tests_folder").value = settings.tests_folder || "";
   renderTests();
@@ -1041,6 +1178,43 @@ function renderShareStatus() {
   }
   $("share-status").textContent = text;
 }
+async function checkRemoteNow(where, list, wake) {
+  where.textContent = "Checking the other computer…";
+  list.hidden = true;
+  try {
+    const result = await api("POST", "/api/remote-model/check");
+    list.replaceChildren(...(result.steps || []).map((step) => { const item = document.createElement("li"); item.textContent = `${step.ok ? "OK" : "Problem"}: ${step.detail}`; return item; }));
+    list.hidden = !(result.steps || []).length;
+    if (wake) wake.hidden = !result.can_wake;
+    await refresh();
+    where.textContent = result.summary;
+  } catch (error) { where.textContent = error.message; }
+}
+// The answer has its own box under the button: the line by the message box is wiped at every
+// refresh and hidden during a conversation, so there it looked as if nothing happened.
+$("remote-check").addEventListener("click", async (event) => {
+  const button = event.currentTarget;
+  $("link-result").hidden = false;
+  $("link-wake").hidden = true;
+  button.disabled = true;
+  try { await checkRemoteNow($("link-summary"), $("link-steps"), $("link-wake")); } finally { button.disabled = false; }
+});
+$("link-wake").addEventListener("click", async (event) => {
+  const button = event.currentTarget;
+  button.disabled = true;
+  $("link-steps").hidden = true;
+  $("link-summary").textContent = "Waking the other computer… This can take up to a minute.";
+  try {
+    const result = await api("POST", "/api/remote-model/wake");
+    button.hidden = result.awake;
+    await refresh();
+    $("link-summary").textContent = result.summary;
+  } catch (error) { $("link-summary").textContent = error.message; } finally { button.disabled = false; }
+});
+$("link-close").addEventListener("click", () => { $("link-result").hidden = true; $("remote-check").focus(); });
+$("link-result").addEventListener("keydown", (event) => { if (event.key === "Escape") $("link-close").click(); });
+$("remote-check-settings").addEventListener("click", () => checkRemoteNow($("remote-status"), $("remote-steps")));
+
 function renderRemoteStatus() {
   const remote = state.data.remote_model || {};
   const key = state.data.model_key_set ? "A model key is set." : "No model key set.";
@@ -1065,6 +1239,32 @@ $("model-key-save").addEventListener("click", async () => {
   if (!$("settings-error").textContent) flashSaved();
 });
 $("model-key-clear").addEventListener("click", () => saveModelKey(""));
+function renderOtherStatus() {
+  const other = state.data.other_computer || {};
+  const words = { off: "Off.", checking: "Checking…", up: "Connected.", down: other.error || "Not reachable." };
+  $("other-status").textContent = `${words[other.state] || ""} ${other.code_set ? "A pairing code is set." : ""}`.trim();
+  $("pairing-code").placeholder = other.code_set ? "Set (hidden). Type a new one to replace it." : "Not set";
+}
+async function savePairing(code) {
+  try {
+    if (code !== null) await api("POST", "/api/pairing-code", { code });
+    $("pairing-code").value = "";
+    for (let tries = 0; tries < 6; tries += 1) {  // the first look takes a second or two
+      await refresh();
+      renderOtherStatus();
+      if (state.data.other_computer?.state !== "checking") break;
+      await new Promise((done) => setTimeout(done, 700));
+    }
+    $("settings-error").textContent = "";
+    return true;
+  } catch (error) { $("settings-error").textContent = error.message; return false; }
+}
+$("pairing-save").addEventListener("click", async () => {
+  const code = $("pairing-code").value;
+  if (!(await saveSettings())) return;
+  if (await savePairing(code || null)) flashSaved();
+});
+$("pairing-clear").addEventListener("click", () => savePairing(""));
 $("external-model-load").addEventListener("click", async () => {
   try {
     await api("POST", "/api/settings", { ...state.data.settings, engine_mode: "external", external_url: $("external-url").value });
@@ -1115,6 +1315,9 @@ async function saveSettings() {
   body.app_icon = $("app_icon").value;
   body.whole_computer = $("whole_computer").checked;
   body.computer_keep_out = $("computer_keep_out").value;
+  body.other_computer = $("other_computer").checked;
+  body.other_computer_address = $("other_computer_address").value;
+  body.other_computer_name = $("other_computer_name").value;
   body.rules_note = $("rules_note").value;
   body.tests_folder = $("tests_folder").value;
   Object.assign(body, voiceSettingsBody());
@@ -1133,7 +1336,9 @@ $("settings-form").addEventListener("keydown", async (event) => {
   if (!(field instanceof HTMLInputElement) || ["checkbox", "radio", "button", "submit"].includes(field.type)) return;
   event.preventDefault();
   if (field.id.startsWith("guard")) return;  // PIN boxes: their own buttons, never a Settings save
+  if (field.id.startsWith("door-")) { if (field.id === "door-address") return; $("door-add").click(); return; }
   if (field.id === "model-path") { $("model-add").click(); return; }
+  if (["pairing-code", "other_computer_address", "other_computer_name"].includes(field.id)) { $("pairing-save").click(); return; }
   if (field.id === "model-key" || field.id === "remote_model_url" || field.id === "remote_model_name") { $("model-key-save").click(); return; }
   if (await saveSettings()) flashSaved();
 });
@@ -1407,6 +1612,7 @@ $("open-activity").addEventListener("click", async () => {
   const { entries } = await api("GET", "/api/audit");
   const list = $("activity-list");
   list.replaceChildren();
+  if (!entries.length) list.append(el("li", { class: "hint", text: "Nothing yet. Steps show here as the work happens." }));
   for (const entry of entries.reverse()) {
     const bits = [entry.time.slice(0, 19).replace("T", " "), entry.event, entry.agent, entry.tool, entry.path, entry.command, entry.decision, entry.ok === false ? "FAILED" : ""];
     list.append(el("li", { text: bits.filter(Boolean).join(" · ") }));
@@ -2327,7 +2533,7 @@ try { setListClosed(localStorage.getItem("axiom-list-closed") === "1"); } catch 
 $("rail-sam").addEventListener("click", () => {
   if (document.body.classList.contains("sam-on")) $("sam-hide").click();
   else if (!$("sam-show").hidden) $("sam-show").click();
-  else showToast("Sam's live face is off. Turn it on in Settings, under Avatar.", "Open Settings", () => $("open-settings").click());
+  else showToast("Sam's live face is off. Turn it on in Settings, under Avatar.", "Open Settings", () => { showSettingsTab("Avatar"); $("open-settings").click(); });
 });
 
 // Search finds chats by title, including archived ones, and shows them in one list.

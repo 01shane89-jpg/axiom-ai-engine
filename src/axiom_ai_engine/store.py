@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, Callable
 from uuid import uuid4
 
-from .fileio import atomic_write_json
+from .fileio import atomic_write_json, read_text_shared
 
 _ID = re.compile(r"^c[0-9a-f]{12}$")
 _PROJECT_ID = re.compile(r"^p[0-9a-f]{10}$")
@@ -213,13 +213,13 @@ class ConversationStore:
         path = self._path(conversation_id)
         if not path.is_file():
             raise KeyError("Unknown conversation.")
-        return json.loads(path.read_text(encoding="utf-8"))
+        return json.loads(read_text_shared(path))
 
     def list(self) -> list[dict[str, Any]]:
         items = []
         for path in self.root.glob("c*.json"):
             try:
-                data = json.loads(path.read_text(encoding="utf-8"))
+                data = json.loads(read_text_shared(path))
             except (OSError, json.JSONDecodeError):
                 continue
             item = {"id": data["id"], "title": data.get("title", "Chat"), "updated_at": data.get("updated_at", ""), "project_id": data.get("project_id"), "section": data.get("section") or None, "safe": bool(data.get("safe"))}
@@ -227,10 +227,11 @@ class ConversationStore:
             items.append(item)
         return sorted(items, key=lambda item: item["updated_at"], reverse=True)
 
-    def save_turn(self, conversation_id: str, turn: dict[str, Any], history: list[dict[str, Any]], *, private: bool = False, packets: bool = False) -> None:
+    def save_turn(self, conversation_id: str, turn: dict[str, Any], history: list[dict[str, Any]], *, private: bool = False, packets: bool = False, course: Any = ...) -> None:
         """private: this chat holds something from her own website (agents.PRIVATE_TOOLS). It
         stays private for good; nothing in the page can turn that off.
-        packets: this chat has read recorded network traffic (agents.PACKETS_REFUSAL), also for good."""
+        packets: this chat has read recorded network traffic (agents.PACKETS_REFUSAL), also for good.
+        course: the course this chat is teaching from now on (courses.py), None = none; left out = no change."""
         with self._lock:
             conversation = self.get(conversation_id)
             conversation["turns"].append(turn)
@@ -239,10 +240,19 @@ class ConversationStore:
                 conversation["private"] = True
             if packets:
                 conversation["packets"] = True
+            if course is not ...:
+                conversation["course"] = course
             if not conversation.get("title_set") and conversation.get("title") in ("New chat", "") and turn.get("user"):
                 conversation["title"] = turn["user"].strip().splitlines()[0][:60] or "Chat"
             conversation["updated_at"] = datetime.now(timezone.utc).isoformat()
             atomic_write_json(self._path(conversation_id), conversation)
+
+    def set_course(self, conversation_id: str, course: dict[str, Any], title: str) -> dict[str, Any]:
+        with self._lock:
+            conversation = self.get(conversation_id)
+            conversation.update(course=course, title=clean_name(title[:MAX_TITLE], "chat"), title_set=True)
+            atomic_write_json(self._path(conversation_id), conversation)
+        return conversation
 
     def memory(self, conversation_id: str) -> str:
         return clean_memory(self.get(conversation_id).get("memory"))
@@ -287,7 +297,7 @@ class ConversationStore:
         with self._lock:
             for path in self.root.glob("c*.json"):
                 try:
-                    data = json.loads(path.read_text(encoding="utf-8"))
+                    data = json.loads(read_text_shared(path))
                 except (OSError, json.JSONDecodeError):
                     continue
                 if data.get("project_id") == project_id:
