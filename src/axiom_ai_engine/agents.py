@@ -850,6 +850,14 @@ class AgentTeam:
             messages.append(assistant)
             if not reply["tool_calls"]:
                 text = reply["content"].strip()
+                if role == "lead" and not last and limit - _step > 2 and _announces_next_step(text) and run.__dict__.setdefault("nudges", 0) < MAX_NUDGES \
+                        and any(event.get("type") == "step" and event.get("agent") == agent for event in run.events):
+                    # On the bench the turn often ended on "Now I see the issue. Let me read the rest:" with no
+                    # tool call: a plan, not an answer. Twice at most it is asked to take that step.
+                    run.__dict__["nudges"] += 1
+                    messages.append({"role": "user", "content": NEXT_STEP_NOTE})
+                    run.emit("note", agent=agent, text="The reply described a next step without taking it: asked to take it.")
+                    continue
                 if role == "lead" and not last and (unfinished := self._not_done(run, agent, limit - _step)):
                     # The runtime, not the model, decides a coding task is done: the tests it ran must pass
                     # on the latest change. Two tries at most, then the answer stands as written.
@@ -1426,6 +1434,25 @@ STEPS_LEFT_NOTE = (
 )
 
 REPEAT_STOP = 3
+
+MAX_NUDGES = 2
+NEXT_STEP_NOTE = (
+    "(You said what you would do next but stopped before doing it. Do it now with a tool. "
+    "If you are actually finished, give your final answer instead.)"
+)
+_NEXT_STEP = re.compile(r"\b(let me|let's|i'll|i will|i need to|i should|i am going to|i'm going to|next,? i)\b(?! know)", re.I)
+
+
+def _announces_next_step(text: str) -> bool:
+    """A reply that ends on a promise of its next step ("Let me read the rest:") rather than an answer."""
+    tail = text.strip()[-240:]
+    if not tail:
+        return False
+    if tail.endswith(":"):
+        return True
+    last = re.split(r"(?<=[.!?])\s+", tail)[-1]
+    return bool(_NEXT_STEP.search(last)) and not re.search(r"\blet me know\b", last, re.I)
+
 
 TEST_COMMAND = re.compile(r"(?<![a-z])(tests?|pytest|jest|vitest|mocha|unittest|spec)(?![a-z])", re.I)
 MAX_REPAIRS = 2

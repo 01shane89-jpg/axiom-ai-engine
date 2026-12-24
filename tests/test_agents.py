@@ -581,3 +581,34 @@ def test_a_turn_with_no_change_or_no_test_is_not_held_back(parts, workspace):
     client = ScriptedClient([tool_call("write_file", folder_id=grant.id, path="notes.md", content="x"), answer("Wrote the note.")])
     _finish(make_team(parts, client), Run("c000000000000"))
     assert len(client.calls) == 2
+
+
+def test_a_reply_that_only_announces_its_next_step_is_sent_back_to_take_it(parts, workspace):
+    registry, *_ = parts
+    grant = registry.add(str(workspace), "read")
+    client = ScriptedClient([
+        tool_call("read_file", call_id="1", folder_id=grant.id, path="notes.txt"),
+        answer("Now I see the issue. The file is truncated. Let me read the rest:"),
+        tool_call("read_file", call_id="2", folder_id=grant.id, path="notes.txt", start_line=1),
+        answer("The note says hello."),
+    ])
+    run = Run("c000000000000")
+    history = _finish(make_team(parts, client), run)
+    assert len(client.calls) == 4 and client.calls[2]["messages"][-1]["content"].startswith("(You said what you would do next")
+    assert history[-1]["content"] == "The note says hello."
+
+
+def test_announcing_is_asked_about_twice_at_most_and_never_without_steps(parts, workspace):
+    from axiom_ai_engine.agents import _announces_next_step
+    assert _announces_next_step("Let me search for the test file:")
+    assert _announces_next_step("I found it. I'll fix the export next.")
+    assert not _announces_next_step("Fixed: the export was missing. Let me know if you want more.")
+    assert not _announces_next_step("The test passes now.")
+    registry, *_ = parts
+    grant = registry.add(str(workspace), "read")
+    client = ScriptedClient([tool_call("read_file", folder_id=grant.id, path="notes.txt")] + [answer("Let me look again:")] * 3)
+    _finish(make_team(parts, client), Run("c000000000000"))
+    assert len(client.calls) == 4
+    client = ScriptedClient([answer("Let me think about that:")])  # no steps taken: a chat reply, left alone
+    _finish(make_team(parts, client), Run("c000000000000"))
+    assert len(client.calls) == 1
