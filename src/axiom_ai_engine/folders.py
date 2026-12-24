@@ -65,6 +65,12 @@ class FolderGrant:
 VAULT_ID = "vault"
 COMPUTER_ID = "computer"  # the whole computer, when the person switched that on (computer.py)
 NAME_SEARCH_SECONDS = 8.0
+FOLDER_SEARCH_SECONDS = 15.0  # one folder: stop on time rather than after a fixed number of files
+MAX_FOLDER_SEARCH_FILES = 60000
+MATCHES_PER_FILE = 5
+# Searched last inside a folder, so code and notes are reached before bulk data.
+BULKY_DIRS = {"data", "datasets", "assets", "static", "public", "vendor", "third_party", "fixtures", "samples",
+              "logs", "cache", ".cache", "coverage", "out", "tmp", "docs", "media", "images", "img", "archive", "backups"}
 # Windows marks files that are only in the cloud (OneDrive): offline, recall on open, recall on data access.
 ONLINE_ONLY = 0x1000 | 0x40000 | 0x400000
 NO_TEXT_INSIDE = {
@@ -374,6 +380,7 @@ class FileTools:
         online_only = 0
         out_of_time = False
         name_matches: list[str] = []
+        more_in: dict[str, int] = {}
         waiting: list[tuple[float, Path]] = []  # the whole computer: all names first, then what is inside
 
         def look_inside(file_path: Path) -> None:
@@ -390,37 +397,73 @@ class FileTools:
                 return
             if _looks_binary(data):
                 return
+            shown = 0
             for number, line in enumerate(data.decode("utf-8", errors="replace").splitlines(), start=1):
                 if pattern.search(line):
+                    if shown >= MATCHES_PER_FILE:
+                        # one file full of hits (a test file, say) must not hide every other file
+                        name = _display(root, file_path)
+                        more_in[name] = more_in.get(name, 0) + 1
+                        continue
+                    shown += 1
                     results.append({"path": _display(root, file_path), "line": number, "text": line.strip()[:240]})
                     if len(results) >= MAX_SEARCH_RESULTS:
                         return
 
-        for directory, folders, files in os.walk(base, followlinks=False):
-            folders[:] = [name for name in folders if name not in SKIP_DIRS and not is_link_or_junction(Path(directory) / name) and not self._hidden(grant, Path(directory) / name)]
-            if whole:
-                folders.sort(key=_search_order)
-                if time.monotonic() > give_up:
+        # In one folder (not the whole computer), bulky folders such as data/ or docs/ are searched
+        # last: a code folder with 20,000 data files used to fill the file limit before the search
+        # ever reached the code. A time limit, not a file count, decides when to stop.
+        deferred: list[Path] = []
+        not_reached: list[str] = []
+        stop_at = time.monotonic() + FOLDER_SEARCH_SECONDS
+        file_limit = MAX_SEARCH_FILES if whole else MAX_FOLDER_SEARCH_FILES
+
+        def full() -> bool:
+            return scanned >= file_limit or len(results) >= MAX_SEARCH_RESULTS or (not whole and time.monotonic() > stop_at)
+
+        def walk(start: Path, defer: bool) -> None:
+            nonlocal scanned, out_of_time
+            for directory, folders, files in os.walk(start, followlinks=False):
+                kept = []
+                for name in folders:
+                    if name in SKIP_DIRS or is_link_or_junction(Path(directory) / name) or self._hidden(grant, Path(directory) / name):
+                        continue
+                    if defer and name.lower() in BULKY_DIRS:
+                        deferred.append(Path(directory) / name)
+                        continue
+                    kept.append(name)
+                folders[:] = sorted(kept, key=_search_order) if whole else sorted(kept)
+                if whole and time.monotonic() > give_up:
                     out_of_time = True
-                    break
-            for name in sorted(files):
-                file_path = Path(directory) / name
-                if not fnmatch.fnmatch(name.lower(), glob.lower()) or is_link_or_junction(file_path) or self._hidden(grant, file_path):
-                    continue
-                if pattern.search(name) and len(name_matches) < MAX_SEARCH_RESULTS:
-                    name_matches.append(_display(root, file_path))
-                if whole:
-                    if file_path.suffix.lower() not in NO_TEXT_INSIDE:
-                        try:
-                            waiting.append((file_path.stat().st_mtime, file_path))
-                        except OSError:
-                            pass
-                    continue
-                scanned += 1
-                if scanned > MAX_SEARCH_FILES or len(results) >= MAX_SEARCH_RESULTS:
-                    break
-                look_inside(file_path)
-            if scanned > MAX_SEARCH_FILES or len(results) >= MAX_SEARCH_RESULTS:
+                    return
+                for name in sorted(files):
+                    file_path = Path(directory) / name
+                    if not fnmatch.fnmatch(name.lower(), glob.lower()) or is_link_or_junction(file_path) or self._hidden(grant, file_path):
+                        continue
+                    if pattern.search(name) and len(name_matches) < MAX_SEARCH_RESULTS:
+                        name_matches.append(_display(root, file_path))
+                    if whole:
+                        if file_path.suffix.lower() not in NO_TEXT_INSIDE:
+                            try:
+                                waiting.append((file_path.stat().st_mtime, file_path))
+                            except OSError:
+                                pass
+                        continue
+                    if full():
+                        out_of_time = True
+                        return
+                    scanned += 1
+                    look_inside(file_path)
+
+        walk(base, defer=not whole)
+        for index, folder in enumerate(deferred):
+            if out_of_time or full():
+                out_of_time = True
+                not_reached = [_display(root, item) for item in deferred[index:]]
+                break
+            walk(folder, defer=False)
+            if out_of_time:
+                not_reached = [_display(root, item) for item in deferred[index:]]
                 break
         waiting.sort(key=lambda item: item[0], reverse=True)  # the newest are the likeliest
         give_up = time.monotonic() + NAME_SEARCH_SECONDS
@@ -430,16 +473,24 @@ class FileTools:
                 break
             scanned += 1
             look_inside(file_path)
-        cut = out_of_time or scanned > MAX_SEARCH_FILES or len(results) >= MAX_SEARCH_RESULTS
+        cut = out_of_time or scanned >= file_limit or len(results) >= MAX_SEARCH_RESULTS
         found = {
             "folder": grant.label,
             "matches": results,
             "file_name_matches": name_matches,
-            "files_scanned": min(scanned, MAX_SEARCH_FILES),
+            "files_scanned": scanned,
             "truncated": cut,
         }
+        if more_in:
+            found["more_matches_in"] = more_in  # file -> matches not shown; read the file or search with its path
         if online_only:
             found["online_only_not_read"] = online_only
+        if not whole and len(results) >= MAX_SEARCH_RESULTS:
+            found["note"] = f"Only the first {MAX_SEARCH_RESULTS} matches are shown. To see others, search again with path (one subfolder) or glob (like *.py)."
+        elif not whole and cut:
+            skipped = f" It did not reach: {', '.join(not_reached[:8])}." if not_reached else ""
+            found["note"] = (f"The search stopped after {scanned} files, so not every file was looked at.{skipped} "
+                             "To be sure, search again with path (one subfolder) or glob (like *.py).")
         if whole and cut:
             found["note"] = "Not every file was looked at (names first, then the newest files). To be sure, search again with the path of one folder."
         return found
