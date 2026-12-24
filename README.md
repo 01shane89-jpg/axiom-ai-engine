@@ -144,6 +144,27 @@ key files, files named like a password list), Windows' own files, this app itsel
 list there. A command you allow is not held back by this list, so read it before you allow it. With
 the chat model on another computer, what she reads goes to that computer.
 
+## Another computer of yours (off by default)
+
+She can also use a second computer, for example a laptop on a network cable, while it is connected:
+its files, commands and terminal output, not its screen. The rules are the same as above and are
+applied on that computer. The Allow card shows on yours.
+
+1. On the other computer: install the app there (`setup.cmd`), then run
+   `"Start Axiom Helper.cmd" --listen 192.168.50.2 --only 192.168.50.1`
+   (its own address, then the address of the computer you talk to her on). Add
+   `--off-limits "C:\Some folder"` for anything that must stay shut altogether. Windows may ask
+   whether it may accept connections.
+2. It shows a pairing code once. Type it in **Settings > Another computer** on your own computer,
+   with the address and port (`192.168.50.2:8095`), and tick the box.
+
+- The helper listens on that one address and answers that one computer. The code itself never
+  travels; both sides prove they know it, and every message is signed, so it can't be changed or
+  sent again. The contents are not encrypted: use a cable or a network you trust.
+- Off: close the helper's window, or untick the box. A running command ends when the connection does.
+- She can't use it while the app is locked, or in a chat that has to stay on your computer.
+- Every step is in the activity log, and in the helper's window and log on the other computer.
+
 ## Assist mode: a small window beside your work
 
 Press the side-window button in the tool rail. The full app is put away and a small window
@@ -243,6 +264,53 @@ ever claims a message was sent when it wasn't, the app adds a correction.
 - Claude's answer comes back as a small file, `<message number>.json` with a `text` field, in the
   folder you chose. Later updates are `<message number>-2.json` and so on.
 - Safe mode blocks all of it, and checking for answers doesn't keep the app unlocked.
+
+## On your phone, and for people you trust (off by default)
+
+Your own phone, or someone you add, can talk with the assistant over your private
+[Tailscale](https://tailscale.com) network. The app and its model stay on this computer, which has
+to be on with the app open. Nothing is put on the open internet.
+
+| | You, on your phone | A member | Anyone else |
+|---|---|---|---|
+| Chats | yours, except ones that must stay on the computer | only their own | none |
+| Your files, memory, vault, playbooks, plugins | yes, as in any chat | no | no |
+| Commands and other risky steps | she asks, you allow each one on the phone | no | no |
+| Your screen, network scans, recordings | no, only at the computer | no | no |
+| Settings, folders, models, who is on the list | no, only at the computer | no | no |
+
+The phone page is a separate, small web server (`door.py`) with eight routes of its own. The app
+window's server can't be reached through it. A member's chats go to the model with no tools at all.
+Everyone's chats are stored on this computer, so its owner could open a member's files there.
+
+Every request must come through `tailscale serve`, from a person on your list, with that person's own
+password session (30 days). Requests from Tailscale Funnel (the public one) are refused. Kids' safe
+mode keeps this computer's window locked while you use your phone, and using the phone never unlocks it.
+
+**Set up:**
+
+1. Install Tailscale on this computer and give it a plain name such as `sam` in the Tailscale admin
+   page **first**: turning on HTTPS writes the name into public certificate records.
+2. Run `tailscale serve --bg --https=8444 http://127.0.0.1:8791`. Use a port of its own, and never
+   `tailscale funnel`, which is public.
+3. In Settings > Phones and other people, enter the computer's Tailscale name with the port
+   (`sam.your-network.ts.net:8444`), press Turn on, and add
+   yourself as the owner with the email you use for Tailscale. You get a one-time code.
+4. On the phone, turn on Tailscale, open `https://<that name>:8444`, enter the code and choose a password.
+   In Safari, Share > Add to Home Screen gives it an icon.
+
+**Before you add a member**, limit what Tailscale lets them reach. A new network allows everything to
+everyone, so replace that rule in the admin page (Access controls), then share only this computer with them:
+
+```json
+"grants": [
+  {"src": ["autogroup:member"], "dst": ["*"], "ip": ["*"]},
+  {"src": ["autogroup:shared"], "dst": ["*"], "ip": ["tcp:8444"]}
+]
+```
+
+To take someone off: Remove in Settings signs them out at once (their chats stay in the data folder,
+under `people`), then stop sharing in Tailscale.
 
 ## Teach it how you work, and measure it
 

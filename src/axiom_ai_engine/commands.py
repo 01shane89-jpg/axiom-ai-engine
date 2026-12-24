@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any, Callable
 from uuid import uuid4
 
-from .folders import FileTools, FolderError, _display
+from .folders import OTHER_ID, FileTools, FolderError, _display
 
 MAX_OUTPUT_BYTES = 64 * 1024
 DEFAULT_TIMEOUT = 120
@@ -237,6 +237,8 @@ class CommandRunner:
         approver: Approver,
         stop_flag: threading.Event | None = None,
     ) -> dict:
+        if folder_id == OTHER_ID and self.files.registry.other is not None:
+            return self.files.registry.other.run_command(str(command or ""), path, timeout, approver, stop_flag, self.terminal)
         grant, root = self.files._grant(folder_id, need="code")
         cwd = self.files._open(grant, root, path)
         if not cwd.is_dir():

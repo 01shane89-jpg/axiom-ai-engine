@@ -233,6 +233,22 @@
       <p class="hint">Uses a small file in your memory vault, which OneDrive copies between computers. The newest change wins. It never holds the model key, addresses, model files, graphics-card or face settings, or folders.</p>
       <p id="share-status" class="hint" role="status"></p>
     </section>
+    <section class="card" id="door-card">
+      <h3>Phones and other people</h3>
+      <p class="hint">Use Sam from your phone, or let someone you trust talk with her, over your own Tailscale network. Never over the open internet. Each person signs in as themselves with their own password.</p>
+      <p class="hint"><b>You</b> get your chats, and Sam still asks before risky steps; she leaves the screen, network scans and recordings alone. <b>Members</b> get only their own chats with her: no files, memory, commands, settings or anything of yours. Everyone's chats are kept on this computer.</p>
+      <label>This computer's Tailscale name and port<input id="door-address" type="text" autocomplete="off" placeholder="sam.your-network.ts.net:8444"></label>
+      <span class="row"><button id="door-switch" type="button" class="ghost">Turn on</button><span id="door-status" class="hint" role="status"></span></span>
+      <ul id="door-people" class="door-people"></ul>
+      <p id="door-code" class="door-code" role="status" hidden></p>
+      <div class="door-new">
+        <label>Name<input id="door-name" type="text" autocomplete="off" maxlength="60"></label>
+        <label>Their Tailscale sign-in (email)<input id="door-login" type="text" autocomplete="off" inputmode="email"></label>
+        <label>Who<select id="door-role"><option value="owner">You (the owner)</option><option value="member">Member</option></select></label>
+        <button id="door-add" type="button" class="ghost">Add</button>
+      </div>
+      <p id="door-error" class="error" role="alert"></p>
+    </section>
     <section class="card" id="sealed-card">
       <h3>Sealed browser for high-risk websites</h3>
       <p class="hint">A small separate machine in VirtualBox. Nothing is shared with Windows, it can't reach your home network, and it has internet only while your VPN is on. Closing it throws away everything from the visit. Websites on the high-risk list open here and nowhere else.</p>
@@ -291,6 +307,17 @@
       <label class="check"><input id="whole_computer" type="checkbox"> Let the assistant use all files on this computer</label>
       <p class="hint">Reading, and changing notes and documents, goes ahead, with an Undo for every change. Commands, programs, scripts and replacing a whole file ask you first. Always off limits: places for passwords, keys and sign-ins, Windows' own files and this app itself.</p>
       <label>Also keep out of (parts of folder or file names)<textarea id="computer_keep_out" rows="3" placeholder="For example: Taxes, Medical"></textarea></label>
+    </section>
+    <section class="card" id="other-card">
+      <h3>Another computer</h3>
+      <label class="check"><input id="other_computer" type="checkbox"> Let the assistant use another computer of yours while it is connected</label>
+      <p class="hint">Its files, commands and terminal, under the same rules as here: risky steps and every command ask you first, on this screen. The helper has to run on that computer. Close the helper's window there, or untick this, and it is off. Never used while Sam is locked, or in a chat that stays on this computer.</p>
+      <label>Its address and port on your home network or cable<input id="other_computer_address" type="text" autocomplete="off" placeholder="192.168.50.2:8095"></label>
+      <label>What to call it<input id="other_computer_name" type="text" autocomplete="off" maxlength="40" placeholder="For example: Second laptop"></label>
+      <label>Pairing code (the helper shows it once)
+        <span class="row"><input id="pairing-code" type="password" autocomplete="off" placeholder="Not set"><button id="pairing-save" type="button" class="ghost">Save and connect</button><button id="pairing-clear" type="button" class="ghost">Forget code</button></span>
+      </label>
+      <p id="other-status" class="hint" role="status"></p>
     </section>
     <section class="card" id="training-card">
       <h3>Rules and tests</h3>
@@ -485,5 +512,6 @@
 <script src="/claude.js"></script>
 <script src="/sealed.js"></script>
 <script src="/courses.js"></script>
+<script src="/people.js"></script>
 </body>
 </html>
