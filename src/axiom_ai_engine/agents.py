@@ -479,6 +479,21 @@ def _token_chars(text: str) -> int:
     return len(text) + int(other * 2.5)
 
 
+def _message_chars(messages: list[dict[str, Any]]) -> int:
+    return sum(_token_chars(str(item.get("content") or "")) + len(json.dumps(item.get("tool_calls") or [], ensure_ascii=False)) for item in messages)
+
+
+TOO_BIG = re.compile(r"request \((\d+) tokens\) exceeds the available context size|exceeds the available context|context (length|size) exceeded|too many tokens", re.I)
+
+
+def _overflow_tokens(error: Exception) -> int | None:
+    """The model server's own count when it refuses a request as too big for its memory; 0 if it gave none."""
+    match = TOO_BIG.search(str(error))
+    if not match:
+        return None
+    return int(match.group(1)) if match.group(1) else 0
+
+
 def _leaves_home(tool: str) -> bool:
     return tool == "message_claude" or tool.startswith(TOOL_PREFIX)
 
@@ -562,14 +577,19 @@ class AgentTeam:
         self.settings = settings
 
     # ---- context size --------------------------------------------------------------
-    def _trim(self, messages: list[dict[str, Any]]) -> int:
-        """Keep the conversation inside the model's memory by shortening old tool results."""
+    def _trim(self, messages: list[dict[str, Any]], tool_chars: int = 0, scale: float = 1.0, squeeze: float = 1.0) -> int:
+        """Keep the conversation inside the model's memory by shortening old tool results.
+
+        tool_chars is the size of the tool descriptions sent with every call (about 2,500 tokens in
+        Code mode, uncounted before: coding turns overflowed the model at 16.5k-18k tokens and the
+        turn ended). scale corrects the estimate with the model server's own count from the last
+        call (code costs more tokens per character than prose). squeeze < 1 aims lower, after an overflow."""
 
         # counted in estimated tokens, not characters: Russian, Thai or Chinese text costs far more
         # tokens per character than English, and a character count let such a file overflow the model
-        budget_chars = int(self.settings["context_size"] * 0.7 * 3.5) - self.settings["max_output_tokens"] * 4
+        budget_chars = int((int(self.settings["context_size"] * 0.7 * 3.5) - self.settings["max_output_tokens"] * 4) * squeeze)
         def total() -> int:
-            return sum(_token_chars(str(item.get("content") or "")) + len(json.dumps(item.get("tool_calls") or [])) for item in messages)
+            return int((tool_chars + _message_chars(messages)) * scale)
         # Shortening an old message makes llama-server re-read everything after it (its prompt cache
         # only keeps an unchanged start). Once over budget, shorten down to 3/4 of it in one go, so
         # this happens once in a while rather than on every step. Dropping old exchanges or old steps
@@ -611,6 +631,14 @@ class AgentTeam:
                 break
             del messages[start:end]
             dropped += end - start
+        # Last resort, only after the model server has refused a request as too big (squeeze < 1):
+        # the newest results are too big on their own. Shorten them rather than end the turn.
+        for item in reversed(messages if squeeze < 1 else []):
+            if total() <= target:
+                break
+            content = str(item.get("content") or "")
+            if item.get("role") == "tool" and len(content) > 2000:
+                item["content"] = content[:1500] + " [...shortened to fit the model's memory. Read a smaller part, with start_line, if you need more.]"
         return dropped
 
     # ---- skills and plugins --------------------------------------------------------
@@ -723,6 +751,7 @@ class AgentTeam:
     # ---- the loop ------------------------------------------------------------------
     def run_loop(self, role: str, messages: list[dict[str, Any]], run: Run, agent: str, *, stream: bool = False) -> str:
         tools = self.tools(role, private=run.private, packets=run.packets)
+        tool_chars = len(json.dumps(tools, ensure_ascii=False))
         limit = self.settings["max_steps_per_turn"]
         if role == "lead" and asks_for_claude(run.asked) and any(tool["function"]["name"] == "message_claude" for tool in tools):
             self._write_to_claude(messages, run)
@@ -730,7 +759,7 @@ class AgentTeam:
         while (_step := _step + 1) < limit:
             if run.stop.is_set():
                 return "Stopped by the person."
-            if self._trim(messages) and agent == "lead" and not run.__dict__.get("history_note"):
+            if self._trim(messages, tool_chars, run.__dict__.get("token_scale", 1.0)) and agent == "lead" and not run.__dict__.get("history_note"):
                 run.__dict__["history_note"] = True
                 run.emit("note", agent=agent, text="The start of this chat no longer fits in the model's memory, so the oldest messages were left out. Remembered facts are always kept.")
             run.emit("thinking", agent=agent)
@@ -764,9 +793,27 @@ class AgentTeam:
                 else:
                     answer = client.chat(asked, step_tools, **how)
                 self._record_model_call(run, agent, _step, asked_at, first[0] if first else None, answer)
+                self._calibrate(run, answer, tool_chars + _message_chars(asked))
                 return answer
 
-            reply = call(tools)
+            try:
+                reply = call(tools)
+            except LLMError as error:
+                # Too big for the model's memory: trim harder and ask once more, rather than end the turn.
+                # (Overnight 14 of 56 failed coding tasks ended here, most before a single edit.)
+                real = _overflow_tokens(error)
+                if real is None:
+                    raise
+                estimate = (tool_chars + _message_chars(asked)) / 3.5
+                scale = run.__dict__.get("token_scale", 1.0)
+                if real and estimate:
+                    scale = max(scale, min(3.0, real / estimate))
+                run.__dict__["token_scale"] = scale * 1.1
+                self._trim(messages, tool_chars, run.__dict__["token_scale"], squeeze=0.75)
+                repair_tool_history(messages)
+                asked = messages + [{"role": "user", "content": note}] if note else messages
+                self.audit.record("context_overflow_retry", run_id=run.id, agent=agent, step=_step, tokens=real or None)
+                reply = call(tools)
             if last and reply["tool_calls"] and tools:
                 # It asked for a tool anyway: ask once more, with the same tools sent but none
                 # allowed, so the prompt's start is unchanged and the cache holds (sending no tools
@@ -886,6 +933,14 @@ class AgentTeam:
             plugin=name.split("__")[0][len(TOOL_PREFIX):] if name.startswith(TOOL_PREFIX) else None,
         )
         return content
+
+    def _calibrate(self, run: Run, reply: dict[str, Any], chars: int) -> None:
+        """Learn how many tokens this turn's text really costs from the model server's own count
+        (prompt_n + cache_n); the character estimate runs low on code and JSON."""
+        timings = reply.get("timings") or {}
+        real = (timings.get("prompt_n") or 0) + (timings.get("cache_n") or 0)
+        if isinstance(real, (int, float)) and real > 1000 and chars > 0:
+            run.__dict__["token_scale"] = max(1.0, min(3.0, real / (chars / 3.5)))
 
     def _record_model_call(self, run: Run, agent: str, step: int, asked_at: float, first_text: float | None, reply: dict[str, Any]) -> None:
         """Where a turn's time goes: counts and milliseconds only, never the words."""

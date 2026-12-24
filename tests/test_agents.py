@@ -416,3 +416,67 @@ def test_remembered_facts_are_used_only_when_they_bear_on_the_question():
     assert "only when it bears on what the person is asking now" in block
     assert "never bring one up otherwise" in block
     assert "passing feeling" in TOOL_SPECS["remember"]["description"]
+
+
+class _TooBigOnce(ScriptedClient):
+    """Refuses the first request whose prompt is still big, as llama-server does when it overflows."""
+
+    def __init__(self, replies, refuse_over: int):
+        super().__init__(replies)
+        self.refuse_over, self.refused = refuse_over, 0
+
+    def chat(self, messages, tools=None, on_text=None, must_call=False, no_calls=False):
+        size = len(json.dumps(messages, ensure_ascii=False))
+        if size > self.refuse_over and not self.refused:
+            self.refused += 1
+            from axiom_ai_engine.llm import LLMError
+            raise LLMError("The model server answered 400: request (17450 tokens) exceeds the available context size (16384 tokens)")
+        return super().chat(messages, tools, on_text, must_call, no_calls)
+
+
+def test_a_request_too_big_for_the_model_is_trimmed_and_asked_again(parts, workspace):
+    # overnight 14 of 56 failed coding tasks ended on "exceeds the available context size", most before any edit
+    registry, *_ = parts
+    for i in range(3):
+        (workspace / f"big{i}.js").write_text(f"// file {i}\n" + "const x = 1;\n" * 1500, encoding="utf-8")
+    grant = registry.add(str(workspace), "read")
+    reads = [tool_call("read_file", call_id=str(i), folder_id=grant.id, path=f"big{i}.js") for i in range(3)]
+    client = _TooBigOnce(reads + [answer("found it")], refuse_over=30_000)
+    run = Run("c000000000000")
+    _finish(make_team(parts, client, context_size=16384, max_output_tokens=1024), run)
+    assert client.refused == 1 and run.final == "found it"
+    assert len(json.dumps(client.calls[-1]["messages"], ensure_ascii=False)) <= 30_000
+
+
+def test_other_model_errors_still_end_the_turn(parts):
+    class Broken(ScriptedClient):
+        def chat(self, *args, **kwargs):
+            from axiom_ai_engine.llm import LLMError
+            raise LLMError("The model server answered 500: out of memory")
+    run = Run("c000000000000")
+    _finish(make_team(parts, Broken([])), run)
+    assert "500" in run.final
+
+
+def test_trimming_counts_the_tool_descriptions_and_the_servers_real_count(parts):
+    from conftest import make_team as _make
+    team = _make(parts, ScriptedClient([]), context_size=8192, max_output_tokens=512)
+    def fresh():
+        return [{"role": "system", "content": "rules"}, {"role": "user", "content": "fix it"}] + [
+            m for i in range(6) for m in ({"role": "assistant", "content": "", "tool_calls": [{"id": str(i), "type": "function", "function": {"name": "read_file", "arguments": "{}"}}]},
+                                         {"role": "tool", "tool_call_id": str(i), "content": "y" * 2500})]
+    plain = fresh(); team._trim(plain)
+    with_tools = fresh(); team._trim(with_tools, tool_chars=7500)
+    scaled = fresh(); team._trim(scaled, scale=1.8)
+    kept = lambda ms: sum(1 for m in ms if m.get("role") == "tool" and len(m["content"]) > 300)
+    assert kept(plain) == 6 and kept(with_tools) < 6 and kept(scaled) < 6
+
+
+def test_the_servers_token_count_sets_the_scale(parts):
+    from conftest import make_team as _make
+    team = _make(parts, ScriptedClient([]))
+    run = Run("c000000000000")
+    team._calibrate(run, {"timings": {"prompt_n": 2000, "cache_n": 6000}}, chars=14000)
+    assert round(run.token_scale, 1) == 2.0
+    team._calibrate(run, {"timings": {}}, chars=14000)
+    assert round(run.token_scale, 1) == 2.0
