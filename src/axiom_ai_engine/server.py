@@ -36,6 +36,7 @@ from .engine import EngineError, EngineManager, list_external_models
 from .door import Door
 from .folders import FileTools, FolderError, FolderRegistry
 from .avatar import AvatarError, AvatarStore
+from .companion import MAX_UPLOAD, Companion
 from .face_live import FaceError, LiveFace, gesture_for, mood_for
 from .claude_line import ClaudeLine
 from .guard import Guard, GuardError, safe_reply
@@ -71,6 +72,7 @@ STATIC_FILES = {
     "/courses.js": ("courses.js", "text/javascript; charset=utf-8"),
     "/sealed.js": ("sealed.js", "text/javascript; charset=utf-8"),
     "/people.js": ("people.js", "text/javascript; charset=utf-8"),
+    "/companion.js": ("companion.js", "text/javascript; charset=utf-8"),
     "/sam.js": ("sam.js", "text/javascript; charset=utf-8"),
     "/assist.html": ("assist.html", "text/html; charset=utf-8"),
     "/assist.js": ("assist.js", "text/javascript; charset=utf-8"),
@@ -105,7 +107,7 @@ class RawResponse:
 # otherwise safe mode would never lock again on its own.
 BACKGROUND_ROUTES = {"/api/claude-line/messages"}
 
-RAW_UPLOAD_ROUTES = {"/api/voice/transcribe": ("audio/wav", MAX_AUDIO_BYTES), "/api/voice/turn": ("audio/wav", MAX_TURN_BYTES), "/api/voice/talkover": ("application/octet-stream", MAX_TALK_BYTES)}
+RAW_UPLOAD_ROUTES = {"/api/voice/transcribe": ("audio/wav", MAX_AUDIO_BYTES), "/api/voice/turn": ("audio/wav", MAX_TURN_BYTES), "/api/voice/talkover": ("application/octet-stream", MAX_TALK_BYTES), "/api/avatar/companion": ("application/octet-stream", MAX_UPLOAD)}
 
 
 PRIVATE_KEEP_SECONDS = 15 * 60
@@ -170,11 +172,12 @@ class Services:
         self.commands = CommandRunner(self.files)
         self.audit = AuditLog(home)
         self.avatar = AvatarStore(home)
+        self.companion = Companion(self.avatar.folder)
         self.face = LiveFace(home)
         self.conversations = ConversationStore(home)
         self.guard = Guard(home)
         self.sealed = SealedBrowser(home, self.settings.load, self.guard.locked, self.audit.record)
-        self.desktop = open_desktop(locked=self.guard.locked, settings=self.settings.load, own_profile=str((home / "own-browser").resolve()), sealed=self.sealed)
+        self.desktop = open_desktop(locked=self.guard.locked, settings=self.settings.load, own_profile=str((home / "own-browser").resolve()), sealed=self.sealed, figure=self.companion.clips)
         self.desktop.guard_own()
         self.claude = ClaudeLine(home, self.guard.locked)
         self.projects = ProjectStore(home)
@@ -1004,6 +1007,12 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
         # Not in LOCKED_ROUTES, and neither is anything assist mode does: locked means off.
         return services.desktop.status()
 
+    @route("POST", "/api/assist/her")
+    def assist_her(body: dict, query: dict) -> Any:
+        """The assist window is folded (or not): she stays beside it, saying this."""
+        text = body.get("text")
+        return {"shown": services.desktop.stay(body.get("on") is True, None if text is None else str(text))}
+
     @route("GET", "/api/avatar")
     def get_avatar(body: dict, query: dict) -> Any:
         return services.avatar.load()
@@ -1047,6 +1056,22 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
     @route("GET", "/api/avatar/mouths")
     def get_avatar_mouths(body: dict, query: dict) -> Any:
         return {"mouths": services.avatar.mouths()}
+
+    # The small Sam beside the windows she works in, cut out of her clips by the app window.
+    @route("GET", "/api/avatar/companion")
+    def companion_missing(body: dict, query: dict) -> Any:
+        settings = services.settings.load()
+        wanted = settings["assist_show"] and settings["assist_show_her"] and services.desktop.available
+        return {"missing": services.companion.missing(int((query.get("height") or ["0"])[0])) if wanted else []}
+
+    @route("POST", "/api/avatar/companion")
+    def companion_save(body: dict, query: dict) -> Any:
+        about = {name: (query.get(name) or [""])[0] for name in ("clip", "key", "width", "height", "fps")}
+        try:
+            services.companion.save(about["clip"], about["key"], int(about["width"]), int(about["height"]), float(about["fps"]), body.get("audio") or b"")
+        except ValueError as error:
+            raise ApiError(400, str(error)) from error
+        return {"ok": True}
 
     @route("GET", "/api/avatar/clips")
     def list_avatar_clips(body: dict, query: dict) -> Any:

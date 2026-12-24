@@ -110,3 +110,9 @@ def test_theme_is_saved_and_served_without_a_flash(app):
     for path, kind in [("/logo.png", "image/png"), ("/plex-sans.woff2", "font/woff2"), ("/plex-mono.woff2", "font/woff2")]:
         status, data, headers = request(server, "GET", path, token=False)
         assert status == 200 and headers["Content-Type"] == kind and len(data) > 1000
+
+
+def test_her_cut_out_is_taken_only_for_a_clip_that_is_there(app):
+    server, _, _ = app
+    assert request(server, "GET", "/api/avatar/companion?height=230")[1] == {"missing": []}  # no clips, nothing to do
+    assert request(server, "POST", "/api/assist/her", {"on": True, "text": "Hello"})[1] == {"shown": False}

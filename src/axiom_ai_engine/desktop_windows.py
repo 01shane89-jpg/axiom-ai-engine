@@ -24,6 +24,7 @@ TEXT_TYPE = 50020
 P_TYPE, P_NAME, P_ENABLED, P_PASSWORD, P_OFFSCREEN, P_VALUE, P_READONLY = 30003, 30005, 30010, 30019, 30022, 30045, 30046
 P_CAN_SCROLL, P_SCROLLS_DOWN = 30034, 30058
 P_AUTOMATION_ID = 30011
+P_BOX = 30001  # left, top, width, height on the screen
 CALCULATOR = {**{str(n): f"num{n}Button" for n in range(10)}, "+": "plusButton", "-": "minusButton", "*": "multiplyButton", "/": "divideButton", "=": "equalButton", ".": "decimalSeparatorButton"}
 INVOKE, VALUE, EXPAND, SELECT, TEXT, TOGGLE, LEGACY, SCROLL = 10000, 10002, 10005, 10010, 10014, 10015, 10018, 10004
 DESCENDANTS = 4
@@ -38,6 +39,25 @@ KEY_CODES = {
 
 class _LastInput(ctypes.Structure):
     _fields_ = [("cbSize", wintypes.UINT), ("dwTime", wintypes.DWORD)]
+
+
+def text_box(places: list[tuple[int, tuple[float, ...]]], chars: int, frame: tuple[int, int, int, int]) -> tuple[int, int, int, int] | None:
+    """The box around the texts that fit in so many characters, inside the window's frame.
+    A text that is cut off part way (a long document) can't be outlined truthfully: None."""
+    boxes, used = [], 0
+    for size, box in places:
+        if used + size - 1 > chars:
+            if not boxes:
+                return None
+            break
+        used += size
+        if len(box) == 4 and box[2] > 0 and box[3] > 0:
+            left, top, right, bottom = max(box[0], frame[0]), max(box[1], frame[1]), min(box[0] + box[2], frame[2]), min(box[1] + box[3], frame[3])
+            if right > left and bottom > top:
+                boxes.append((left, top, right, bottom))
+    if not boxes:
+        return None
+    return round(min(b[0] for b in boxes)), round(min(b[1] for b in boxes)), round(max(b[2] for b in boxes)), round(max(b[3] for b in boxes))
 
 
 class WindowsBackend:
@@ -77,6 +97,7 @@ class WindowsBackend:
         self._apps: list[tuple[str, str]] = []
         self._apps_at = 0.0
         self._page_parts = 0
+        self._places: list[tuple[int, tuple[float, ...]]] = []  # (characters, box) of each text in the last read
 
     # ---- windows ---------------------------------------------------------------------
     def _pid(self, handle: int) -> int:
@@ -184,12 +205,13 @@ class WindowsBackend:
         return controls, text
 
     def _read_once(self, window: Window) -> tuple[list[Control], str]:
-        properties = (P_TYPE, P_NAME, P_ENABLED, P_PASSWORD, P_VALUE, P_READONLY)
+        properties = (P_TYPE, P_NAME, P_ENABLED, P_PASSWORD, P_VALUE, P_READONLY, P_BOX)
         found = self._find(self._element(window), [(P_OFFSCREEN, False)], properties)
         controls: list[Control] = []
         text: list[str] = []
         size = 0
         page_at = None
+        self._places = []
         self._page_parts = 0  # named things inside a browser's page, which come after the page itself
         for i in range(min(found.Length, MAX_ELEMENTS)):
             element = found.GetElement(i)
@@ -203,6 +225,7 @@ class WindowsBackend:
                 if name and size < 6000 and (not text or text[-1] != name):
                     text.append(name)
                     size += len(name)
+                    self._places.append((len(name) + 1, tuple(element.GetCachedPropertyValue(P_BOX) or ())))
                 continue
             kind = KINDS.get(kind_id)
             if not kind:
@@ -215,6 +238,7 @@ class WindowsBackend:
                 body = value or self._document_text(element)
                 if body:
                     text.append(body[:4000])
+                    self._places.append((len(body[:4000]) + 1, tuple(element.GetCachedPropertyValue(P_BOX) or ())))
                 value = body
             if not name and kind in ("list item", "row", "tree item"):
                 continue
@@ -288,6 +312,17 @@ class WindowsBackend:
         finally:
             if before:
                 user32.SetThreadDpiAwarenessContext(before)
+
+    def frame(self, window: Window) -> tuple[int, int, int, int] | None:
+        """Where the window is, in real screen pixels, without its invisible resize border."""
+        rect = wintypes.RECT()
+        if self.user32.IsIconic(window.handle) or self.dwmapi.DwmGetWindowAttribute(window.handle, 9, ctypes.byref(rect), ctypes.sizeof(rect)):
+            return None
+        return rect.left, rect.top, rect.right, rect.bottom
+
+    def text_area(self, window: Window, chars: int) -> tuple[int, int, int, int] | None:
+        frame = self.frame(window)
+        return text_box(self._places, chars, frame) if frame else None
 
     # ---- acting without the mouse or keyboard ------------------------------------------
     def press(self, window: Window, control: Control) -> None:
