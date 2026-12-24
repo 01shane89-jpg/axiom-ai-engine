@@ -242,6 +242,7 @@ class Services:
         # only reads settings; it never touches the network.
         self.remote.start()
         self.folders.other.start()
+        self.opened = time.monotonic()
         self.last_activity = 0.0  # time.monotonic() of the person's last chat or voice
         self.selfcheck = SelfCheck(home, Hooks(
             settings=self.settings.load, health=self.health_checks, load_tests=lambda: load_tests(self.tests_folder())[0],
@@ -332,7 +333,7 @@ class Services:
 
     def _unused(self) -> bool:
         """Nobody is using the assistant, here or from a phone, and no job has the graphics card."""
-        return not self.answering() and not self.arbiter.busy_with() and time.monotonic() - self.last_activity > 60
+        return not self.answering() and not self.arbiter.busy_with() and time.monotonic() - max(self.last_activity, self.opened) > 60
 
     def member_model(self) -> tuple[Any, dict[str, Any]]:
         """The model for someone the owner added (door.py): the client and the settings it needs."""
@@ -1224,6 +1225,7 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
 
     @route("POST", "/api/face/begin")
     def face_begin(body: dict, query: dict) -> Any:
+        services.last_activity = time.monotonic()
         return {"session": face_call(services.face.begin)}
 
     @route("POST", "/api/face/end")

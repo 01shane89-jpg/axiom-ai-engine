@@ -383,6 +383,19 @@ microphone is off while the answer is worked out and spoken, and when the page i
 Recordings are never saved. Allowing a step is always a tap, never a spoken word. An iPhone may ask for
 the microphone again after a while; in Safari, Website Settings > Microphone > Allow stops that.
 
+**Opening the app from your phone (off by default):** the phone page needs the app open. A small extra program,
+the starter (`starter.py`), can stand in while it is closed and open it when you visit the page on your phone:
+
+```
+.venv\Scripts\python.exe -m axiom_ai_engine.starter --on
+```
+
+It runs when you sign in to Windows and can do one thing: start the app, with a fixed command. The same checks
+apply as above, and only you, signed in, can use it. A member just sees that the app is closed. If you closed the app
+while the phone page was showing, the page asks before opening it again. The computer has to be awake and signed in,
+and if your 30-day sign-in has run out you sign in once more with the app open. `--off` takes it away, and so
+does Task Manager > Startup apps from the next sign-in. It writes what it did to `starter.log` in the data folder.
+
 **Before you add a member**, limit what Tailscale lets them reach. A new network allows everything to
 everyone, so replace that rule in the admin page (Access controls), then share only this computer with them:
 

@@ -10,7 +10,8 @@ import pytest
 from axiom_ai_engine import closeup
 from axiom_ai_engine.closeup import Closeup
 from axiom_ai_engine.face_live import LiveFace
-from test_face_live import FAKE_FACE, make_wav, runtime, wait_for  # noqa: F401  (fixture)
+from test_face_live import FAKE_FACE, call, make_wav, runtime, wait_for  # noqa: F401  (fixture)
+from test_server import app  # noqa: F401  (fixture)
 
 
 @pytest.fixture
@@ -87,6 +88,22 @@ def test_whoever_talks_with_it_goes_first(keeper):
     free["now"] = True
     wait_for(lambda: log)
     assert log[0][0] == "closeup_kept"
+
+
+def test_a_fresh_start_or_a_reply_about_to_be_spoken_is_not_idle(app, runtime):  # noqa: F811
+    server, services, _ = app
+    assert not services._unused()  # just opened: she may be about to speak
+    services.opened -= 61
+    assert services._unused()
+    services.closeup._quiet = lambda: False
+    assert call(server, "POST", "/api/settings", {"avatar_face": True, "avatar_face_runtime": str(runtime)})[0] == 200
+    services.opened, services.last_activity = services.opened - 61, 0.0
+    assert call(server, "POST", "/api/face/start", {})[0] == 200
+    wait_for(lambda: services.face.state == "ready")
+    services.last_activity = 0.0
+    assert services._unused()
+    assert call(server, "POST", "/api/face/begin", {})[0] == 200
+    assert not services._unused()
 
 
 BIG_FACE = FAKE_FACE.replace("import numpy as np", """import io
