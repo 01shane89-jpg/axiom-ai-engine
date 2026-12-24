@@ -30,9 +30,9 @@ dialog.room-dialog { width: min(1240px, 96vw); height: min(860px, 94vh); padding
 .room-dialog label.choice:has(input:disabled) { color: var(--muted); }
 .room-seat { border-bottom: 1px solid var(--line-soft); padding-bottom: 8px; }
 .room-seat p { margin: 3px 0; }
-.room-shared { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; font-size: var(--fs-2); }
-.room-shared li { display: flex; align-items: baseline; gap: 6px; }
-.room-shared li > span:first-child { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.room-form > .hint { margin: 0 0 6px; }
+.room-form .attach-list { max-height: 132px; overflow-y: auto; }
+.room-form.dropping { background: var(--accent-soft); box-shadow: inset 0 0 0 2px var(--accent); }
 .room-pick { margin: 4px 0 0; }
 .room-pick select { width: 100%; }
 @media (max-width: 900px) {

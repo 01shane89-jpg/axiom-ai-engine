@@ -3,7 +3,8 @@
 // app.js and uses its helpers. Everything the models write is shown as text, never as HTML.
 
 const ROOM_CHECK_MS = 1500;
-const room = { status: null, open: null, rooms: [], shareable: [], skip: new Set(), timer: 0 };
+const ROOM_MAX_BYTES = 50 * 1024 * 1024;
+const room = { status: null, open: null, rooms: [], shareable: [], skip: new Set(), adding: [], timer: 0 };
 
 const roomSeats = () => room.status?.seats || [];
 const roomCan = (seat) => seat.on && !seat.problem;
@@ -68,12 +69,22 @@ function drawRoomLeaves() {
     : "Nothing here goes to an outside company right now.";
 }
 
+// "Sam reads all of it", or how much: the small model can't take in long documents whole.
+function roomReads(item) {
+  const sam = roomSeats().find((seat) => !seat.company)?.name || "Sam";
+  if (item.sam_reads === 0) return `${sam} has no room for it`;
+  return item.sam_reads < 100 ? `${sam} reads only the first ${item.sam_reads}%` : `${sam} reads all of it`;
+}
+
 function drawRoomShared() {
   const shared = room.open?.shared || [];
-  $("room-shared").replaceChildren(...(shared.length ? shared.map((item) => el("li", {}, el("span", { text: item.name, title: item.name }), el("span", { class: "hint", text: roomSize(item.text.length) }),
-    el("button", { class: "link", type: "button", text: "Remove", "aria-label": `Remove ${item.name}`, onclick: () => roomDo(async () => {
+  $("room-docs-hint").textContent = shared.length ? "Everyone here can read:" : "No documents or notes yet. They see only what is written in this room.";
+  $("room-shared").hidden = !shared.length && !room.adding.length;
+  $("room-shared").replaceChildren(...shared.map((item) => el("li", {}, el("span", { class: "attach-name", text: item.name.replace(/^(documents|notes|code)\//, ""), title: item.name }),
+    el("span", { class: "attach-status", text: `${roomSize(item.text.length)}. ${roomReads(item)}.` }),
+    el("button", { class: "icon", type: "button", text: "✕", title: "Remove", "aria-label": `Remove ${item.name}`, onclick: () => roomDo(async () => {
       room.open = await api("POST", `/api/room/${room.open.id}/share`, { name: item.name, remove: true }); drawRoom();
-    }) }))) : [el("li", { class: "hint", text: "Nothing yet." })]));
+    }) }))), ...room.adding.map((name) => el("li", { class: "reading" }, el("span", { class: "attach-name", text: name }), el("span", { class: "attach-status", role: "status", text: "Reading…" }))));
   const pick = $("room-share-pick");
   const before = pick.value;
   const left = room.shareable.filter((item) => !shared.some((have) => have.name === item.name));
@@ -134,6 +145,32 @@ function followRoom() {
   }, ROOM_CHECK_MS);
 }
 
+// Documents: read as soon as they are added, so one that can't be read says so before Send.
+async function addDocuments(files) {
+  if (!room.open || !files.length) return;
+  const id = room.open.id;
+  const problems = [];
+  roomError("");
+  for (const file of files) {
+    room.adding.push(file.name || "document");
+    drawRoomShared();
+    try {
+      if (file.size > ROOM_MAX_BYTES) throw new Error(`${file.name} is too big. The limit is 50 MB.`);
+      const response = await fetch(`/api/room/document?room=${id}&name=${encodeURIComponent(file.name || "document.txt")}`, {
+        method: "POST", headers: { "X-Axiom-Token": TOKEN, "Content-Type": "application/octet-stream" }, body: file,
+      });
+      const got = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(got.error || `${file.name} could not be read.`);
+      if (room.open?.id === id) room.open.shared = got.shared;
+    } catch (error) {
+      problems.push(error instanceof TypeError ? `${file.name} could not be opened. If it is a folder, add the files inside it.` : error.message);
+    }
+    room.adding.shift();
+    drawRoomShared();
+  }
+  roomError(problems.join(" "));
+}
+
 async function loadRooms() {
   const got = await api("GET", "/api/room");
   room.status = { seats: got.seats, working: got.working, project: got.project };
@@ -176,12 +213,39 @@ $("room-copy").addEventListener("click", () => roomDo(async () => {
   $("room-copy").textContent = "Copied";
   setTimeout(() => { $("room-copy").textContent = "Copy all"; }, 1500);
 }));
+$("room-doc").addEventListener("click", () => $("room-doc-input").click());
+$("room-doc-input").addEventListener("change", (event) => { addDocuments([...event.target.files]); event.target.value = ""; });
+// Text copied from Word also carries a picture of itself: text wins.
+$("room-input").addEventListener("paste", (event) => {
+  const files = event.clipboardData?.files;
+  if (!files?.length || event.clipboardData.types.includes("text/plain")) return;
+  event.preventDefault();
+  addDocuments([...files]);
+});
+// The chat behind refuses drops while a dialog is open (attach.js), so these stop here.
+const roomFiles = (event) => event.dataTransfer?.types.includes("Files");
+$("room-dialog").addEventListener("dragover", (event) => {
+  if (!roomFiles(event)) return;
+  event.preventDefault();
+  event.stopPropagation();
+  event.dataTransfer.dropEffect = "copy";
+  $("room-form").classList.add("dropping");
+});
+$("room-dialog").addEventListener("dragleave", (event) => { if (!$("room-dialog").contains(event.relatedTarget)) $("room-form").classList.remove("dropping"); });
+$("room-dialog").addEventListener("drop", (event) => {
+  if (!roomFiles(event)) return;
+  event.preventDefault();
+  event.stopPropagation();
+  $("room-form").classList.remove("dropping");
+  addDocuments([...event.dataTransfer.files]);
+});
 $("room-input").addEventListener("keydown", (event) => {
   if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); $("room-form").requestSubmit(); }
 });
 $("room-form").addEventListener("submit", (event) => {
   event.preventDefault();
   if (room.status?.working) return;
+  if (room.adding.length) { roomError("Still reading your document. Send again in a moment."); return; }
   roomDo(async () => {
     const seats = roomSeats().filter((seat) => roomCan(seat) && !room.skip.has(seat.id)).map((seat) => seat.id);
     room.open = await api("POST", `/api/room/${room.open.id}/messages`, { text: $("room-input").value, seats, rounds: Number($("room-rounds").value) });

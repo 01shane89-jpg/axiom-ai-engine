@@ -334,8 +334,12 @@ reaches the assistant's own chats or memory.
 - Claude and ChatGPT are off until you switch each one on in the room. When one answers, **everything
   in that room** goes to its company. A bar at the top says so before you press Send.
 - Only the room can leave: what you type, what you share, and what was said. In the room the assistant
-  reads nothing else, so she can't pass on your chats, memory, vault or files. You can share notes
-  from the `room-notes` folder in the data folder, test scores (never the tests), and the app's own code.
+  reads nothing else, so she can't pass on your chats, memory, vault or files. Notes in the
+  `room-notes` folder in the data folder are shared in every new room, and you can remove any of them
+  there. You can also share test scores (never the tests), and the app's own code.
+- **Add documents** takes PDF, Word, text, CSV and code files, or drop them on the room or paste them.
+  Only the text is kept, in that room, and it is checked like everything else. The assistant's model is
+  small: each document says how much of it she can take in. Claude and ChatGPT get all of it.
 - Text that looks like a key is refused, and so is text from your tests folder. Tests kept somewhere
   else, such as a coding bench task list, are not recognized: don't paste those.
 - They run through each company's own program on this computer, signed in with your plan: Claude Code
