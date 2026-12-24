@@ -157,6 +157,7 @@ LOCKED_ROUTES: list[tuple[str, re.Pattern[str], str]] = [
         ("POST", "/api/guard/lock", ""),
         ("GET", "/api/avatar", ""),
         ("GET", "/api/avatar/fullbody", ""),
+        ("GET", "/api/avatar/(sitting|sitting-work)", ""),
         ("GET", "/api/avatar/mouths", ""),
         ("GET", "/api/avatar/clips(/(idle|shift|work|work2|work3|work4|sit|sit-shift|talk|explain|emphasis|question|concern|warm|count))?", ""),
         ("GET", "/api/face/(status|still|idle|frames)", ""),
@@ -1135,6 +1136,26 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
         services.avatar.remove("fullbody")
         services.audit.record("avatar_fullbody_removed")
         return services.avatar.load("fullbody")
+
+    # Her sitting pictures: the sitting pose is drawn live from them (sam.js makeSortingScene).
+    @route("GET", "/api/avatar/(?P<slot>sitting|sitting-work)")
+    def get_avatar_sitting(body: dict, query: dict, slot: str) -> Any:
+        return services.avatar.load(slot)
+
+    @route("POST", "/api/avatar/(?P<slot>sitting|sitting-work)")
+    def set_avatar_sitting(body: dict, query: dict, slot: str) -> Any:
+        try:
+            kind = services.avatar.set_from(str(body.get("path") or ""), slot)
+        except AvatarError as error:
+            raise ApiError(400, str(error)) from error
+        services.audit.record("avatar_sitting_set", slot=slot, kind=kind)
+        return services.avatar.load(slot)
+
+    @route("DELETE", "/api/avatar/(?P<slot>sitting|sitting-work)")
+    def remove_avatar_sitting(body: dict, query: dict, slot: str) -> Any:
+        services.avatar.remove(slot)
+        services.audit.record("avatar_sitting_removed", slot=slot)
+        return services.avatar.load(slot)
 
     # Her full-body motion clips (idle, talk, sit), played in the panel in full body.
     @route("GET", "/api/avatar/mouths")

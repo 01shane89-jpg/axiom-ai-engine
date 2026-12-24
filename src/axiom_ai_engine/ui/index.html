@@ -432,6 +432,10 @@
       <span class="row end"><span id="avatar-clips" class="hint"></span><button id="avatar-clip-remove" type="button" class="ghost">Remove this clip</button><button id="avatar-clip-use" type="button" class="ghost">Use this clip</button></span>
       <label>In full body she<select id="avatar_body_pose"><option value="stand">stands, and gestures when what she says calls for it</option><option value="sit">sits</option></select></label>
       <span class="row end"><button id="avatar-body-remove" type="button" class="ghost">Remove full-body picture</button><button id="avatar-body-use" type="button" class="ghost">Use this full-body picture</button></span>
+      <label>Sitting picture (cross-legged, 1024 x 1536: she is drawn live from it when she sits)
+        <span class="row"><select id="avatar-sit-slot" aria-label="Which sitting picture"><option value="sitting">Looking at you</option><option value="sitting-work">Looking down at her hands (while she works)</option></select><input id="avatar-sit-path" type="text" placeholder="C:\AXIOM\avatar-fullbody\sam-sit.png"><button type="button" class="ghost" data-pick="avatar-sit-path">Browse…</button></span>
+      </label>
+      <span class="row end"><button id="avatar-sit-remove" type="button" class="ghost">Remove this sitting picture</button><button id="avatar-sit-use" type="button" class="ghost">Use this sitting picture</button></span>
       <p id="avatar-error" class="error" role="alert"></p>
       <h3>Live face</h3>
       <p class="hint">Sam's face moves with her voice, made on this computer by the face runtime (a folder with Ditto, its model files and her picture). It uses about 1.3 GB of graphics memory, and makes the chat a little slower while she talks.</p>
