@@ -85,10 +85,11 @@ def _now() -> str:
 
 # ---- outside seats -------------------------------------------------------------------
 def _environment() -> dict[str, str]:
-    """No keys, and nothing that points these programs at another account or address."""
+    """No keys, and nothing that points these programs at another account or address. BUN_BE_BUN
+    turns Claude Code into plain Bun; the app inherits it when a Claude session restarted it."""
     keep = {"CLAUDE_CONFIG_DIR", "CODEX_HOME"}
     return {name: value for name, value in safe_environment().items()
-            if name.upper() in keep or not re.match(r"(?i)(ANTHROPIC|CLAUDE|CLAUDECODE|OPENAI|CODEX)", name)}
+            if name.upper() in keep or not re.match(r"(?i)(ANTHROPIC|CLAUDE|OPENAI|CODEX|BUN_)", name)}
 
 
 def find_program(name: str) -> str | None:

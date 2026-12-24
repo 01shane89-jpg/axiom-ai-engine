@@ -246,13 +246,14 @@ RESULT = {"type": "result", "is_error": False, "result": "hello", "usage": {"inp
 def test_claude_runs_with_no_tools_and_no_keys(program, tmp_path, monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "x")
     monkeypatch.setenv("ANTHROPIC_BASE_URL", "http://elsewhere")
+    monkeypatch.setenv("BUN_BE_BUN", "1")
     noted = program([INIT, RESULT])
     reply = ask(ClaudeSeat(), tmp_path)
     assert (reply.text, reply.tokens) == ("hello", 7)
     run = noted()
     assert run["stdin"] == "TALK" and run["args"][run["args"].index("--tools") + 1] == ""
     assert "TALK" not in json.dumps(run["args"])  # other programs can read a command line
-    assert not [name for name in run["env"] if name.upper().startswith("ANTHROPIC")]
+    assert not [name for name in run["env"] if name.upper().startswith(("ANTHROPIC", "BUN_"))]
 
 
 @pytest.mark.parametrize("init", [{**INIT, "tools": ["Read"]}, {**INIT, "mcp_servers": [{"name": "x"}]}, {**INIT, "apiKeySource": "ANTHROPIC_API_KEY"}])
