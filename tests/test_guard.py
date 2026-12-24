@@ -27,10 +27,12 @@ def test_off_by_default_and_pin_rules(home):
         guard.turn_on("12")
     with pytest.raises(GuardError):
         guard.turn_on("abcd")
-    guard.turn_on("4821")
+    # The random salt and hash are hex, so four digits turn up in them by chance about once in
+    # 700 runs. Eight never do in practice.
+    guard.turn_on("48215739")
     assert guard.enabled() and not guard.locked()  # the owner who set it stays in
     stored = (home / "guard.json").read_text(encoding="utf-8")
-    assert "4821" not in stored and "pin_hash" in stored
+    assert "48215739" not in stored and "pin_hash" in stored
 
 
 def test_lock_unlock_wrong_pin_and_lockout(home):
