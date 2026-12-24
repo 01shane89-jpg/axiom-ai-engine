@@ -78,6 +78,8 @@ def test_a_real_fix_passes_and_unsafe_commands_are_refused(tmp_path, repo):
     assert record["passed"] is True, record.get("answer")
     assert record["files_changed"] == ["lib.mjs"]
     assert record["commands_refused"] == 1  # rm -rf was refused
+    assert record["failed_steps"] == []  # nothing failed (a refused command is an answer, not a failure)
+    assert isinstance(record["prompt_tokens"], list) and record["overflow_retries"] == 0
     assert subprocess.run(["git", "-C", str(path), "worktree", "list"], capture_output=True, text=True).stdout.count("\n") == 1
 
 
@@ -89,6 +91,7 @@ def test_editing_the_test_does_not_pass(tmp_path, repo):
     finally:
         services.remote.stop()
     assert record["test_file_edited"] is True and record["passed"] is False
+    assert "test_output" in record  # why it failed is kept
 
 
 def test_only_test_and_git_read_commands_are_allowed():

@@ -103,6 +103,12 @@ def attempt(task: dict[str, Any], repo: Path, make_team: Any, max_seconds: int) 
         record["steps"] = len(steps)
         record["tools"] = [event.get("tool") for event in steps]
         record["commands_refused"] = sum(1 for event in steps if event.get("tool") == "run_command" and "not allowed" in str(event.get("summary", "")))
+        # Why steps failed (an edit that missed, a repeat refused...) and how full the model's memory
+        # got at each call: without these a failed task can't be told apart from a weak fix.
+        record["failed_steps"] = [str(event.get("summary", ""))[:300] for event in steps if event.get("ok") is False][:40]
+        calls = [entry for entry in team.audit.tail(5000) if entry.get("run_id") == run.id]
+        record["prompt_tokens"] = [(entry.get("prompt_tokens") or 0) + (entry.get("cached_tokens") or 0) for entry in calls if entry.get("event") == "model_call"]
+        record["overflow_retries"] = sum(1 for entry in calls if entry.get("event") == "context_overflow_retry")
         record["answer"] = run.final[:1500]
         record["test_file_edited"] = bool(git(tree, "diff", "--name-only", "--", task["test"]).strip())
         git(tree, "checkout", task["fix"], "--", task["test"])  # editing the test can't pass
@@ -111,7 +117,7 @@ def attempt(task: dict[str, Any], repo: Path, make_team: Any, max_seconds: int) 
         passed, after = run_test(tree, task["test"])
         record["passed"] = passed
         if not passed:
-            record["test_output"] = trim(after, 1500)
+            record["test_output"] = trim(after, 3000)
         return record
     except Exception as error:  # one broken task must not stop the bench
         record["error"] = f"{type(error).__name__}: {str(error)[:300]}"
