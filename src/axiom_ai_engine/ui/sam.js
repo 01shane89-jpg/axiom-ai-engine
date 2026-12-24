@@ -231,6 +231,8 @@ const AxiomSam = (() => {
     return video && video.videoWidth && view.file && video.src === view.clips[view.file] ? video : null;
   }
   function mouthTarget() {
+    // Seated: the skin around her mouth is about 20% short on red against the live face.
+    if(useSeated())return seated.at?{at:seated.at,gain:SEAT_GAIN,element:seated.layer,width:seated.layer.width,height:seated.layer.height}:null;
     const video = clipShown();
     if (video && mouths?.clips?.[view.file]) {
       const track = mouths.clips[view.file];
@@ -599,11 +601,27 @@ const AxiomSam = (() => {
   // most sentences get none. Without clips the still picture stays.
   const SHIFT_AFTER = [14000, 28000];  // ms of rest before a posture shift, at random
   const GESTURE_GAP = 2500;            // ms of rest after a gesture before another
+  let clipEpoch = 0, loadEpoch = 0;
+  function stillFigure() {
+    clipEpoch++;
+    view.clip = view.file = view.once = "";
+    document.querySelector(".sam-figure")?.classList.remove("clips");
+    for (const v of document.querySelectorAll("video[data-sam-clip]")) {
+      v.onended = v.onerror = null;
+      v.pause(); v.classList.remove("on"); v.hidden = true;
+    }
+  }
   async function setClips(names, pose) {
+    const load = ++loadEpoch;
+    stillFigure();
     for (const url of Object.values(view.clips)) URL.revokeObjectURL(url);
     view.clips = {}; view.clip = ""; view.file = ""; view.pose = pose === "sit" ? "sit" : "stand"; view.once = "";
     for (const name of names || []) {
-      try { view.clips[name] = URL.createObjectURL(await (await call("GET", `/api/avatar/clips/${name}`)).blob()); } catch (error) { /* left out */ }
+      try {
+        const blob = await (await call("GET", `/api/avatar/clips/${name}`)).blob();
+        if (load !== loadEpoch) return;
+        view.clips[name] = URL.createObjectURL(blob);
+      } catch (error) { if (load !== loadEpoch) return; }
     }
     for (const video of document.querySelectorAll("video[data-sam-clip]")) { video.pause(); video.classList.remove("on"); video.hidden = true; video.removeAttribute("src"); }
     await loadMouths();
@@ -631,8 +649,8 @@ const AxiomSam = (() => {
     const working = name === "work";
     const file = working ? pickWork() : name;
     const url = view.body ? view.clips[file] : "";
-    if (figure) figure.classList.toggle("clips", Boolean(view.body && (restName() === "work" || view.clips[restName()])));
-    if (!url) return false;
+    if (!url) { stillFigure(); return false; }
+    const epoch = ++clipEpoch;
     view.clip = name; view.file = file;
     const [a, b] = document.querySelectorAll("video[data-sam-clip]");
     const next = a.classList.contains("on") ? b : a, last = next === a ? b : a;
@@ -640,17 +658,33 @@ const AxiomSam = (() => {
     next.onended = loop ? null : working
       ? () => { if (next.classList.contains("on") && view.clip === "work") { if (restName() === "work") show("work", false); else { scheduleShift(); show(restName(), true); } } }
       : () => { view.once = ""; view.gestureEnded = performance.now(); scheduleShift(); show(restName(), true); };
+    function failed() {
+      if (epoch !== clipEpoch) return;
+      delete view.clips[file];
+      URL.revokeObjectURL(url);
+      stillFigure();
+      if (view.body && (restName() === "work" || view.clips[restName()])) pickClip();
+    }
+    next.onerror = failed;
     next.src = url; next.loop = loop; next.hidden = false; next.currentTime = 0;
-    next.play().then(() => { next.classList.add("on"); last.classList.remove("on"); setTimeout(() => { if (!last.classList.contains("on")) { last.pause(); last.hidden = true; } }, 400); })
-      .catch(() => { view.once = ""; });
+    next.play().then(() => {
+      if (epoch !== clipEpoch || !view.body) return;
+      next.classList.add("on");
+      last.classList.remove("on");
+      figure?.classList.add("clips");
+      setTimeout(() => {
+        if (epoch === clipEpoch && !last.classList.contains("on")) { last.pause(); last.hidden = true; }
+      }, 400);
+    }).catch(failed);
     return true;
   }
   function pickClip() {
+    if(useSeated()){if(view.clip)stillFigure();return;}
     const figure = document.querySelector(".sam-figure");
-    if (!view.body) { view.clip = ""; view.file = ""; view.once = ""; if (figure) figure.classList.remove("clips"); return; }
+    if (!view.body) { if (view.clip || figure?.classList.contains("clips")) stillFigure(); return; }
     if (view.once) return;  // a gesture or shift is playing; it returns to rest itself
-    if (view.clip !== restName()) { scheduleShift(); show(restName(), true); }
-    else if (figure) figure.classList.toggle("clips", Boolean(view.clips[view.file || restName()]));
+    if (view.clip !== restName() && (restName() === "work" || view.clips[restName()] || view.clip)) { scheduleShift(); show(restName(), true); }
+
   }
   // One gesture for the piece that just started playing ("" = none: she keeps still).
   function gesture(name) {
@@ -693,10 +727,223 @@ const AxiomSam = (() => {
     const place = (tap) => ({ x: (left + tap.x * fit) * ratio, y: (top + tap.y * fit) * ratio });
     return { video, track, frame: Math.floor(video.currentTime * track.fps), place };
   }
+// Seated Sam. Arms, face and digits share one clock in seconds. Adapted from a contributed
+// review build; the poses and timings are original estimates, nothing from any game.
+function makeSortingScene(image,create,gaze){
+  const {min,max,sin,cos,exp,PI}=Math,tau=2*PI;
+  const sat=x=>min(1,max(0,x)),smooth=x=>{x=sat(x);return x*x*x*(10+x*(-15+6*x))},mix=(a,b,k)=>a+(b-a)*k;
+  const gate=(x,a,b)=>smooth((x-a)/(b-a)),bell=(x,w)=>exp(-x*x/(w*w));
+  function piece(points){
+    const c=create(1024,1536),g=c.getContext('2d');
+    g.beginPath();for(let j=0;j<points.length;j+=2)g.lineTo(points[j],points[j+1]);g.closePath();g.clip();g.drawImage(image,0,0,1024,1536);return c
+  }
+  const head=piece([260,0,750,0,730,288,554,272,527,290,500,285,472,264,260,310]);
+  const L=piece([18,161,210,171,206,472,221,510,212,545,186,568,23,511]);
+  const R=piece([814,285,1024,285,1024,589,746,628,707,587,728,550,798,447]);
+  const base=piece([275,320,471,260,515,281,553,256,710,308,739,533,760,569,723,617,691,580,656,568,690,811,840,1260,840,1536,185,1536,201,820,326,581,341,491,265,535,191,564,161,518,188,460,230,465]);
+  // Remove the original forearms along the inside of the elbow crease.
+  const g0=base.getContext('2d');
+  function trim(g,pts){g.save();g.globalCompositeOperation='destination-out';g.beginPath();for(let i=0;i<pts.length;i+=2)g.lineTo(pts[i],pts[i+1]);g.closePath();g.fill();g.restore()}
+  trim(g0,[0,0,248,0,233,445,193,500,159,546,0,578]);
+  trim(g0,[755,0,1024,0,1024,605,764,605,727,553,747,475]);
+  // Grounded legs, stool and overlapping hip seam.
+  const legs=piece([70,634,940,634,940,990,70,990]);
+  const torso=create(1024,1536);torso.getContext('2d').drawImage(base,0,0,1024,667,0,0,1024,667);
+  // Round off the joint ends, retaining the luminous centres.
+  function cap(c,x,y,r){const g=c.getContext('2d');g.save();g.beginPath();g.rect(x-r-9,y-1,2*r+18,r+25);g.arc(x,y,r,0,2*Math.PI);g.clip('evenodd');g.clearRect(x-r-9,y-1,2*r+18,r+25);g.restore()}
+  cap(R,741,575,37);cap(L,190,522,37);
+  const flare=create(128,128),hg=flare.getContext('2d'),gr=hg.createRadialGradient(64,64,0,64,64,64);
+  for(const [p,c] of [[0,'#cfffff'],[.06,'#51ecffcc'],[.27,'#139dff66'],[1,'#005eff00']])gr.addColorStop(p,c);
+  hg.fillStyle=gr;hg.fillRect(0,0,128,128);
+  const bits=[];
+  for(let n=0;n<2;n++)for(let k=0;k<2;k++){
+    const c=create(64,72),g=c.getContext('2d');g.textAlign='center';g.textBaseline='middle';g.font='bold 38px monospace';g.fillStyle=k?'#a7efff':'#519aff';g.shadowBlur=9;g.shadowColor=k?'#22dbff':'#106aff';g.fillText(String(n),32,36);bits.push(c)
+  }
+  const rotate=(x,y,a,px,py)=>[px+(x-px)*cos(a)-(y-py)*sin(a),py+(y-py)*cos(a)+(x-px)*sin(a)];
+  // Align the upward glance to the working face in a local coordinate system.
+  const patch=create(150,142),pg=patch.getContext('2d');
+  function facePixels(source,offset){pg.drawImage(source,445,142-offset,150,142,0,0,150,142);return pg.getImageData(0,0,150,142).data}
+  const down=facePixels(image,0),up=facePixels(gaze||image,9),facial=pg.createImageData(150,142);
+  function expression(direct,smile,raise,blink,focus){
+    const dst=facial.data;
+    for(let j=0;j<142;j++)for(let i=0;i<150;i++){
+      const x=i-74,y=j-58,eye=x<0?-32:30,dy=y+(x>0?3:-2);
+      let mask=1-gate((x/72)**2+((y-13)/69)**2,.59,1);
+      const orbit=bell(x-eye,20)*bell(dy,10),brow=bell(x-eye,24)*bell(dy+23,8);
+      let lift=raise*(x>0?4.4:2.7)*brow+2*smile*bell(Math.abs(x)-23,9)*bell(y-56,9);
+      const lid=blink*bell(x-eye,18)*bell(dy,9);
+      let v=j+lift+lid*(dy>=1?8:-10),u=i-orbit*focus*3;
+      let f=mix(direct,smile,gate(y,15,40));
+      const a=(max(0,min(141,Math.round(v)))*150+Math.round(u))*4;
+      const b=(max(0,min(141,Math.round(v+gate(y,20,48)*1.5)))*150+Math.round(u+gate(y,16,47)*-2))*4;
+      const d=(j*150+i)*4;
+      for(let c=0;c<3;c++)dst[d+c]=mix(down[a+c],up[b+c],f)*(1-.75*blink*bell(dy-2,1.8)*bell(x-eye,17));
+      dst[d+3]=255*mask
+    }
+    pg.putImageData(facial,0,0);
+  }
+  function scene(ctx,W,H,t,activity,clock,calm=false){
+    const s=min(W/1350,H/1030),ox=(W-1024*s)/2,oy=(H-945*s)/2;
+    ctx.save();ctx.setTransform(1,0,0,1,0,0);ctx.fillStyle='#010612';ctx.fillRect(0,0,W,H);ctx.setTransform(s,0,0,s,ox,oy);
+    const A=smooth(activity),time=calm?0:t,p=calm?1.6:clock%5.6;
+    // Anticipation, finger contact, sweep and release followed by a palm roll.
+    const key=(u,keys)=>{for(let j=1;j<keys.length;j++){let [l,x]=keys[j-1],[r,y]=keys[j];if(u<=r)return mix(x,y,gate(u,l,r))}return keys[keys.length-1][1]};
+    const reach=key(p,[[0,.12],[.43,.01],[1.03,.46],[1.21,.43],[1.77,.85],[2.13,.79],[2.78,.31],[3.3,.33],[3.7,.09],[4.15,.51],[4.37,.49],[5.05,.075],[5.6,.12]]);
+    const lift=key(p,[[0,.12],[.78,.26],[1.55,.15],[2.2,.82],[2.59,.72],[3.11,.98],[3.6,.33],[4.48,.55],[5.17,.09],[5.6,.12]]);
+    const breath=sin(time*1.55)*3.2,twist=sin(time*.91)*3.4+A*6*(lift-reach);
+    const left=mix(.85+.03*sin(time),reach,A),right=mix(.43+.024*sin(time*1.15),.31-.86*lift,A);
+    const handL=A*(-.11+.23*bell(p-1.04,.135)-.14*bell(p-1.87,.24)+.17*bell(p-4.13,.13));
+    const handR=A*(.33*lift-.23*bell(p-3.37,.31));
+    function tip(x,y,a,c,d,b,e,f){let v=rotate(x,y,b,e,f);v=rotate(...v,a,c,d);return [v[0]+twist,v[1]+breath]}
+    const l=tip(131,231+11*A*(1-bell(p-1.02,.26)-bell(p-4.12,.22)),left,190,522,handL,115,377),r=tip(908,381,right,741,575,handR,860,438);
+    r[1]-=42;l[1]-=8;
+    const pulse=bell(p-1.05,.15)+bell(p-4.14,.15);
+    function glow(x,y,r,a){ctx.globalAlpha=a;ctx.drawImage(flare,x-r,y-r,r*2,r*2);ctx.globalAlpha=1}
+    ctx.globalCompositeOperation='lighter';
+    for(let j=0;j<82;j++){
+      const x=512+640*sin(793*j+time*.017),y=(j*347+1560-time*7%1560)%1560;
+      glow(x,y,2+4*(j%5)/5,.35+.23*sin(j+time))
+    }
+    // Project particles on a tilted orbit. Each bit keeps its value throughout collection.
+    let dots=[];
+    if(A>.001)for(let i=0;i<314;i++){
+      let n=i%2,u=(i*.73205080757)%1,v=(i*.141421356)%1,a=i*2.39996+clock*(.61+.19*v),z=sin(a);
+      const spawn=gate(A,0,.32+.68*u),side=n?r:l;
+      const phase=p-.38*u,grab=gate(phase,.28,1.01)*(1-gate(phase,1.22,2.22)),sort=gate(phase,1.26,2.32)*(1-gate(phase,4.59,5.19));
+      let x=512+cos(a)*(468+152*v),y=473+z*204+cos(2*a+.8)*87+(u-.5)*272;
+      const rail=sin(i*11.4+clock*1.6)*22;
+      if(i<236){
+        let h=grab*(n?.43:.95),f=i*2.39996+clock*2.3;
+        x=mix(x,l[0]+cos(f)*78*v,h);y=mix(y,l[1]+sin(f)*77*v,h);
+        const fly=sin(sort*PI);
+        x=mix(x,side[0]+cos(f)*(25+110*Math.sqrt(u)),sort);
+        y=mix(y,side[1]+sin(f)*(20+86*Math.sqrt(u))+rail,sort)+fly*(n?180:-92);
+        z=mix(z,cos(f),sort)
+      }
+      x=mix(512+(x-512)*1.3,x,spawn);y+=175*(1-spawn);
+      const mask=gate(Math.hypot((x-506)/205,(y-165)/191),.83,1.28);
+      const opacity=spawn*mask*(.59+.29*z+.09*sort)*(.65+.35*u);
+      const size=(28+21*(z+1)/2+13*u)*(1-.25*sort);
+      if(opacity>.012)dots.push({x,y,z,size,n,opacity})
+    }
+    function draw(front){for(const d of dots){if((d.z>=0)!==front)continue;ctx.globalAlpha=d.opacity;ctx.drawImage(bits[d.n*2+d.n],d.x-d.size/2,d.y-d.size*.56,d.size,d.size*1.12)}ctx.globalAlpha=1}
+    draw(false);
+    ctx.globalCompositeOperation='lighten';ctx.drawImage(legs,70,634,870,339,70,634,870,339);
+    ctx.save();ctx.translate(twist,breath);ctx.drawImage(torso,130,236,660,431,130,236,660,431);
+    const look=key(p,[[0,-.05],[.45,-.12],[1.42,-.09],[2.12,.102],[3.15,.07],[3.73,-.09],[4.42,-.04],[5.1,.02],[5.6,-.05]]);
+    ctx.save();ctx.translate(512,279);ctx.rotate(.019*sin(time*1.5)+A*look);ctx.translate(-512,-279+3*sin(time*2.3));ctx.drawImage(head,270,0,450,310,270,0,450,310);
+    const glance=gate(p,3.18,3.38)*(1-gate(p,3.88,4.04));
+    const direct=max(1-gate(A,.10,.44),glance*A);
+    const smile=max(1-gate(A,0,.27),A*gate(p,3.34,3.63)*(1-gate(p,3.89,4.21)));
+    const raise=A*gate(p,3.14,3.38)*(1-gate(p,3.5,3.81));
+    const blink=calm?0:max(bell(time%4.91-2.64,.061),A*bell(p-3.27,.062),A*bell(p-3.97,.06));
+    expression(direct,smile,raise,blink,A*(1-direct)*Math.tanh(16*look));
+    ctx.globalCompositeOperation="source-over";ctx.drawImage(patch,445,142);ctx.globalCompositeOperation="lighten";ctx.restore();
+    function arm(img,a,c,d,b,e,f,leftSide){
+      ctx.save();ctx.translate(c,d);ctx.rotate(a);ctx.translate(-c,-d);
+      // Wrist flexes after the elbow. Overlap keeps the joint closed.
+      const start=leftSide?0:700;ctx.drawImage(img,start,f-7,300,220,start,f-7,300,220);
+      ctx.translate(e,f);ctx.rotate(b);ctx.translate(-e,-f);
+      if(leftSide){
+        const flex=1-.19*A*(1-bell(p-1.02,.26)-bell(p-4.12,.22));
+        ctx.drawImage(img,0,0,234,292,0,292*(1-flex),234,292*flex);
+        ctx.drawImage(img,0,290,234,f-281,0,290,234,f-281);
+      }else ctx.drawImage(img,700,290,320,f-281,700,290,320,f-281);
+      ctx.restore()
+    }
+    arm(L,left,190,522,handL,115,377,true);arm(R,right,741,575,handR,860,438,false);
+    for(const [x,y] of [[190,522],[741,575]]){
+      const joint=ctx.createRadialGradient(x,y,0,x,y,38);joint.addColorStop(0,"#b0faff");joint.addColorStop(.34,"#045483");joint.addColorStop(.84,"#053d71");joint.addColorStop(.98,"#309bc9");joint.addColorStop(1,"#0b5483");ctx.fillStyle=joint;ctx.beginPath();ctx.arc(x,y,37,0,tau);ctx.fill();ctx.lineWidth=1.6;ctx.strokeStyle='#64cdff88';ctx.beginPath();ctx.arc(x,y,24,0,tau);ctx.stroke();
+      glow(x,y,40,.54)
+    }
+    ctx.restore();
+    ctx.globalCompositeOperation='lighter';
+    glow(518+twist,437+breath,98,.23+.22*A+.11*sin(time*3));
+    if(A>.001){
+      for(const [x,y] of [l,r])glow(x,y,112,A*(.45+.46*pulse));
+      for(const start of [1.03,4.13]){
+        let k=(p-start)/.7;
+        if(k>=0&&k<1){ctx.strokeStyle='rgba(136,235,255,'+(A*(1-k))+')';ctx.lineWidth=2.7;ctx.beginPath();ctx.arc(...l,12+125*k,0,tau);ctx.stroke()}
+      }
+      draw(true)
+    }
+    ctx.restore()
+    const angle=.019*sin(time*1.5)+A*look;
+    // Her mouth on this picture, measured on the ROG against the live lips: 4.5 px higher and
+    // 10% narrower looking down at her hands than looking at you.
+    const down=1-direct;
+    const lip=rotate(522,259-4.5*down+3*sin(time*2.3),angle,512,279);
+    // Fifth number: how far up the lip patch may reach (see reachUp), tuned on the ROG so no
+    // dark smudge shows under her nose when her mouth opens.
+    return [ox+s*(lip[0]+twist),oy+s*(lip[1]+breath),50*s*(1-.1*down),angle*180/PI-4,.32-.03*down];
+  }
+  return scene
+}
+
+  // Live seated Sam, drawn from the sitting picture (Settings > Avatar) instead of a clip.
+  // "picture" looks at the person; "working" (optional) is the same picture looking down at
+  // her hands, used while she works. The cut lines in makeSortingScene fit a 1024 x 1536
+  // cross-legged picture; any other size keeps the sitting clip or still.
+  const SEAT_GAIN = [1.2, 1, 1];
+  const seated = {run:null, ticket:0, layer:null, at:null, last:0, time:0, task:0, level:0};
+  function useSeated() { return !!(view.body && view.pose==="sit" && seated.run); }
+  function loadImage(url) {
+    return new Promise((ok) => {
+      if (!url || !url.startsWith("data:image/")) { ok(null); return; }
+      const im = new Image();
+      im.onload = () => ok(im.naturalWidth === 1024 && im.naturalHeight === 1536 ? im : null);
+      im.onerror = () => ok(null);
+      im.src = url;
+    });
+  }
+  async function setSeat(picture, working) {
+    const ticket = ++seated.ticket;
+    seated.run = null; seated.at = null; seated.level = 0; seated.task = 0;
+    if (seated.layer) seated.layer.hidden = true;
+    const [direct, down] = await Promise.all([loadImage(picture), loadImage(working)]);
+    if (ticket !== seated.ticket || !direct) { pickClip(); return false; }
+    try {
+      seated.run = makeSortingScene(down || direct, (w, h) => { const c = document.createElement("canvas"); c.width = w; c.height = h; return c; }, direct);
+    } catch (error) { seated.run = null; }
+    if (useSeated()) stillFigure(); else pickClip();
+    return Boolean(seated.run);
+  }
+  function drawSeat(now,canvas,on){
+    if(!useSeated()){
+      if(seated.layer&&!seated.layer.hidden){seated.layer.hidden=true;seated.at=null;seated.level=0;seated.task=0}
+      return false;
+    }
+    if(!seated.layer){
+      const node=document.createElement("canvas");
+      // Under her live mouth (.sam-mouth, z-index 1, comes after it in the page), over the still.
+      node.className="sam-work";node.style.zIndex="1";node.setAttribute("aria-hidden","true");node.hidden=true;
+      canvas.parentNode.insertBefore(node,canvas.parentNode.querySelector(".sam-mouth")||canvas);seated.layer=node;
+    }
+    const layer=seated.layer;
+    canvas.hidden=true;clusterAlpha=0;
+    if(document.hidden||now-seated.last<(on||seated.level>0?33:65))return true;
+    const box=canvas.parentNode.getBoundingClientRect(),dpr=Math.min(2,window.devicePixelRatio||1);
+    if(!box.width||!box.height)return true;
+    const w=Math.round(box.width*dpr),h=Math.round(box.height*dpr);
+    if(layer.width!==w||layer.height!==h){layer.width=w;layer.height=h}
+    const dt=Math.min(.09,(now-seated.last)/1000);
+    seated.time+=dt;seated.last=now;
+    const calm=matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if(!seated.level)seated.task=0;
+    seated.level=calm?Number(on):Math.max(0,Math.min(1,seated.level+(on?dt*1.2:-dt*1.7)));
+    if(seated.level)seated.task+=dt;
+    try{
+      seated.at=seated.run(layer.getContext("2d"),w,h,seated.time,seated.level,seated.task,calm);
+      layer.hidden=false;
+    }catch(e){seated.run=null;layer.hidden=true;seated.at=null;pickClip();return false}
+    return true;
+  }
+
   function drawCluster(now) {
     const canvas = document.querySelector("canvas[data-sam-work]");
     if (!canvas) return;
     const on = view.body && workingNow() && !document.body.classList.contains("sam-speaking") && !document.hidden;
+    if(drawSeat(now,canvas,on))return;
     clusterAlpha = Math.max(0, Math.min(1, clusterAlpha + (on ? 0.08 : -0.12)));
     if (clusterAlpha === 0) { if (!canvas.hidden) { canvas.hidden = true; canvas.width = canvas.height = 0; ripples = []; } return; }
     if (now - clusterAt < 33) return;  // about 30 frames a second is plenty
@@ -759,6 +1006,7 @@ const AxiomSam = (() => {
 
   // Now and then, while she is resting and not talking, she shifts her posture.
   setInterval(() => {
+    if (useSeated()) return;
     if (view.body && !view.once && view.clip && view.clip !== restName()) { pickClip(); return; }  // started or stopped working
     if (!view.body || view.once || document.hidden || document.body.classList.contains("sam-speaking")) return;
     if (view.clip !== restName() || restName() === "work" || performance.now() < (view.shiftAt || Infinity)) return;  // no shift mid-move
@@ -791,5 +1039,5 @@ const AxiomSam = (() => {
     refresh();
   }
 
-  return { waking, stats: () => ({ ...view.stats }), report: () => view.session && report(view.session), mount, refresh, beginReply, nextPiece, endReply, cancel, ready, follow, caption, setMode, react, live, hide, setFigure, setClips, gesture, workingWhen, body: () => view.body, clip: () => view.clip, file: () => view.file };
+  return { waking, stats: () => ({ ...view.stats }), report: () => view.session && report(view.session), mount, refresh, beginReply, nextPiece, endReply, cancel, ready, follow, caption, setMode, react, live, hide, setFigure, setSeat, seated: () => useSeated(), setClips, gesture, workingWhen, body: () => view.body, clip: () => view.clip, file: () => view.file };
 })();

@@ -1,7 +1,9 @@
 """The avatar pictures: images the user chose, kept in the app's data folder.
 
-Two slots: "picture" (her face, looking straight ahead) and "fullbody" (all of her, shown
-when the Sam panel is switched to full body).
+Slots: "picture" (her face, looking straight ahead), "fullbody" (all of her, shown when the
+Sam panel is switched to full body), and "sitting" plus "sitting-work" (her cross-legged
+picture looking at you, and the same picture looking down at her hands: the sitting pose is
+drawn live from these, see sam.js makeSortingScene).
 
 The picture is never part of the app's code (the repository is public), it stays on this
 computer. Only PNG, JPEG and WebP files up to 8 MB are taken, checked by their first bytes,
@@ -16,7 +18,7 @@ from pathlib import Path
 
 MAX_PICTURE_BYTES = 8 * 1024 * 1024
 KINDS = {"png": "image/png", "jpg": "image/jpeg", "webp": "image/webp"}
-SLOTS = ("picture", "fullbody")
+SLOTS = ("picture", "fullbody", "sitting", "sitting-work")
 # Full-body motion clips, made once on this computer: standing and sitting loops, a
 # posture shuffle for each (played now and then while she waits), working at a
 # holographic screen (while she looks things up: up to four different moves, picked at

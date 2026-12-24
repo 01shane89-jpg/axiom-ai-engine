@@ -82,6 +82,41 @@ def to_16k(samples, rate: int, frames: int):
     return np.pad(samples, (0, max(0, want - len(samples))))[:want]
 
 
+
+# The runtime's queues between its stages, first to last (StreamSDK in stream_pipeline_online.py).
+STAGE_QUEUES = ("audio2motion_queue", "motion_stitch_queue", "warp_f3d_queue", "decode_f3d_queue", "putback_queue", "writer_queue")
+
+
+def stop_talking(sam) -> None:
+    """Stop her reply, and keep emptying the runtime's queues until its stages have ended.
+
+    The queues hold 100 items. In a long reply one fills up; on stop the stage that empties it
+    quits first, and the stage filling it would wait forever in put(). sam.close() then never
+    returns, and her face stays frozen while it still says it is ready. Runtimes without
+    these queues or threads are only cancelled, as before."""
+    sdk = getattr(sam, "sdk", None)
+    # Taken now: the next reply gets new queues and threads, and those must be left alone.
+    queues = [q for q in (getattr(sdk, name, None) for name in STAGE_QUEUES) if hasattr(q, "get_nowait")]
+    stages = [t for t in (getattr(sdk, "thread_list", None) or []) if hasattr(t, "is_alive")]
+    sam.cancel()
+    if not queues or not stages:
+        return
+
+    def empty() -> None:
+        while True:
+            running = any(stage.is_alive() for stage in stages)
+            for waiting in queues:
+                try:
+                    while True:
+                        waiting.get_nowait()
+                except queue.Empty:
+                    pass
+            if not running:  # emptied once more after the last stage ended
+                return
+            time.sleep(0.02)
+
+    threading.Thread(target=empty, name="stop-talking", daemon=True).start()
+
 def main(live_dir: str) -> int:
     pipe = Pipe()
     sys.path.insert(0, live_dir)
@@ -121,7 +156,7 @@ def main(live_dir: str) -> int:
     def reset() -> None:
         try:
             if sam.open:
-                sam.cancel()
+                stop_talking(sam)
                 sam.close()
             sam.prepare()
         except Exception:  # noqa: BLE001
@@ -188,7 +223,7 @@ def main(live_dir: str) -> int:
                 state["cancel"].set()
                 try:
                     if sam.open:
-                        sam.cancel()
+                        stop_talking(sam)
                 except Exception:  # noqa: BLE001
                     traceback.print_exc()
                 work.put(("F", b""))
