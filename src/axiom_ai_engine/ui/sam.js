@@ -235,7 +235,7 @@ const AxiomSam = (() => {
     if (video && mouths?.clips?.[view.file]) {
       const track = mouths.clips[view.file];
       const index = Math.min(track.frames.length - 1, Math.max(0, Math.floor(video.currentTime * track.fps)));
-      return { at: track.frames[index], element: video, width: video.videoWidth, height: video.videoHeight };
+      return { at: track.frames[index], gain: track.gain, element: video, width: video.videoWidth, height: video.videoHeight };
     }
     const figure = document.querySelector(".sam-figure");
     const img = document.querySelector("img[data-sam-figure]");
@@ -246,17 +246,29 @@ const AxiomSam = (() => {
   }
   // Solid and faded reach of the lip patch, in mouth widths: up stays below her nose (0.22 at the lowest).
   const PATCH = { side: 0.92, up: 0.40, down: 0.68, solidSide: 0.66, solidUp: 0.24, solidDown: 0.50 };
-  const mask = { canvas: null, w: 0, h: 0 };
-  // Alpha mask: solid inside the inner half-ellipses, smooth fade to zero at the outer ones. Built once per size.
-  function patchMask(w, h) {
-    if (mask.canvas && mask.w === w && mask.h === h) return mask.canvas;
+  // With the clip's nose height per frame (5th number of a track frame, in mouth widths),
+  // the patch stops just under her nose in that frame instead: gone 0.02 below it, solid
+  // to 0.07 below that, never higher than the fixed reach. Her nose then stays clean even
+  // when she nods, without letting the clip's own smile show at a fixed lower height.
+  const NOSE_GAP = 0.02, NOSE_FADE = 0.07;
+  function reachUp(nose) {
+    if (!(nose > 0)) return { up: PATCH.up, solidUp: PATCH.solidUp };
+    const up = Math.max(0.12, Math.min(PATCH.up, nose - NOSE_GAP));
+    return { up, solidUp: Math.max(0.05, Math.min(PATCH.solidUp, up - NOSE_FADE)) };
+  }
+  const mask = { canvas: null, key: "" };
+  // Alpha mask: solid inside the inner half-ellipses, smooth fade to zero at the outer ones.
+  // Built once per size and reach (in steps of 0.01 mouth width).
+  function patchMask(w, h, reach) {
+    const key = `${w}x${h}:${reach.up.toFixed(2)}:${reach.solidUp.toFixed(2)}`;
+    if (mask.canvas && mask.key === key) return mask.canvas;
     const canvas = mask.canvas || document.createElement("canvas");
     canvas.width = w; canvas.height = h;
     const ctx = canvas.getContext("2d"), image = ctx.createImageData(w, h), data = image.data;
     const unit = w / (PATCH.side * 2), cx = w / 2, cy = unit * PATCH.up;
     for (let j = 0; j < h; j += 1) {
       const dy = (j + 0.5 - cy) / unit, above = dy < 0;
-      const inY = above ? PATCH.solidUp : PATCH.solidDown, outY = above ? PATCH.up : PATCH.down;
+      const inY = above ? reach.solidUp : PATCH.solidDown, outY = above ? reach.up : PATCH.down;
       for (let i = 0; i < w; i += 1) {
         const dx = (i + 0.5 - cx) / unit;
         const dIn = Math.hypot(dx / PATCH.solidSide, dy / inY), dOut = Math.hypot(dx / PATCH.side, dy / outY);
@@ -270,7 +282,7 @@ const AxiomSam = (() => {
       }
     }
     ctx.putImageData(image, 0, 0);
-    Object.assign(mask, { canvas, w, h });
+    Object.assign(mask, { canvas, key });
     return canvas;
   }
   function drawMouth() {
@@ -290,7 +302,7 @@ const AxiomSam = (() => {
     const shown = target.element.getBoundingClientRect();
     const fit = Math.min(shown.width / target.width, shown.height / target.height);
     const left = shown.left - box.left + (shown.width - target.width * fit) / 2, top = shown.top - box.top;
-    const [cx, cy, mw, angle] = target.at;
+    const [cx, cy, mw, angle, nose] = target.at;
     const x = (left + cx * fit) * ratio, y = (top + cy * fit) * ratio, size = mw * fit * ratio;
     if (size < 4) return;
     // The same area on her live face: the frame covers view.box of her still picture.
@@ -308,8 +320,15 @@ const AxiomSam = (() => {
     try {
       fctx.drawImage(frame, (hx - srcW / 2 - x0) * sx, (hy - hw * up - y0) * sy, srcW * sx, srcH * sy, 0, 0, outW, outH);
     } catch (error) { return; }
+    // Per-clip colour match (red, green, blue gains), so the skin around her lips doesn't look grey.
+    const gain = target.gain;
+    if (gain) {
+      const image = fctx.getImageData(0, 0, outW, outH), data = image.data;
+      for (let k = 0; k < data.length; k += 4) { data[k] *= gain[0]; data[k + 1] *= gain[1]; data[k + 2] *= gain[2]; }
+      fctx.putImageData(image, 0, 0);
+    }
     fctx.globalCompositeOperation = "destination-in";
-    fctx.drawImage(patchMask(outW, outH), 0, 0);
+    fctx.drawImage(patchMask(outW, outH, reachUp(nose)), 0, 0);
     ctx.save();
     // Turn by the clip's head roll less the still's own roll, so her lips sit level.
     ctx.translate(x, y); ctx.rotate((((angle || 0) - headAngle) * Math.PI) / 180);
@@ -638,7 +657,9 @@ const AxiomSam = (() => {
     if (view.body && view.clip === "work") pickClip();  // the answer has started: stop working
     if (!view.body || view.pose !== "stand" || view.once || !name) return;
     if (performance.now() - (view.gestureEnded || 0) < GESTURE_GAP) return;
-    const clip = view.clips[name] ? name : (name === "explain" && view.clips.talk ? "talk" : "");
+    // Without its own clip, a list is explained with the hands; explaining falls back to talking.
+    const wanted = name === "count" && !view.clips.count ? "explain" : name;
+    const clip = view.clips[wanted] ? wanted : (wanted === "explain" && view.clips.talk ? "talk" : "");
     if (clip && show(clip, false)) view.once = clip;
   }
   // While she works: a cluster of ones and zeros turning around her upper body, with a
@@ -652,6 +673,14 @@ const AxiomSam = (() => {
   });
   let clusterAt = 0, clusterAlpha = 0, ripples = [], nextRipple = 0;
   const tapState = { video: null, file: "", frame: -1 };
+  // Her chin on the cluster canvas in the clip on show: a little below her mouth.
+  function clipChin(box, ratio) {
+    const video = clipShown(), track = video ? mouths?.clips?.[view.file] : null;
+    if (!track) return null;
+    const [, my, mw] = track.frames[Math.min(track.frames.length - 1, Math.max(0, Math.floor(video.currentTime * track.fps)))];
+    const shown = video.getBoundingClientRect(), fit = Math.min(shown.width / video.videoWidth, shown.height / video.videoHeight);
+    return { y: (shown.top - box.top + (my + mw * 0.7) * fit) * ratio, fade: mw * fit * ratio };
+  }
   // The working clip on show and its tap points, placed on the cluster canvas (object-fit
   // contain, top aligned, as the clips are drawn).
   function clipTaps(box, ratio) {
@@ -690,6 +719,8 @@ const AxiomSam = (() => {
       cy = spots.reduce((sum, spot) => sum + spot.y, 0) / spots.length;
     }
     const rx = w * 0.42, ry = h * 0.14, size = Math.max(8, Math.round(w / 34));
+    // Keep the digits off her face: they fade out above her chin (from the clip's mouth track).
+    const chin = clipChin(box, ratio);
     ctx.font = `${size}px ui-monospace, Consolas, monospace`;
     ctx.textAlign = "center"; ctx.textBaseline = "middle";
     const turn = t * 0.5, tilt = 0.35, ct = Math.cos(turn), st = Math.sin(turn), cl = Math.cos(tilt), sl = Math.sin(tilt);
@@ -716,7 +747,9 @@ const AxiomSam = (() => {
         glow = Math.max(glow, ring); px += (dx / dist) * ring * size; py += (dy / dist) * ring * size;
       }
       const depth = (z + 1) / 2;  // 0 behind her, 1 in front
-      ctx.globalAlpha = clusterAlpha * (0.18 + 0.6 * depth + 0.4 * glow);
+      const clear = chin ? Math.max(0, Math.min(1, (py - chin.y) / chin.fade)) : 1;
+      if (clear === 0) continue;
+      ctx.globalAlpha = clusterAlpha * clear * (0.18 + 0.6 * depth + 0.4 * glow);
       ctx.fillStyle = glow > 0.3 ? "#E6F7FF" : "#7CC3EE";
       ctx.fillText(Math.floor(t * 3 + p.flip) % 7 === 0 ? (p.d === "1" ? "0" : "1") : p.d, px, py);
     }
@@ -728,7 +761,7 @@ const AxiomSam = (() => {
   setInterval(() => {
     if (view.body && !view.once && view.clip && view.clip !== restName()) { pickClip(); return; }  // started or stopped working
     if (!view.body || view.once || document.hidden || document.body.classList.contains("sam-speaking")) return;
-    if (view.clip !== restName() || performance.now() < (view.shiftAt || Infinity)) return;
+    if (view.clip !== restName() || restName() === "work" || performance.now() < (view.shiftAt || Infinity)) return;  // no shift mid-move
     const shift = view.pose === "sit" ? "sit-shift" : "shift";
     if (view.clips[shift] && show(shift, false)) view.once = shift; else scheduleShift();
   }, 250);

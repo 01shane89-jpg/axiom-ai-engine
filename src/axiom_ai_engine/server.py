@@ -1504,10 +1504,12 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
                 keep, again = settle_language(held, result.get("language"), result.get("language_p"), float(result.get("seconds") or 0))
                 if again:
                     result = {**services.stt.transcribe(audio, settings, prompt=hints, language=keep), "reheard": True}
-                if keep:
-                    services.spoken_language[chat] = keep
-                confident = again or (result.get("language_p") or 0) >= SURE_LANGUAGE
-                services.turn_language[chat] = result.get("language") if confident else None
+                # "aside" is a word said over her: heard in the chat's language, but no turn of its own.
+                if query.get("aside") != ["1"]:
+                    if keep:
+                        services.spoken_language[chat] = keep
+                    confident = again or (result.get("language_p") or 0) >= SURE_LANGUAGE
+                    services.turn_language[chat] = result.get("language") if confident else None
         except VoiceError as error:
             raise ApiError(400, str(error)) from error
         # Only sizes go in the log: never the recording, never the words.
