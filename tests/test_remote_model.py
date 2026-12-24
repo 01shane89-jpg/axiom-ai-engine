@@ -334,6 +334,45 @@ def test_a_drop_mid_call_waits_for_this_computer_to_reload(home):
     assert client.chat([{"role": "user", "content": "hi"}])["content"] == "answered here after the reload"
 
 
+def _watcher(url, home):
+    return RemoteModel(lambda: {"remote_model_url": url}, ModelKey(home))
+
+
+def test_link_check_says_connected_when_the_model_answers(keyed_server, home):
+    result = _watcher(keyed_server, home).diagnose(cable=lambda host: None)
+    assert result["connected"] and "qwen3.5-9b" in result["summary"]
+    assert [step["step"] for step in result["steps"]] == ["route", "cable", "port", "model"]
+
+
+def test_link_check_tells_a_stopped_server_from_an_away_computer(home, monkeypatch):
+    # Today's case: the Nitro was on the cable but its model server had stopped, so the port gave no answer at all.
+    watcher = _watcher(NITRO, home)
+    monkeypatch.setattr(remote_module, "own_address_for", lambda host: "192.168.77.1")
+    monkeypatch.setattr(remote_module, "connect", lambda host, port, seconds=1.5: ("timeout", 1500))
+    there = watcher.diagnose(cable=lambda host: True)
+    assert not there["connected"] and "model server has stopped" in there["summary"] and watcher.state == "down"
+    away = watcher.diagnose(cable=lambda host: False)
+    assert "asleep, off, or the cable is out" in away["summary"]
+    monkeypatch.setattr(remote_module, "connect", lambda host, port, seconds=1.5: ("refused", 3))
+    assert "not running" in watcher.diagnose(cable=lambda host: True)["summary"]
+    monkeypatch.setattr(remote_module, "own_address_for", lambda host: "")
+    assert "No network route" in watcher.diagnose(cable=lambda host: True)["summary"]
+
+
+def test_link_check_when_nothing_is_set_up(home):
+    result = RemoteModel(lambda: {}, ModelKey(home)).diagnose()
+    assert not result["connected"] and "No other computer" in result["summary"]
+
+
+def test_sam_can_run_the_link_check(home, keyed_server):
+    services = Services(home)
+    services.settings.load = lambda: {**services.settings.__class__.load(services.settings), "remote_model_url": keyed_server}
+    report = services.system_report("other_computer")
+    assert "summary" in report and "steps" in report
+    team = services.make_team(ScriptedClient([answer("ok")]), services.settings.load(), None)
+    assert team.system is not None
+
+
 def test_nothing_of_a_private_chat_goes_to_the_other_computer(home, monkeypatch):
     """Every way the app has of sending a saved chat to a model: the microphone's warm-up,
     a typed message, a spoken one."""

@@ -95,6 +95,7 @@
         <span id="safe-pill" class="pill safe" hidden title="Sam is in kids' safe mode">Safe mode</span>
         <button id="guard-toggle" class="ghost" type="button" hidden>Unlock</button>
         <span id="engine-status" class="pill" role="status">Engine stopped</span>
+        <button id="remote-check" class="ghost" type="button" hidden title="Check the other computer now: cable, model server, model and key">Check Nitro link</button>
         <button id="engine-toggle" class="primary" type="button">Start engine</button>
       </div>
     </header>
@@ -227,6 +228,8 @@
       </label>
       <label class="check"><input id="remote_frees_gpu" type="checkbox"> While it answers, unload this computer's chat model to free the graphics card (it reloads by itself when the other computer is away)</label>
       <p id="remote-status" class="hint" role="status"></p>
+      <p><button id="remote-check-settings" type="button" class="ghost">Check the link now</button></p>
+      <ul id="remote-steps" class="hint" hidden></ul>
     </section>
     <section class="card" id="share-card">
       <h3>Same on all your computers</h3>
