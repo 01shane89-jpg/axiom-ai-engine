@@ -211,10 +211,17 @@ class ArtifactStore:
                 continue
         return sorted(items, key=lambda item: item["versions"][-1]["at"], reverse=True)
 
-    def _add_version(self, chat: str, item: dict[str, Any], content: str, by: str, note: str = "") -> dict[str, Any]:
+    def _add_version(self, chat: str, item: dict[str, Any], content: str, by: str, note: str = "", turn: str = "") -> dict[str, Any]:
+        # One request is one version, however many steps it took: going back a version undoes what was asked.
+        if turn and item["versions"] and item["versions"][-1].get("turn") == turn:
+            item["versions"][-1].update(at=datetime.now(timezone.utc).isoformat(), content=content)
+            atomic_write_json(self._folder(chat) / f"{item['id']}.json", item)
+            return item
         version = {"n": item["versions"][-1]["n"] + 1 if item["versions"] else 1, "at": datetime.now(timezone.utc).isoformat(), "by": by, "content": content}
         if note:
             version["note"] = note
+        if turn:
+            version["turn"] = turn
         item["versions"] = [*item["versions"], version][-MAX_VERSIONS:]
         atomic_write_json(self._folder(chat) / f"{item['id']}.json", item)
         return item
@@ -223,7 +230,7 @@ class ArtifactStore:
     def about(item: dict[str, Any]) -> dict[str, Any]:
         """One artifact without its contents."""
         return {"id": item["id"], "title": item["title"], "kind": item["kind"], "version": item["versions"][-1]["n"], "chars": len(item["versions"][-1]["content"]),
-                "versions": [{key: value for key, value in version.items() if key != "content"} for version in item["versions"]]}
+                "versions": [{key: value for key, value in version.items() if key not in ("content", "turn")} for version in item["versions"]]}
 
     def list(self, chat: str) -> list[dict[str, Any]]:
         """This chat's artifacts, the one changed last first."""
@@ -237,7 +244,7 @@ class ArtifactStore:
             raise KeyError("That version is no longer kept.")
         return self.about(item), version
 
-    def make(self, chat: str, title: Any, kind: Any, content: Any) -> dict[str, Any]:
+    def make(self, chat: str, title: Any, kind: Any, content: Any, turn: str = "") -> dict[str, Any]:
         kind = str(kind or "page").lower()
         if kind not in KINDS:
             raise ArtifactError("kind is page, document or chart.")
@@ -252,7 +259,7 @@ class ArtifactStore:
                     raise ArtifactError("This chat has as many artifacts as it can hold. Start a new chat.")
                 number = max((int(item["id"][1:]) for item in items), default=0) + 1
                 same = {"id": f"a{number}", "title": title, "kind": kind, "versions": []}
-            return self.about(self._add_version(chat, same, content, "assistant"))
+            return self.about(self._add_version(chat, same, content, "assistant", turn=turn))
 
     def find(self, chat: str, artifact_id: Any = "") -> dict[str, Any]:
         """By id; with none given, the one changed last."""
@@ -265,7 +272,7 @@ class ArtifactStore:
             raise ArtifactError(f"No artifact '{wanted[:40]}' in this chat. There is: " + ", ".join(f"{item['id']} ({item['title']})" for item in items[:8]) + ".")
         return found
 
-    def change(self, chat: str, artifact_id: Any, old_text: str, new_text: str) -> tuple[dict[str, Any], str]:
+    def change(self, chat: str, artifact_id: Any, old_text: str, new_text: str, turn: str = "") -> tuple[dict[str, Any], str]:
         """Replace one exact piece of text; with no old_text, add to the end."""
         with self._lock:
             item = self.find(chat, artifact_id)
@@ -291,7 +298,7 @@ class ArtifactStore:
                 updated = text.replace(old_text, new_text, 1)
             if updated == text:
                 raise ArtifactError("Nothing would change: old_text and new_text are the same.")
-            return self.about(self._add_version(chat, item, _checked(item["kind"], updated), "assistant")), note
+            return self.about(self._add_version(chat, item, _checked(item["kind"], updated), "assistant", turn=turn)), note
 
     def restore(self, chat: str, artifact_id: str, number: int) -> dict[str, Any]:
         """Make an older version the newest again."""
@@ -715,6 +722,7 @@ class ChatArtifacts:
     def __init__(self, store: ArtifactStore, chat: str) -> None:
         self.store = store
         self.chat = chat
+        self.turn = secrets.token_hex(8)
 
     def call(self, name: str, args: dict[str, Any], read_limit: int) -> tuple[dict[str, Any], str, dict[str, Any] | None]:
         """(answer for the model, line for the person, what to show beside the chat)."""
@@ -735,9 +743,9 @@ class ChatArtifacts:
         if name == "make_artifact":
             kind = str(args.get("kind") or ("chart" if args.get("chart") else "page")).lower()
             content = args.get("chart") or args.get("content") if kind == "chart" else args.get("content")
-            about = self.store.make(self.chat, args.get("title"), kind, content)
+            about = self.store.make(self.chat, args.get("title"), kind, content, self.turn)
         else:
-            about, note = self.store.change(self.chat, args.get("id"), str(args.get("old_text") or ""), str(args.get("new_text") or ""))
+            about, note = self.store.change(self.chat, args.get("id"), str(args.get("old_text") or ""), str(args.get("new_text") or ""), self.turn)
         number = about["version"]
         answer = {"id": about["id"], "version": number, "shown": "It is beside the chat now. Say in a sentence what it is; do not repeat its content."}
         if note:
@@ -746,5 +754,5 @@ class ChatArtifacts:
             blocked = outside_links(self.store.get(self.chat, about["id"])[1]["content"])
             if blocked:
                 answer["problem"] = "These can't load, because the page has no internet: " + ", ".join(blocked) + ". Put what the page needs inside it with change_artifact."
-        verb = "Made" if number == 1 else "Changed"
+        verb = "Made" if number == 1 and name == "make_artifact" else "Changed"
         return answer, f"{verb} the {about['kind']} “{about['title']}”" + (f" (version {number})" if number > 1 else ""), {"id": about["id"], "title": about["title"], "artifact_kind": about["kind"], "version": number}

@@ -115,7 +115,7 @@ Set it up once in **Settings > Voice**:
 ## Pages, charts and documents beside the chat
 
 Ask for a page, a chart or a document ("make a page that adds up my trip costs", "chart these
-numbers", "write this up as a one-page plan") and it opens beside the chat. Ask for changes in the chat. Every change is a new
+numbers", "write this up as a one-page plan") and it opens beside the chat. Ask for changes in the chat. Each request is one new
 version, the arrows go back, and **Use this version** makes an older one the newest again. **Source**
 shows what was written, and **Save** puts a copy in the "AI drafts" of one of your Draft or Code folders,
 never over another file.

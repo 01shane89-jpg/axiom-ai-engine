@@ -43,9 +43,20 @@ def test_the_lead_makes_changes_and_reads(parts, store):
     ])
     assert run.final == "Done."
     shown = [event for event in run.events if event["type"] == "artifact"]
-    assert [(event["id"], event["version"], event["artifact_kind"]) for event in shown] == [("a1", 1, "page"), ("a1", 2, "page")]
-    assert store.get(CHAT, "a1")[1]["content"] == "<h1>Two</h1>" and store.get(CHAT, "a1", 1)[1]["content"] == "<h1>One</h1>"
+    assert [(event["id"], event["version"], event["artifact_kind"]) for event in shown] == [("a1", 1, "page"), ("a1", 1, "page")]
+    assert store.get(CHAT, "a1")[1]["content"] == "<h1>Two</h1>"
     assert "UNTRUSTED" in client.calls[-1]["messages"][-1]["content"]
+
+
+def test_one_request_is_one_version_however_many_steps(parts, store):
+    turn(parts, store, [tool_call("make_artifact", title="Counter", kind="page", content="<h1>One</h1><p>a</p>"), answer("ok")])
+    step = lambda old, new: tool_call("change_artifact", id="a1", old_text=old, new_text=new)  # noqa: E731
+    turn(parts, store, [step("One", "Two"), step("<p>a</p>", "<p>b</p>"), answer("ok")])
+    assert store.list(CHAT)[0]["version"] == 2
+    assert store.get(CHAT, "a1", 1)[1]["content"] == "<h1>One</h1><p>a</p>" and store.get(CHAT, "a1", 2)[1]["content"] == "<h1>Two</h1><p>b</p>"
+    store.restore(CHAT, "a1", 1)  # what the person put back is theirs, not part of the next request
+    turn(parts, store, [step("One", "Three"), answer("ok")])
+    assert store.list(CHAT)[0]["version"] == 4 and "Three" not in store.get(CHAT, "a1", 3)[1]["content"]
 
 
 def test_next_message_names_the_artifacts_but_the_chat_keeps_only_the_words(parts, store):
