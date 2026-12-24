@@ -59,6 +59,8 @@ MAX_ROOM_CHARS = 300_000
 MAX_ROOMS = 100
 DAILY_LIMIT = 40  # answers a day from each outside seat
 ANSWER_SECONDS = 300
+LEVELS = {"low": "Light", "medium": "Medium", "high": "High", "xhigh": "Extra high", "max": "Max"}  # the names ChatGPT uses
+DEEP_SECONDS = {"high": 600, "xhigh": 1200, "max": 1200}  # deeper thinking takes longer
 MAX_OUTPUT_BYTES = 4 * 1024 * 1024
 NOTES_FOLDER = "room-notes"  # the owner's own notes to share: <data folder>/room-notes/*.md
 DOCUMENTS = "documents"  # in a shared item's name, so a document can't pass for a note or code
@@ -85,6 +87,7 @@ class RoomError(ValueError):
 class Reply:
     text: str
     tokens: int = 0
+    model: str = ""  # which model answered, when the program says
 
 
 def _now() -> str:
@@ -169,20 +172,25 @@ def run_events(command: list[str], prompt: str, folder: Path, stop: threading.Ev
     return code
 
 
-def _ask_status(command: list[str], folder: Path) -> str:
+def _ask_status(command: list[str], folder: Path, *, errors: bool = True) -> str:
     kwargs: dict[str, Any] = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if sys.platform == "win32" else {}
     try:
         done = subprocess.run(command, cwd=folder, env=_environment(), stdin=subprocess.DEVNULL, capture_output=True, timeout=20, **kwargs)
     except (OSError, subprocess.SubprocessError):
         return ""
-    return (done.stdout + b"\n" + done.stderr).decode("utf-8", errors="replace")
+    return (done.stdout + b"\n" + (done.stderr if errors else b"")).decode("utf-8", errors="replace")
 
 
 TOOL_USED = "It tried to use a tool, which isn't allowed here. It was stopped and its answer was dropped."
 
 
+def _with_choice(command: list[str], model: str, level: str) -> list[str]:
+    return [*command, *(("--model", model) if model else ()), *(("--effort", level) if level else ())]
+
+
 class ClaudeSeat:
     id, name, company = "claude", "Claude", "Anthropic"
+    start = ("", "")  # model and thinking level until the owner picks: whatever Claude Code uses
     install = "Install Claude Code on this computer and sign in with your Claude plan."
     note = "A separate Claude on your Claude plan. It knows only this room, not your project or its memory."
 
@@ -201,15 +209,27 @@ class ClaudeSeat:
             return "Claude Code is signed in with a key, which bills each answer. Sign in with your Claude plan instead."
         return ""
 
+    def models(self, folder: Path) -> list[dict[str, Any]]:
+        # Claude Code has no list to ask for. These names always mean the newest of each kind.
+        return [{"id": id, "name": name, "levels": list(LEVELS)} for id, name in
+                (("", "Default"), ("fable", "Claude Fable"), ("opus", "Claude Opus"), ("sonnet", "Claude Sonnet"), ("haiku", "Claude Haiku"))]
+
+    @staticmethod
+    def _label(model: str) -> str:
+        """claude-opus-5-6 as Claude Opus 5.6; a name in another shape stays as it is."""
+        found = re.match(r"claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?![\d])", model)
+        return f"Claude {found[1].title()} {found[2]}{f'.{found[3]}' if found[3] else ''}" if found else model
+
     def command(self, program: str, rules_file: Path) -> list[str]:
         return [program, "-p", "--tools", "", "--setting-sources", "", "--strict-mcp-config", "--disable-slash-commands",
                 "--no-session-persistence", "--no-chrome", "--system-prompt-file", str(rules_file), "--output-format", "stream-json", "--verbose"]
 
-    def ask(self, rules: str, conversation: str, folder: Path, stop: threading.Event) -> Reply:
+    def ask(self, rules: str, conversation: str, folder: Path, stop: threading.Event, model: str = "", level: str = "") -> Reply:
         rules_file = folder.parent / "claude-rules.txt"
         rules_file.write_text(rules, encoding="utf-8")
         checked: list[bool] = []
         result: dict[str, Any] = {}
+        answered = [""]
 
         def on_event(event: dict[str, Any]) -> None:
             kind = event.get("type")
@@ -219,29 +239,38 @@ class ClaudeSeat:
                 if event.get("apiKeySource") not in ("none", "oauth"):
                     raise RoomError("Claude Code would use a key, which bills each answer. Sign in with your Claude plan instead.")
                 checked.append(True)
+                answered[0] = str(event.get("model") or "")
             elif kind == "assistant" and any(part.get("type") not in ("text", "thinking", "redacted_thinking") for part in (event.get("message") or {}).get("content") or []):
                 raise RoomError(TOOL_USED)
+            elif kind == "assistant" and str((event.get("message") or {}).get("model") or "").startswith("claude"):
+                answered[0] = event["message"]["model"]  # it can differ from the one it started with
             elif kind == "result":
                 result.update(event)
 
-        run_events(self.command(find_program("claude") or "claude", rules_file), conversation, folder, stop, on_event)
+        run_events(_with_choice(self.command(find_program("claude") or "claude", rules_file), model, level), conversation, folder, stop, on_event, DEEP_SECONDS.get(level, ANSWER_SECONDS))
         if not checked or not result:
             raise RoomError("Claude gave no answer. Update Claude Code, or check that it is signed in.")
         if result.get("is_error"):
             raise RoomError(f"Claude couldn't answer: {str(result.get('result') or 'no reason given')[:200]}")
         usage = result.get("usage") or {}
-        return Reply(str(result.get("result") or ""), sum(int(usage.get(key) or 0) for key in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")))
+        return Reply(str(result.get("result") or ""), sum(int(usage.get(key) or 0) for key in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")),
+                     self._label(answered[0]))
 
 
 class ChatGPTSeat:
     id, name, company = "chatgpt", "ChatGPT", "OpenAI"
     install = "Install Codex (OpenAI's own program) on this computer and sign in with your ChatGPT plan."
-    note = "OpenAI's model through Codex, on your ChatGPT plan. It can't see your ChatGPT chats."
+    note = "The ChatGPT models your plan includes, reached through Codex. It can't see your ChatGPT chats."
+    start = ("gpt-6.3-astra", "medium")  # what the owner's ChatGPT app is set to
     # Everything that could read this computer or reach another service. With these off Codex
     # offers the model no way to run a command or open a file. A flag this Codex doesn't know
     # makes it stop with an error, so a changed Codex fails closed.
     OFF = ("shell_tool", "unified_exec", "apps", "plugins", "hooks", "view_image", "image_generation", "browser_use", "browser_use_external",
            "computer_use", "in_app_browser", "multi_agent", "goals", "tool_suggest", "skill_mcp_dependency_install", "shell_snapshot", "code_mode_host")
+    # Codex tells every model that it is a coding agent in a shared workspace, and gives it the
+    # folder path (with the Windows user name in it). Here it is in a conversation, so it gets
+    # the room's rules in place of that and none of the rest. A key Codex doesn't know stops it.
+    PLAIN = ("include_permissions_instructions", "include_environment_context", "include_apps_instructions", "include_collaboration_mode_instructions", "skills.include_instructions")
     TALK = {"agent_message", "reasoning", "todo_list", "error"}
 
     def ready(self, folder: Path) -> str:
@@ -253,11 +282,25 @@ class ChatGPTSeat:
             return ""
         return "Codex is signed in with a key, which bills each answer. Sign in with ChatGPT instead." if "Logged in" in said else "Codex isn't signed in. Run: codex login"
 
-    def command(self, program: str) -> list[str]:
-        return [program, "exec", "--json", "--ephemeral", "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check", "--sandbox", "read-only",
-                "--web-search", "disabled", "--no-subagents", "--no-read-memories", *(part for name in self.OFF for part in ("--disable", name)), "-"]
+    def models(self, folder: Path) -> list[dict[str, Any]]:
+        """What Codex offers this sign-in, in its order. [] when it can't say."""
+        try:
+            listed = json.loads(_ask_status([find_program("codex") or "codex", "debug", "models"], folder, errors=False))["models"]
+            # The levels above max hand work to other agents, which are off here.
+            return [{"id": item["slug"], "name": re.sub(r"^(GPT-[\d.]+)-", r"\1 ", str(item.get("display_name") or item["slug"])),
+                     "levels": [level["effort"] for level in item.get("supported_reasoning_levels") or [] if level["effort"] in LEVELS]}
+                    for item in sorted(listed, key=lambda item: item.get("priority") or 0) if item.get("visibility") == "list"]
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return []
 
-    def ask(self, rules: str, conversation: str, folder: Path, stop: threading.Event) -> Reply:
+    def command(self, program: str, rules_file: Path) -> list[str]:
+        return [program, "exec", "--json", "--ephemeral", "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check", "--sandbox", "read-only",
+                "--web-search", "disabled", "--no-subagents", "--no-read-memories", *(part for name in self.OFF for part in ("--disable", name)),
+                *(part for name in self.PLAIN for part in ("-c", f"{name}=false")),
+                # No quotes round the path: npm's codex.cmd would mangle them, and Codex takes it as it is.
+                "-c", f"model_instructions_file={rules_file}"]
+
+    def ask(self, rules: str, conversation: str, folder: Path, stop: threading.Event, model: str = "", level: str = "") -> Reply:
         texts: list[str] = []
         failed: list[str] = []
         used = [0]
@@ -281,7 +324,9 @@ class ChatGPTSeat:
         problem = self.ready(folder)
         if problem:
             raise RoomError(problem)
-        run_events(self.command(find_program("codex") or "codex"), f"{rules}\n\n{conversation}", folder, stop, on_event)
+        rules_file = folder.parent / "chatgpt-rules.txt"
+        rules_file.write_text(rules, encoding="utf-8")
+        run_events([*_with_choice(self.command(find_program("codex") or "codex", rules_file), model, level), "-"], conversation, folder, stop, on_event, DEEP_SECONDS.get(level, ANSWER_SECONDS))
         if failed:
             raise RoomError(f"ChatGPT couldn't answer: {failed[-1][:200]}")
         if not done or not texts:
@@ -323,6 +368,7 @@ class Room:
         self._stop = threading.Event()
         self._working: dict[str, str] | None = None
         self._ready: dict[str, str] = {}
+        self._models: dict[str, list[dict[str, Any]]] = {}
 
     # ---- stored state ----------------------------------------------------------------
     def _setup(self) -> dict[str, Any]:
@@ -369,7 +415,7 @@ class Room:
         copy = {"note": PROJECT_NOTE, "id": room["id"], "title": room["title"], "updated": room.get("updated"),
                 # Names only: the project doesn't need a second copy of the notes and code.
                 "shared": [item["name"] for item in room["shared"]],
-                "messages": [{"from": item["from"], "seat": item["seat"], "at": item["at"], "text": item["text"]} for item in room["messages"] if not item.get("error")]}
+                "messages": [{"from": item["from"], "seat": item["seat"], "at": item["at"], "text": item["text"], **({"model": item["model"]} if item.get("model") else {})} for item in room["messages"] if not item.get("error")]}
         try:
             folder = self._copies()
             folder.mkdir(exist_ok=True)
@@ -445,15 +491,49 @@ class Room:
         if check:
             self.empty.mkdir(parents=True, exist_ok=True)
             self._ready = {seat.id: seat.ready(self.empty) for seat in self.seats.values()}
+            self._models = {seat.id: [] if self._ready[seat.id] else seat.models(self.empty) for seat in self.seats.values()}
             self._copy_all()  # rooms from before the project could read them
         seats = [{"id": SAM, "name": self._sam_name(), "company": "", "on": True, "problem": "" if self._sam_ready() else "Start the engine first.",
                   "note": "Runs on your own computers. In here she reads only this room."}]
         for seat in self.seats.values():
             today = used.get(seat.id) or {}
             seats.append({"id": seat.id, "name": seat.name, "company": seat.company, "note": seat.note, "on": bool((setup.get("on") or {}).get(seat.id)),
-                          "problem": self._ready.get(seat.id, "Not checked yet."), "answers": today.get("answers", 0), "tokens": today.get("tokens", 0), "limit": DAILY_LIMIT})
+                          "problem": self._ready.get(seat.id, "Not checked yet."), "answers": today.get("answers", 0), "tokens": today.get("tokens", 0), "limit": DAILY_LIMIT,
+                          "models": self._models.get(seat.id, []), "levels": LEVELS, **dict(zip(("model", "level"), self._choice(setup, seat)))})
         project = {"id": PROJECT, "available": bool(self._project_folder()), "on": self._project_on(), "problem": self._project_problem}
         return {"seats": seats, "working": self._working, "max_rounds": MAX_ROUNDS, "project": project}
+
+    def _choice(self, setup: dict[str, Any], seat: Any) -> tuple[str, str]:
+        """(model, thinking level); '' leaves it to the seat's own program."""
+        picked = (setup.get("models") or {}).get(seat.id) or dict(zip(("model", "level"), seat.start))
+        model, level = str(picked.get("model") or ""), str(picked.get("level") or "")
+        listed = self._models.get(seat.id)
+        if listed:
+            item = next((item for item in listed if item["id"] == model), None)
+            if item is None:  # retired since it was picked: the first one offered
+                item = listed[0]
+                model = item["id"]
+            if level not in item["levels"]:
+                level = ""
+        return model, level
+
+    def choose(self, seat_id: str, model: str, level: str) -> None:
+        seat = self.seats.get(seat_id)
+        if seat is None:
+            raise RoomError("There is no such seat.")
+        item = next((item for item in self._models.get(seat_id, []) if item["id"] == model), None)
+        if item is None:
+            raise RoomError(f"{seat.name} doesn't offer that model.")
+        with self._lock:
+            setup = self._setup()
+            # A level the new model doesn't have goes back to that model's own default.
+            setup.setdefault("models", {})[seat_id] = {"model": model, "level": level if level in item["levels"] else ""}
+            atomic_write_json(self.setup_path, setup)
+        self._record("room_model", seat=seat_id, model=model or "default", level=level or "default")
+
+    def _model_label(self, seat: Any, model: str, level: str, said: str) -> str:
+        name = said or next((item["name"] for item in self._models.get(seat.id, []) if item["id"] == model), model) or "Default model"
+        return f"{name}, {LEVELS[level]}" if level in LEVELS else name
 
     def switch(self, seat_id: str, on: bool) -> None:
         if seat_id not in (*self.seats, PROJECT):
@@ -645,7 +725,10 @@ class Room:
                 conversation, _ = self.conversation(room, MAX_ROOM_CHARS * 2)
                 self._record("room_sent", room=room_id, seat=seat_id, company=seat.company, chars=len(conversation))
                 self._count(seat_id, answers=1)  # counted before it runs: a failed answer can use the plan too
-                reply = seat.ask(rules, conversation, self.empty, stop)
+                model, level = self._choice(setup, seat)
+                message["model"] = self._model_label(seat, model, level, "")
+                reply = seat.ask(rules, conversation, self.empty, stop, model, level)
+                message["model"] = self._model_label(seat, model, level, reply.model)
                 self._count(seat_id, tokens=reply.tokens)
             if stop.is_set():
                 raise RoomError("Stopped.")

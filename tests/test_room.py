@@ -19,14 +19,20 @@ from test_server import app, request  # noqa: F401
 
 class FakeSeat:
     note = ""
+    start = ("big", "medium")
 
     def __init__(self, id, say="ok"):
-        self.id, self.name, self.company, self.say, self.heard = id, id.title(), f"{id} inc", say, []
+        self.id, self.name, self.company, self.say, self.heard, self.asked = id, id.title(), f"{id} inc", say, [], []
+        self.offers = [{"id": "big", "name": "Big", "levels": ["low", "medium"]}, {"id": "small", "name": "Small", "levels": ["low"]}]
 
     def ready(self, folder):
         return ""
 
-    def ask(self, rules, conversation, folder, stop):
+    def models(self, folder):
+        return self.offers
+
+    def ask(self, rules, conversation, folder, stop, model="", level=""):
+        self.asked.append((model, level))
         self.heard.append(json.loads(conversation))
         said = self.say(len(self.heard)) if callable(self.say) else self.say
         return Reply(said, 10)
@@ -208,6 +214,29 @@ def test_a_small_model_gets_the_newest_messages_first():
     assert cut and [m["text"] for m in data["messages"]] == ["newest"] and len(text) < 1400 and "left out" in data["shared"][0]["text"]
 
 
+# ---- which model answers ---------------------------------------------------------------
+def test_the_owner_picks_the_model_and_each_answer_says_it(made):
+    on(made)
+    made.room.status(check=True)
+    assert say(made, seats=["chatgpt"])[-1]["model"] == "Big, Medium"
+    made.room.choose("chatgpt", "small", "medium")  # this one has no medium
+    assert say(made, seats=["chatgpt", "claude"])[-1]["model"] == "Small"
+    assert made.seats["chatgpt"].asked == [("big", "medium"), ("small", "")] and made.seats["claude"].asked == [("big", "medium")]
+    for seat, model in (("chatgpt", "other"), ("chatgpt", "--config"), ("sam", "big")):
+        with pytest.raises(RoomError):
+            made.room.choose(seat, model, "low")
+
+
+def test_a_model_that_is_no_longer_offered_gives_way_to_the_first_one(made):
+    on(made)
+    made.room.status(check=True)
+    made.room.choose("chatgpt", "small", "low")
+    made.seats["chatgpt"].offers = made.seats["chatgpt"].offers[:1]
+    seat = made.room.status(check=True)["seats"][2]
+    assert (seat["model"], seat["level"]) == ("big", "low")
+    assert say(made, seats=["chatgpt"])[-1]["model"] == "Big, Light"
+
+
 # ---- the real seats, with stand-in programs ------------------------------------------
 @pytest.fixture
 def program(tmp_path, monkeypatch):
@@ -227,16 +256,16 @@ time.sleep({linger})
         real = module._start
         monkeypatch.setattr(module, "find_program", lambda name: name)
         monkeypatch.setattr(module, "_start", lambda command, folder: real([sys.executable, str(script), *command[1:]], folder))
-        monkeypatch.setattr(module, "_ask_status", lambda command, folder: status)
+        monkeypatch.setattr(module, "_ask_status", lambda command, folder, errors=True: status)
         return lambda: json.loads(noted.read_text())
 
     return make
 
 
-def ask(seat, tmp_path):
+def ask(seat, tmp_path, *choice):
     folder = tmp_path / "seat" / "empty"
     folder.mkdir(parents=True)
-    return seat.ask("RULES", "TALK", folder, threading.Event())
+    return seat.ask("RULES", "TALK", folder, threading.Event(), *choice)
 
 
 INIT = {"type": "system", "subtype": "init", "tools": [], "mcp_servers": [], "apiKeySource": "none"}
@@ -279,9 +308,36 @@ def test_chatgpt_runs_with_its_tools_off_and_no_keys(program, tmp_path, monkeypa
     reply = ask(ChatGPTSeat(), tmp_path)
     assert (reply.text, reply.tokens) == ("hello", 7)
     run = noted()
-    assert run["stdin"] == "RULES\n\nTALK" and {"shell_tool", "unified_exec", "apps", "plugins"} <= set(run["args"])
+    assert run["stdin"] == "TALK" and {"shell_tool", "unified_exec", "apps", "plugins"} <= set(run["args"])
     assert run["args"][run["args"].index("--sandbox") + 1] == "read-only"
     assert not {"OPENAI_API_KEY", "CODEX_API_KEY"} & set(run["env"])
+
+
+def test_chatgpt_gets_the_rooms_rules_in_place_of_the_coding_agents(program, tmp_path):
+    noted = program(SAID, status="Logged in using ChatGPT")
+    ask(ChatGPTSeat(), tmp_path, "gpt-6.3-astra", "high")
+    args = noted()["args"]
+    rules = tmp_path / "seat" / "chatgpt-rules.txt"
+    assert f"model_instructions_file={rules}" in args and rules.read_text() == "RULES"
+    assert "include_environment_context=false" in args  # it holds the folder path, so the owner's user name
+    assert args[args.index("--model") + 1] == "gpt-6.3-astra" and args[args.index("--effort") + 1] == "high"
+
+
+def test_chatgpt_offers_what_codex_lists_for_this_sign_in(program, tmp_path):
+    def item(slug, order, visibility="list"):
+        return {"slug": slug, "display_name": slug.upper(), "priority": order, "visibility": visibility, "supported_reasoning_levels": [{"effort": "low"}, {"effort": "max"}, {"effort": "ultra"}]}
+
+    program([], status=json.dumps({"models": [item("gpt-6-luna", 8), item("gpt-6.3-astra", 1), item("gpt-hidden", 2, "hide")]}))
+    assert ChatGPTSeat().models(tmp_path) == [{"id": "gpt-6.3-astra", "name": "GPT-6.3 ASTRA", "levels": ["low", "max"]}, {"id": "gpt-6-luna", "name": "GPT-6 LUNA", "levels": ["low", "max"]}]
+    program([], status="error: no such command")
+    assert ChatGPTSeat().models(tmp_path) == []
+
+
+def test_claude_says_which_model_answered(program, tmp_path):
+    noted = program([{**INIT, "model": "claude-opus-5-6"}, {"type": "assistant", "message": {"model": "claude-sonnet-5-6", "content": []}}, RESULT])
+    assert ask(ClaudeSeat(), tmp_path, "opus", "").model == "Claude Sonnet 5.6"
+    assert "--effort" not in noted()["args"]
+    assert [ClaudeSeat._label(name) for name in ("claude-haiku-4-5-20251001", "claude-sonnet-4-20250514", "other")] == ["Claude Haiku 4.5", "Claude Sonnet 4", "other"]
 
 
 @pytest.mark.parametrize("kind", ["command_execution", "file_change", "mcp_tool_call", "web_search", "something_new"])
@@ -327,6 +383,7 @@ def test_room_routes(app, monkeypatch):  # noqa: F811
     assert all("Install" in seat["problem"] and not seat["on"] for seat in data["seats"][1:])
     made = json.loads(request(server, "POST", "/api/room/new", {})[1])
     path = f"/api/room/{made['id']}"
+    assert request(server, "POST", "/api/room/model", {"seat": "chatgpt", "model": "gpt-6.3-astra"})[0] == 400  # not signed in, so nothing is offered
     assert request(server, "POST", f"{path}/messages", {"text": "Ideas?", "seats": ["sam"], "rounds": "many"})[0] == 400
     assert request(server, "POST", f"{path}/messages", {"text": "Ideas?", "seats": ["sam"], "rounds": 1})[0] == 200
     wait(services.room)

@@ -21,6 +21,24 @@ function drawRoomList() {
     el("button", { class: "item", type: "button", text: item.title, title: item.title, onclick: () => roomDo(() => openRoom(item.id)) }))));
 }
 
+// Which model answers for this seat, and how long it thinks. What can be picked comes from the
+// seat's own program, so a model the plan loses drops off the list by itself.
+function roomModel(seat) {
+  if (!seat.models?.length) return [];
+  const busy = Boolean(room.status?.working);
+  const save = (model, level) => roomDo(async () => {
+    try { room.status = await api("POST", "/api/room/model", { seat: seat.id, model, level }); } finally { drawRoom(); }
+  });
+  const model = el("select", { disabled: busy, "aria-label": `${seat.name} model`, onchange: () => save(model.value, seat.level) },
+    ...seat.models.map((item) => el("option", { value: item.id, text: item.name })));
+  model.value = seat.model;
+  const levels = seat.models.find((item) => item.id === seat.model)?.levels || [];
+  const level = el("select", { disabled: busy, "aria-label": `${seat.name} thinking level`, onchange: () => save(seat.model, level.value) },
+    el("option", { value: "", text: "Default" }), ...levels.map((id) => el("option", { value: id, text: seat.levels[id] })));
+  level.value = seat.level;
+  return [el("div", { class: "room-model" }, el("label", {}, "Model", model), el("label", {}, "Thinking", level))];
+}
+
 function drawRoomSeats() {
   $("room-seats").replaceChildren(...roomSeats().map((seat) => {
     const box = el("div", { class: "room-seat", "data-seat": seat.id });
@@ -30,7 +48,7 @@ function drawRoomSeats() {
       }) });
       box.append(el("label", { class: "choice" }, toggle, el("strong", { text: seat.name })));
       box.append(el("p", { class: "hint", text: `${seat.note} When on, everything in the room goes to ${seat.company} each time it answers.` }));
-      box.append(el("p", { class: "hint", text: `Today: ${seat.answers} of ${seat.limit} answers, ${seat.tokens.toLocaleString()} tokens of your plan.` }));
+      box.append(el("p", { class: "hint", text: `Today: ${seat.answers} of ${seat.limit} answers, ${seat.tokens.toLocaleString()} tokens of your plan. Stronger models and deeper thinking use it up faster.` }), ...roomModel(seat));
     } else {
       box.append(el("strong", { text: seat.name }), el("p", { class: "hint", text: seat.note }));
     }
@@ -97,7 +115,7 @@ function drawRoomMessages() {
   const box = $("room-messages");
   const near = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
   const rows = (room.open?.messages || []).map((message) => el("article", { class: `room-msg${message.seat ? "" : " mine"}${message.error ? " failed" : ""}`, "data-seat": message.seat || "owner" },
-    el("div", { class: "room-by" }, el("strong", { text: message.seat ? message.from : "You" }), el("span", { class: "hint", text: new Date(message.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) })),
+    el("div", { class: "room-by" }, el("strong", { text: message.seat ? message.from : "You" }), el("span", { class: "hint", text: [new Date(message.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }), message.model].filter(Boolean).join(" · ") })),
     message.error ? el("p", { class: "room-problem", text: message.text }) : renderText(message.text),
     message.cut ? el("p", { class: "hint", text: `${message.from} could only take in part of the room. The newest messages came first.` }) : null));
   const working = room.status?.working;

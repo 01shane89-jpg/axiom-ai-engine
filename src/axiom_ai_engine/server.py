@@ -1475,6 +1475,11 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
         services.room.switch(str(body.get("seat") or ""), body.get("on") is True)
         return services.room.status()
 
+    @route("POST", "/api/room/model")
+    def room_model(body: dict, query: dict) -> Any:
+        services.room.choose(str(body.get("seat") or ""), str(body.get("model") or ""), str(body.get("level") or ""))
+        return services.room.status()
+
     @route("POST", "/api/room/stop")
     def room_stop(body: dict, query: dict) -> Any:
         services.room.stop()
