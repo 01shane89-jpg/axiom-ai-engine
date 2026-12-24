@@ -72,22 +72,27 @@ class ChatClient:
         except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as error:
             raise LLMError(f"Could not reach the model server ({error}).") from error
 
-    def chat(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None, on_text: Callable[[str], None] | None = None, *, must_call: bool = False) -> dict[str, Any]:
+    def chat(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None, on_text: Callable[[str], None] | None = None, *, must_call: bool = False, no_calls: bool = False) -> dict[str, Any]:
         """One model call. With on_text, the answer streams: on_text gets each new piece
         of text as the model writes it, so the app can show and speak it early.
-        must_call: the model has to use one of the tools instead of just talking."""
+        must_call: the model has to use one of the tools instead of just talking.
+        no_calls: the tools are still sent (so the prompt starts the same and the model
+        server's cache holds), but the model may not call any of them."""
 
         body: dict[str, Any] = {
             "model": self.model,
             "messages": messages,
             "temperature": self.temperature,
-            "max_tokens": self.max_tokens,
+            # With tools on, a single call can carry a whole file (write_file of a 5 KB fill.json
+            # needed 2,023-2,048 tokens on the laptop and was cut off at the 2,048 cap). The cap is
+            # only a ceiling: an ordinary answer stops on its own long before it.
+            "max_tokens": max(self.max_tokens, TOOL_CALL_TOKENS) if tools and not no_calls else self.max_tokens,
             "stream": on_text is not None,
             "chat_template_kwargs": {"enable_thinking": self.thinking},
         }
         if tools:
             body["tools"] = tools
-            body["tool_choice"] = "required" if must_call else "auto"
+            body["tool_choice"] = "none" if no_calls else ("required" if must_call else "auto")
         request = urllib.request.Request(
             f"{self.base_url}/v1/chat/completions",
             data=json.dumps(body).encode("utf-8"),
@@ -123,6 +128,7 @@ class ChatClient:
             "content": content,
             "tool_calls": _tool_calls(message.get("tool_calls") or []),
             "usage": payload.get("usage") or {},
+            "timings": payload.get("timings") if isinstance(payload.get("timings"), dict) else {},
         }
 
 
@@ -149,6 +155,7 @@ def _tool_calls(raw: list[Any]) -> list[dict[str, Any]]:
 
 
 MAX_STREAM_BYTES = 8 * 1024 * 1024
+TOOL_CALL_TOKENS = 4096
 
 
 def _read_stream(response: Any, on_text: Callable[[str], None]) -> dict[str, Any]:
@@ -158,6 +165,7 @@ def _read_stream(response: Any, on_text: Callable[[str], None]) -> dict[str, Any
     content: list[str] = []
     calls: dict[int, dict[str, Any]] = {}
     usage: dict[str, Any] = {}
+    timings: dict[str, Any] = {}  # llama-server's own: prompt tokens read, from cache, and how long each part took
     finish = None
     total = 0
     for raw_line in response:
@@ -179,6 +187,7 @@ def _read_stream(response: Any, on_text: Callable[[str], None]) -> dict[str, Any
         if isinstance(chunk.get("error"), dict):
             raise LLMError(f"The model server reported: {str(chunk['error'].get('message') or 'an error')[:300]}")
         usage = chunk.get("usage") or usage
+        timings = chunk.get("timings") if isinstance(chunk.get("timings"), dict) else timings
         for choice in chunk.get("choices") or []:
             finish = choice.get("finish_reason") or finish
             delta = choice.get("delta") or {}
@@ -194,4 +203,4 @@ def _read_stream(response: Any, on_text: Callable[[str], None]) -> dict[str, Any
                 function = part.get("function") or {}
                 slot["function"]["name"] += str(function.get("name") or "")
                 slot["function"]["arguments"] += str(function.get("arguments") or "")
-    return {"content": "".join(content), "tool_calls": _tool_calls([calls[key] for key in sorted(calls)]), "usage": usage, "finish_reason": finish}
+    return {"content": "".join(content), "tool_calls": _tool_calls([calls[key] for key in sorted(calls)]), "usage": usage, "timings": timings, "finish_reason": finish}

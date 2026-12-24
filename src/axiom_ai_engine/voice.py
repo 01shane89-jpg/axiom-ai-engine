@@ -19,6 +19,7 @@ from __future__ import annotations
 import io
 import json
 import re
+import unicodedata
 import secrets
 import struct
 import subprocess
@@ -55,8 +56,39 @@ _URL = re.compile(r"https?://\S+")
 _PATHLIKE = re.compile(r"(?:[A-Za-z]:)?(?:[\\/][\w.\-]+){3,}")
 
 
+_ARROWS = re.compile(r"\s*(?:->|=>|<-|[\u2190-\u21ff\u27f0-\u27ff\u2900-\u297f\u2b00-\u2bff])\s*")
+_INVISIBLE = re.compile(r"[\u200b-\u200f\u2060\ufe00-\ufe0f\u20e3]|[\U000e0020-\U000e007f]|[\U0001f3fb-\U0001f3ff]")
+_WORD_SLASH = re.compile(r"(?<=[A-Za-z])\s*/\s*(?=[A-Za-z])")
+_READ_ALOUD = re.compile(r"[*#^_\\`|{}<>\[\]]")
+_KEEP_SYMBOLS = {"\u00b0"}  # degrees reads well; currency signs are not symbols here
+
+
+def _drop_symbols(text: str) -> str:
+    """Drop emoji and stray symbols the voices would otherwise read out ("smiling face with
+    smiling eyes", "asterisk", "slash", "hash", "tilde")."""
+
+    text = _INVISIBLE.sub("", text)
+    text = _ARROWS.sub(", ", text)
+    text = "".join(" " if unicodedata.category(ch) in ("So", "Sk", "Cs", "Co") and ch not in _KEEP_SYMBOLS else ch for ch in text)
+    text = re.sub(r"\band\s*/\s*or\b", "and or", text, flags=re.IGNORECASE)
+    text = _WORD_SLASH.sub(" or ", text)
+    text = re.sub(r"~\s*(?=\d)", "about ", text)
+    text = text.replace("~", " ")
+    text = _READ_ALOUD.sub(" ", text)
+    text = re.sub(r"(?<!\w)'+|'+(?!\w)", "", text)  # stray single quotes, not it's/don't
+    text = re.sub(r"\s+-{2,}\s+", ", ", text)
+    text = re.sub(r"\s*(?:\u2026|\.{3,})\s*", ", ", text)  # a trailing-off pause, not a full stop
+    text = re.sub(r"(?<!\d)/|/(?!\d)", " ", text)  # a slash left over, unless in 24/7 or 1/2
+    text = re.sub(r"[\u2022\u00b7\u25aa\u25e6\u2023\u2043]", " ", text)  # bullets
+    text = re.sub(r"([!?.,;:])\1+", r"\1", text)  # "!!" -> one mark
+    text = re.sub(r"[ \t]*,(?:[ \t]*,)+", ",", text)
+    text = re.sub(r",\s*([.!?])", r"\1", text)
+    return re.sub(r"[ \t]{2,}", " ", text)
+
+
 def clean_for_speech(text: str) -> str:
-    """Turn an answer into something worth hearing: no code, links or markdown symbols."""
+    """Turn an answer into something worth hearing: no code, links, markdown, emoji or
+    symbols that would be read out as words."""
 
     text = str(text or "")
     text = _CODE_BLOCK.sub(" I've put the code on screen. ", text)
@@ -73,7 +105,7 @@ def clean_for_speech(text: str) -> str:
             continue  # table divider rows
         line = line.replace("|", ", ")
         line = re.sub(r"(\*\*|__|\*|_|~~)(?=\S)(.+?)(?<=\S)\1", r"\2", line)
-        line = line.strip()
+        line = _drop_symbols(line).strip(" ,")
         if line:
             line = line[0].upper() + line[1:]
             if not re.search(r"[.!?:;,]$", line):
@@ -221,6 +253,24 @@ def audio_context(seconds: float, fast: bool) -> int:
     return 0
 
 
+# Loops measured 23 Dec 2026 with large-v3-turbo and the short window: "Get your house. Get your
+# house." for 1.07 s of sound (5.6 words a second). People talk at about 2 to 4.
+FASTEST_WORDS_PER_SECOND = 4
+
+
+def said_once(text: str, seconds: float) -> str:
+    """On a short sound whisper can loop: "Right. Right. Right. ..." ten times over. Words that
+    repeat faster than people talk are kept once; "stop, stop, stop" at a human speed stays."""
+    words = text.split()
+    if len(words) <= FASTEST_WORDS_PER_SECOND * max(seconds, 0.5):
+        return text
+    plain = [re.sub(r"\W+", "", word).lower() for word in words]
+    for size in range(1, len(words) // 2 + 1):
+        if all(word == plain[at % size] for at, word in enumerate(plain)):
+            return " ".join(words[:size])
+    return text
+
+
 def speech_hint(memory: str, limit: int = 600) -> str:
     """Remembered facts as a hint for speech recognition. Whisper copies the spelling of
     words it sees in its prompt, so names come out the way the person wrote them. Only
@@ -233,6 +283,37 @@ def speech_hint(memory: str, limit: int = 600) -> str:
             break
         text = candidate
     return text
+
+
+WHISPER_NAMES = {"english": "en", "indonesian": "id", "malay": "ms", "japanese": "ja", "thai": "th", "tagalog": "tl",
+                 "spanish": "es", "french": "fr", "german": "de", "chinese": "zh", "korean": "ko", "vietnamese": "vi"}
+
+
+def heard_language(payload: dict[str, Any]) -> tuple[str | None, float | None]:
+    """The language code whisper heard and its probability (None when the server didn't say)."""
+    probs = payload.get("language_probabilities")
+    if isinstance(probs, dict) and probs:
+        code, sure = max(probs.items(), key=lambda item: float(item[1] or 0))
+        return str(code), round(float(sure or 0), 3)
+    name = str(payload.get("detected_language") or payload.get("language") or "").lower()
+    if not name or name == "unknown":
+        return None, None
+    sure = payload.get("detected_language_probability")
+    return WHISPER_NAMES.get(name, name if len(name) <= 3 else None), (round(float(sure), 3) if sure is not None else None)
+
+
+# A clip this short or this unsure isn't trusted to change the chat's language (measured: 1.4-2 s English
+# clips came back at p 0.46-0.57, Indonesian sentences of ~5 s at p 0.97).
+SURE_LANGUAGE, SHORT_CLIP_SECONDS, UNSURE_LANGUAGE = 0.8, 2.0, 0.6
+
+
+def settle_language(held: str | None, heard: str | None, sure: float | None, seconds: float) -> tuple[str | None, bool]:
+    """(language to keep for the chat, whether to hear this clip again in the held language)."""
+    if heard and (sure is None or sure >= SURE_LANGUAGE):
+        return heard, False
+    if held and heard and heard != held and seconds < SHORT_CLIP_SECONDS and (sure or 0) < UNSURE_LANGUAGE:
+        return held, True
+    return held, False
 
 
 class SpeechToText:
@@ -304,10 +385,15 @@ class SpeechToText:
         self.state, self.error = "failed", "Speech recognition took too long to start."
         raise VoiceError(self.error)
 
-    def transcribe(self, audio: bytes, settings: dict[str, Any], *, prompt: str = "", audio_ctx: int | None = None) -> dict[str, Any]:
+    def transcribe(self, audio: bytes, settings: dict[str, Any], *, prompt: str = "", audio_ctx: int | None = None, language: str | None = None) -> dict[str, Any]:
+        """language: hear the clip in this language instead of whisper guessing (used for a short, unsure
+        clip in a chat already being spoken in that language)."""
         info = inspect_wav(audio)
         self.ensure_started(settings)
-        fields = {"response_format": "json", "temperature": "0.0", "no_timestamps": "true"}
+        # verbose_json carries the language whisper heard and how sure it was.
+        fields = {"response_format": "verbose_json", "temperature": "0.0", "no_timestamps": "true"}
+        if language:
+            fields["language"] = language
         context = audio_context(info["seconds"], bool(settings.get("voice_fast_stt", True))) if audio_ctx is None else audio_ctx
         if context:
             fields["audio_ctx"] = str(context)
@@ -329,8 +415,9 @@ class SpeechToText:
         text = str((payload or {}).get("text") or "") if isinstance(payload, dict) else ""
         # whisper marks silence and noise like "[BLANK_AUDIO]" or "(wind blowing)".
         text = re.sub(r"\[[A-Z_ ]+\]|\((?:[a-z ]+)\)", " ", text)
-        text = re.sub(r"\s+", " ", text).strip()
-        return {"text": text, "seconds": info["seconds"], "took": round(time.monotonic() - started, 2)}
+        text = said_once(re.sub(r"\s+", " ", text).strip(), info["seconds"])
+        heard, sure = heard_language(payload if isinstance(payload, dict) else {})
+        return {"text": text, "seconds": info["seconds"], "took": round(time.monotonic() - started, 2), "language": language or heard, "language_p": None if language else sure}
 
     def _stop_locked(self) -> None:
         process, self._process = self._process, None
@@ -507,7 +594,8 @@ INDONESIAN_WORDS = set(
     "yang dan ini itu dengan untuk tidak ada saya anda kamu akan dari pada juga sudah bisa apa kami kita "
     "mereka karena atau tetapi tapi sangat lebih harus belum sedang terima kasih selamat pagi siang sore malam "
     "bagaimana berapa siapa mengapa kenapa dia aku adalah oleh dalam seperti hari bukan sekarang nanti boleh "
-    "mau ingin sini sana tahu baik banyak sedikit semua jadi lagi saja hanya masih punya buat sama".split()
+    "mau ingin sini sana tahu baik banyak sedikit semua jadi lagi saja hanya masih punya buat sama "
+    "bagus betul benar salam lanjut coba silakan maaf tolong cerita ceritakan jelaskan sekali hebat pintar".split()
 )
 
 
@@ -579,12 +667,39 @@ class PiperOnnx:
         return float_samples_to_wav(audio, int((self.config.get("audio") or {}).get("sample_rate", 22050)))
 
 
+_ENGLISH = frozenset(
+    "the and you your is are to of it that this can with what how for only not an was were be have has had "
+    "my me we they on in at from by but or if so all more than as do does did will would should very about "
+    "there their our who when which".split()
+)
+
+
+def looks_english(text: str) -> bool:
+    """Two or more common English words, and more of them than Indonesian ones (none are in both lists)."""
+    words = re.findall(r"[a-zA-Z]+", str(text or "").lower())
+    english = sum(1 for word in words if word in _ENGLISH)
+    return english >= 2 and english > sum(1 for word in words if word in INDONESIAN_WORDS)
+
+
 def looks_indonesian(text: str) -> bool:
     words = re.findall(r"[a-zA-Z]+", str(text or "").lower())
     if not words:
         return False
     hits = sum(1 for word in words if word in INDONESIAN_WORDS)
     return hits >= 2 and hits / len(words) >= 0.2 or (len(words) <= 3 and hits >= 1 and hits == len(words))
+
+
+def speak_indonesian(text: str, language: str | None = None) -> bool:
+    """Whether the Indonesian voice reads this line. In an Indonesian chat a line needs at least one
+    Indonesian word and must not read as English: labels like "**Held:**", "1." or "Practice
+    estimate: 1+ to 2." went to the Indonesian voice on the laptop. Markdown marks are not words."""
+    plain = re.sub(r"[*_#>`~]+", " ", str(text or ""))
+    if looks_indonesian(plain):
+        return True
+    if language != "id" or looks_english(plain):
+        return False
+    words = re.findall(r"[a-zA-Z]+", plain.lower())
+    return any(word in INDONESIAN_WORDS for word in words)
 
 
 class TextToSpeech:
@@ -626,7 +741,9 @@ class TextToSpeech:
         except (VoiceError, AttributeError):
             return []
 
-    def synthesize(self, text: str, settings: dict[str, Any]) -> bytes:
+    def synthesize(self, text: str, settings: dict[str, Any], language: str | None = None) -> bytes:
+        """language: the language the chat is being spoken in, when known. A short Indonesian line that
+        looks_indonesian() misses ("Apa buktinya?") still gets the Indonesian voice in an Indonesian chat."""
         text = re.sub(r"\s+", " ", str(text or "")).strip()
         if not text:
             raise VoiceError("Nothing to say.")
@@ -635,7 +752,7 @@ class TextToSpeech:
         mode = settings.get("voice_tts")
         speed = float(settings.get("voice_speed") or 1.0)
         indonesian = str(settings.get("voice_indonesian_model") or "")
-        if indonesian and mode != "off" and looks_indonesian(text):
+        if indonesian and mode != "off" and speak_indonesian(text, language):
             # Indonesian is read by its own Piper voice, whatever the main voice is. It runs
             # in Python, so no piper.exe is needed (and Piper 1.5 voices work).
             return self._piper_onnx(Path(indonesian), text, speed)

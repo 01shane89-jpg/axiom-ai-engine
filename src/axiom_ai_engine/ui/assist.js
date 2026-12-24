@@ -188,6 +188,7 @@
     if (app.audio) { app.audio.pause(); URL.revokeObjectURL(app.audio.src); app.audio = null; }
     app.doneSpeaking?.();
     app.doneSpeaking = null;
+    app.over?.end();
     app.talk?.nudge();
     app.talk = null;
   }
@@ -230,6 +231,7 @@
   async function playSound(blob) {
     const audio = new Audio(URL.createObjectURL(blob));
     app.audio = audio;
+    if (app.mic) app.over?.hers.follow(blob, audio, app.mic.ctx);
     await play((done) => { audio.onended = audio.onerror = done; audio.play().catch(done); });
     if (app.audio === audio) { URL.revokeObjectURL(audio.src); app.audio = null; }
   }
@@ -251,10 +253,38 @@
     node.onaudioprocess = (event) => onSound(new Float32Array(event.inputBuffer.getChannelData(0)), ctx.sampleRate);
     source.connect(node); node.connect(ctx.destination);
     app.mic = { stream, ctx, source, node };
-    app.detector = new SpeechDetector({ pauseMs: Math.round((Number(app.settings.voice_conversation_pause) || 0.8) * 1000) });
+    const smart = app.settings.voice_smart_turn === true;
+    const detector = app.detector = new SpeechDetector({ pauseMs: Math.round((Number(app.settings.voice_conversation_pause) || 0.8) * 1000), checkMs: smart ? TURN_CHECK_MS : 0 });
+    app.watch = smart ? new TurnWatch({
+      detector,
+      judge: (frames) => call("POST", "/api/voice/turn", wavOf(AssistCore.downsample(frames, ctx.sampleRate).slice(-8 * 16000)), WAV),
+      hear: (frames) => hearWords(frames, ctx.sampleRate),
+      finished: (text, speechMs) => { app.hearing = false; heard(Promise.resolve(text), speechMs); },
+      live: () => app.listening && app.detector === detector && !app.busyHearing,
+    }) : null;
+    app.over = app.settings.voice_smart_talkover === true && app.settings.voice_barge_in !== false ? new TalkOver({
+      rate: ctx.sampleRate, downsample: AssistCore.downsample,
+      ask: (sound, start) => call("POST", `/api/voice/talkover${start ? "?start=1" : ""}`, sound, { raw: true, headers: { "Content-Type": "application/octet-stream", "X-Axiom-Background": "1" } }),
+      hear: async (frames) => (await call("POST", `/api/voice/transcribe${app.chat ? `?conversation=${app.chat}&aside=1` : ""}`, wavOf(AssistCore.downsample(frames, ctx.sampleRate)), WAV)).text,
+      stop: (frames, said) => {
+        if (!app.listening || !app.doneSpeaking) return;
+        if (said && AssistCore.isStop(said, name())) stop();
+        else cutIn(frames, ctx.sampleRate);
+      },
+    }) : null;
     app.listening = true;
     show();
-    ensureChat().then((chat) => call("POST", "/api/voice/warm", { conversation_id: chat, assist: true })).catch((error) => { if (error.status !== 423) line("a-error", error.message); });
+    ensureChat().then((chat) => call("POST", "/api/voice/warm", { conversation_id: chat, assist: true })).then((status) => {
+      if (!status || app.detector !== detector) return;
+      if (status.turn_error) {
+        line("a-hint", `Smart Turn isn't working, so I'll wait the usual pause. ${status.turn_error}`);
+        detector.checkMs = 0;
+      }
+      if (status.talkover_error) {
+        line("a-hint", `The talk-over check isn't working, so any loud sound can stop me. ${status.talkover_error}`);
+        app.over = null;
+      }
+    }).catch((error) => { if (error.status !== 423) line("a-error", error.message); });
   }
 
   function stopListening() {
@@ -263,7 +293,7 @@
     app.mic.node.disconnect(); app.mic.source.disconnect();
     app.mic.stream.getTracks().forEach((track) => track.stop());
     app.mic.ctx.close().catch(() => {});
-    app.mic = app.detector = null;
+    app.mic = app.detector = app.watch = app.over = null;
     show();
   }
 
@@ -271,22 +301,43 @@
     if (!app.listening || Date.now() < app.ignoreUntil) return;
     if (app.doneSpeaking) {
       // Talking over her stops her, when that setting is on.
-      if (app.settings.voice_barge_in === false || Date.now() - app.playingSince < 600) return;
-      app.loud = SpeechDetector.rms(frame) > Math.max(0.05, app.detector.floor * 8) ? app.loud + 1 : 0;
-      if (app.loud < 6) return;
-      app.loud = 0;
-      hush();
-      app.detector.reset();
-      app.followUntil = Date.now() + FOLLOW_UP_MS;
+      if (app.settings.voice_barge_in === false) return;
+      if (app.over && app.audio && !app.audio.paused) {
+        if (app.overSince !== app.playingSince) { app.overSince = app.playingSince; app.over.begin(); }
+        if (app.over.working) { app.loud = 0; app.over.push(frame, app.detector.floor); return; }
+      }
+      if (Date.now() - app.playingSince < 600) return;
+      app.loud = SpeechDetector.rms(frame) > SpeechDetector.overHer(app.detector.floor) ? app.loud + 1 : 0;
+      if (app.loud >= 6) cutIn([frame], rate);
+      return;
     }
-    const result = app.detector.push(frame, rate);
-    if (!result) return;
-    app.hearing = result.event === "start";
-    show();
-    if (result.event === "end") heard(result.frames, result.speechMs, rate);
+    listenTo(frame, rate);
   }
 
-  async function heard(frames, speechMs, rate) {
+  // You talked over her: stop, and go on from what you have said so far.
+  function cutIn(frames, rate) {
+    app.loud = 0;
+    hush();
+    app.detector.reset();
+    app.followUntil = Date.now() + FOLLOW_UP_MS;
+    for (const frame of frames) listenTo(frame, rate);
+  }
+
+  function listenTo(frame, rate) {
+    const result = app.detector.push(frame, rate);
+    if (!result) return;
+    if (result.event === "pause") { app.watch?.paused(result); return; }
+    app.hearing = result.event === "start";
+    show();
+    if (result.event === "end") heard(app.watch?.words(result.pauseId) || (app.busyHearing ? null : hearWords(result.frames, rate)), result.speechMs);
+  }
+
+  const WAV = { raw: true, headers: { "Content-Type": "audio/wav", "X-Axiom-Background": "1" } };
+  const wavOf = (samples) => new Blob([AssistCore.encodeWav(samples)], { type: "audio/wav" });
+  const hearWords = async (frames, rate) =>
+    (await call("POST", `/api/voice/transcribe${app.chat ? `?conversation=${app.chat}` : ""}`, wavOf(AssistCore.downsample(frames, rate)), WAV)).text;
+
+  async function heard(words, speechMs) {
     if (app.busyHearing) return;  // one at a time
     // Decided when you started talking, not when the words arrive.
     const startedAt = Date.now() - speechMs - 1500;
@@ -294,8 +345,7 @@
     show();
     let text = "";
     try {
-      const wav = new Blob([AssistCore.encodeWav(AssistCore.downsample(frames, rate))], { type: "audio/wav" });
-      ({ text } = await call("POST", `/api/voice/transcribe${app.chat ? `?conversation=${app.chat}` : ""}`, wav, { raw: true, headers: { "Content-Type": "audio/wav", "X-Axiom-Background": "1" } }));
+      text = await words;
     } catch (error) { if (error.status !== 423) { line("a-error", error.message); stopListening(); } }
     app.busyHearing = false;
     show();
@@ -321,6 +371,7 @@
     for (const input of document.querySelectorAll('[name="side"]')) input.checked = input.value === app.settings.assist_side;
     for (const input of document.querySelectorAll('[name="autonomy"]')) input.checked = input.value === app.settings.assist_autonomy;
     $("a-need-name").checked = app.settings.assist_need_name !== false;
+    $("a-show").checked = app.settings.assist_show !== false;
     $("a-blocked").value = app.settings.assist_blocked || "";
     $("a-risky").value = app.settings.assist_risky_sites || "";
     $("a-own").value = app.settings.assist_own_site || "";
@@ -332,7 +383,7 @@
     try {
       app.settings = await call("POST", "/api/settings", {
         assist_side: document.querySelector('[name="side"]:checked').value, assist_autonomy: document.querySelector('[name="autonomy"]:checked').value,
-        assist_need_name: $("a-need-name").checked, assist_blocked: $("a-blocked").value, assist_risky_sites: $("a-risky").value, assist_own_site: $("a-own").value,
+        assist_need_name: $("a-need-name").checked, assist_show: $("a-show").checked, assist_blocked: $("a-blocked").value, assist_risky_sites: $("a-risky").value, assist_own_site: $("a-own").value,
       });
       openSettings(false);
       shell()?.assist_layout?.(app.settings.assist_side, app.folded);

@@ -158,7 +158,7 @@ def main(argv: list[str] | None = None) -> int:
         for grant in services.folders.list():
             services.folders.remove(grant.id)
         grant = services.folders.add(str(tree), "code", "repo")
-        team = services.make_team(client, settings, None)
+        team = services.make_team(client, settings, None, screen=False)
         if rules:
             original = team.prompt
             team.prompt = lambda role: original(role) + "\n\n" + rules  # type: ignore[method-assign]

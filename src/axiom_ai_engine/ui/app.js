@@ -722,17 +722,34 @@ class TurnView {
       try { await api("POST", `/api/runs/${this.runId}/approvals/${event.approval_id}`, { decision }); }
       catch (error) { alertInline(error.message); }
     };
-    const actions = replay
-      ? el("div", { class: "actions" }, el("span", { text: "Expired" }))
-      : el("div", { class: "actions" },
-          el("button", { class: "primary", type: "button", text: event.request_kind === "claude" ? "Send to Claude" : "Allow once", onclick: () => decide("allow") }),
-          event.request_kind === "claude" ? null : el("button", { type: "button", text: "Allow for this chat", onclick: () => decide("allow_session") }),
-          el("button", { class: "danger", type: "button", text: event.request_kind === "claude" ? "Don't send" : "Deny", onclick: () => decide("deny") }));
-    return el("div", { class: "approval", "data-approval": event.approval_id, role: "group", "aria-label": event.request_kind === "claude" ? "Message to Claude" : "Command approval" },
-      el("h3", { text: event.request_kind === "claude" ? `${assistantName() || "The assistant"} wants to send this to Claude, exactly as written` : event.request_kind === "desktop" ? `OK to do this in ${event.folder}?` : event.request_kind === "plugin"
-        ? `${event.agent.charAt(0).toUpperCase()}${event.agent.slice(1)} wants to use the ${event.folder} plugin`
-        : `${event.agent.charAt(0).toUpperCase()}${event.agent.slice(1)} wants to run a command in ${event.folder}${event.cwd && event.cwd !== "." ? "/" + event.cwd : ""}` }),
-      el("pre", { text: event.command }), actions);
+    const scan = event.request_kind === "scan" || event.request_kind === "safety_check";
+    const claude = event.request_kind === "claude";
+    const capture = event.request_kind === "capture";
+    const warnings = Array.isArray(event.warnings) ? event.warnings : [];
+    // Risky scans (those that carry a strong warning) aren't offered "allow for this chat":
+    // the person is asked fresh each time. A message to Claude is never carried over either.
+    const risky = warnings.some((text) => /CAN KNOCK|password|lock accounts|probe for weaknesses|internet/i.test(text));
+    const primaryText = claude ? "Send to Claude" : scan ? "Allow this scan" : capture ? "Allow this recording" : "Allow once";
+    const buttons = [el("button", { class: "primary", type: "button", text: primaryText, onclick: () => decide("allow") })];
+    if (!claude && !(scan && risky) && !["desktop", "file", "capture"].includes(event.request_kind)) buttons.push(el("button", { type: "button", text: "Allow for this chat", onclick: () => decide("allow_session") }));
+    buttons.push(el("button", { class: "danger", type: "button", text: claude ? "Don't send" : "Deny", onclick: () => decide("deny") }));
+    const actions = replay ? el("div", { class: "actions" }, el("span", { text: "Expired" })) : el("div", { class: "actions" }, ...buttons);
+    const name = `${event.agent.charAt(0).toUpperCase()}${event.agent.slice(1)}`;
+    let heading;
+    if (claude) heading = `${assistantName() || "The assistant"} wants to send this to Claude, exactly as written`;
+    else if (event.request_kind === "desktop") heading = `OK to do this in ${event.folder}?`;
+    else if (event.request_kind === "file") heading = "OK to make this change?";
+    else if (event.request_kind === "plugin") heading = `${name} wants to use the ${event.folder} plugin`;
+    else if (event.request_kind === "safety_check") heading = `${name} wants to check ${event.folder}`;
+    else if (capture) heading = `${name} wants to record this computer's network traffic on ${event.folder} for ${event.timeout} second${event.timeout === 1 ? "" : "s"}`;
+    else if (event.request_kind === "scan") heading = `${name} wants to run a network scan${event.cwd && event.cwd !== "." ? " on " + event.cwd : ""}`;
+    else heading = `${name} wants to run a command in ${event.folder}${event.cwd && event.cwd !== "." ? "/" + event.cwd : ""}`;
+    const card = el("div", { class: `approval${scan && risky ? " risky" : ""}`, "data-approval": event.approval_id, role: "group", "aria-label": claude ? "Message to Claude" : "Approval" },
+      el("h3", { text: heading }),
+      el("pre", { text: event.command }));
+    for (const warning of warnings) card.append(el("p", { class: "approval-warn", text: warning }));
+    card.append(actions);
+    return card;
   }
 
   async finish(text, replay = false) {
@@ -943,6 +960,7 @@ function fillSettings() {
   $("remote_model_url").value = settings.remote_model_url || "";
   $("remote_model_name").value = settings.remote_model_name || "";
   $("remote_frees_gpu").checked = settings.remote_frees_gpu !== false;
+  $("sealed_vpn").value = settings.sealed_vpn || "";
   $("share_preferences").checked = settings.share_preferences !== false;
   renderShareStatus();
   $("model-key").value = "";
@@ -951,6 +969,8 @@ function fillSettings() {
   $("model_thinking").checked = Boolean(settings.model_thinking);
   $("auto_context").checked = settings.auto_context !== false;
   $("engine_autostart").checked = settings.engine_autostart !== false;
+  $("network_scan").checked = Boolean(settings.network_scan);
+  $("wireshark").checked = Boolean(settings.wireshark);
   $("self_check").checked = Boolean(settings.self_check);
   $("self_improve").checked = settings.self_improve !== false;
   $("self_check_hour").value = settings.self_check_hour ?? 3;
@@ -958,6 +978,8 @@ function fillSettings() {
   $("assistant_name").value = settings.assistant_name || "";
   $("assistant_full_name").value = settings.assistant_full_name || "";
   $("app_icon").value = settings.app_icon || "";
+  $("whole_computer").checked = settings.whole_computer === true;
+  $("computer_keep_out").value = settings.computer_keep_out || "";
   $("rules_note").value = settings.rules_note || "";
   $("tests_folder").value = settings.tests_folder || "";
   renderTests();
@@ -1095,7 +1117,7 @@ async function saveSettings() {
     external_model: $("external-model").value,
     remote_model_url: $("remote_model_url").value,
     remote_model_name: $("remote_model_name").value,
-    remote_frees_gpu: $("remote_frees_gpu").checked,
+    remote_frees_gpu: $("remote_frees_gpu").checked, sealed_vpn: $("sealed_vpn").value,
     share_preferences: $("share_preferences").checked,
     active_model_id: chosen ? chosen.value : state.data.settings.active_model_id,
   };
@@ -1103,12 +1125,16 @@ async function saveSettings() {
   body.model_thinking = $("model_thinking").checked;
   body.auto_context = $("auto_context").checked;
   body.engine_autostart = $("engine_autostart").checked;
+  body.network_scan = $("network_scan").checked;
+  body.wireshark = $("wireshark").checked;
   body.self_check = $("self_check").checked;
   body.self_improve = $("self_improve").checked;
   body.self_check_hour = Number($("self_check_hour").value);
   body.assistant_name = $("assistant_name").value;
   body.assistant_full_name = $("assistant_full_name").value;
   body.app_icon = $("app_icon").value;
+  body.whole_computer = $("whole_computer").checked;
+  body.computer_keep_out = $("computer_keep_out").value;
   body.rules_note = $("rules_note").value;
   body.tests_folder = $("tests_folder").value;
   Object.assign(body, voiceSettingsBody());
@@ -1420,8 +1446,8 @@ function transcribePath() {
   return state.conversationId ? `/api/voice/transcribe?conversation=${encodeURIComponent(state.conversationId)}` : "/api/voice/transcribe";
 }
 
-async function apiAudio(path, blob) {
-  const response = await fetch(path, { method: "POST", headers: { "X-Axiom-Token": TOKEN, "Content-Type": "audio/wav" }, body: blob });
+async function apiAudio(path, blob, kind = "audio/wav") {
+  const response = await fetch(path, { method: "POST", headers: { "X-Axiom-Token": TOKEN, "Content-Type": kind }, body: blob });
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(payload.error || `Request failed (${response.status})`);
   return payload;
@@ -1445,7 +1471,7 @@ async function apiSpeechFace(text, face) {
     throw new Error(payload.error || `Request failed (${response.status})`);
   }
   const start = response.headers.get("X-Face-Start");
-  return { blob: await response.blob(), faceStart: start === null ? null : Number(start) };
+  return { blob: await response.blob(), faceStart: start === null ? null : Number(start), gesture: response.headers.get("X-Sam-Gesture") || "" };
 }
 
 function hint(text) { $("composer-hint").textContent = text || ""; }
@@ -1606,8 +1632,29 @@ async function startConversation() {
   }
   const settings = state.data?.settings || {};
   convo.on = true;
-  convo.detector = new SpeechDetector({ pauseMs: Math.round((Number(settings.voice_conversation_pause) || 0.8) * 1000) });
+  convo.detector = new SpeechDetector({ pauseMs: Math.round((Number(settings.voice_conversation_pause) || 0.8) * 1000), checkMs: settings.voice_smart_turn ? TURN_CHECK_MS : 0 });
+  convo.watch = null;
   convo.ctx = new AudioContext();
+  if (settings.voice_smart_turn) {
+    const rate = convo.ctx.sampleRate, detector = convo.detector;
+    convo.watch = new TurnWatch({
+      detector,
+      judge: (frames) => apiAudio("/api/voice/turn", encodeWav(downsample(frames, rate).slice(-8 * TARGET_RATE), TARGET_RATE)),
+      hear: (frames) => hearWords(frames, rate),
+      finished: (text, speechMs) => heardInConversation(Promise.resolve(text), speechMs),
+      live: () => convo.on && convo.detector === detector && convo.phase === "hearing" && !convo.muted,
+    });
+  }
+  convo.over = null;
+  if (settings.voice_smart_talkover && settings.voice_barge_in) {
+    const rate = convo.ctx.sampleRate;
+    convo.over = new TalkOver({
+      rate, downsample,
+      ask: (sound, start) => apiAudio(`/api/voice/talkover${start ? "?start=1" : ""}`, sound, "application/octet-stream"),
+      hear: async (frames) => (await apiAudio(state.conversationId ? `${transcribePath()}&aside=1` : transcribePath(), encodeWav(downsample(frames, rate), TARGET_RATE))).text,
+      stop: (frames) => { if (convo.on && convo.phase === "speaking") cutIn(frames, rate); },
+    });
+  }
   convo.source = convo.ctx.createMediaStreamSource(convo.stream);
   convo.node = convo.ctx.createScriptProcessor(2048, 1, 1);
   convo.node.onaudioprocess = (event) => onConvoAudio(new Float32Array(event.inputBuffer.getChannelData(0)), convo.ctx.sampleRate);
@@ -1627,7 +1674,19 @@ async function startConversation() {
   }
   // Load the speech model now, so the first thing you say isn't slowed down.
   // Warm up speech recognition and have the model read this chat ahead of time.
-  api("POST", "/api/voice/warm", state.conversationId ? { conversation_id: state.conversationId } : {}).catch((error) => alertInline(error.message));
+  api("POST", "/api/voice/warm", state.conversationId ? { conversation_id: state.conversationId } : {}).then((status) => {
+    if (!convo.on) return;
+    const notes = [];
+    if (status.turn_error) {
+      notes.push(`Smart Turn isn't working, so I'll wait the usual pause. ${status.turn_error}`);
+      convo.detector.checkMs = 0;
+    }
+    if (status.talkover_error) {
+      notes.push(`The talk-over check isn't working, so any loud sound can stop me. ${status.talkover_error}`);
+      convo.over = null;
+    }
+    if (notes.length) convoBanner(notes.join(" "));
+  }).catch((error) => alertInline(error.message));
 }
 
 function stopConversation() {
@@ -1637,7 +1696,7 @@ function stopConversation() {
   convo.source?.disconnect();
   convo.stream?.getTracks().forEach((track) => track.stop());
   convo.ctx?.close().catch(() => {});
-  convo.node = convo.source = convo.stream = convo.ctx = convo.detector = null;
+  convo.node = convo.source = convo.stream = convo.ctx = convo.detector = convo.watch = convo.over = null;
   convo.engineStart = null;
   convo.muted = false;
   showStage(false);
@@ -1661,31 +1720,47 @@ function onConvoAudio(frame, rate) {
     // her voice is really playing (not while the answer is still being prepared, when
     // the end of your own sentence or a noise used to cut her off before she began).
     if (!state.data?.settings?.voice_barge_in) return;
-    if (!voice.audio || voice.audio.paused || !voice.playingSince || Date.now() - voice.playingSince < 600) { convo.loudRun = 0; return; }
-    const loud = SpeechDetector.rms(frame) > Math.max(0.05, convo.detector.floor * 8);
-    convo.loudRun = loud ? convo.loudRun + 1 : 0;
-    if (convo.loudRun >= 6) {
-      if (state.runId) { convo.cutRun = state.runId; api("POST", `/api/runs/${state.runId}/stop`).catch(() => {}); }
-      stopSpeaking();
-      resumeListening();
-      convo.ignoreUntil = 0;
-      convo.detector.push(frame, rate);
+    if (convo.over && voice.audio && !voice.audio.paused && voice.playingSince) {
+      if (convo.overSince !== voice.playingSince) { convo.overSince = voice.playingSince; convo.over.begin(); }
+      if (convo.over.working) { convo.loudRun = 0; convo.over.push(frame, convo.detector.floor); return; }
     }
+    if (!voice.audio || voice.audio.paused || !voice.playingSince || Date.now() - voice.playingSince < 600) { convo.loudRun = 0; return; }
+    const loud = SpeechDetector.rms(frame) > SpeechDetector.overHer(convo.detector.floor);
+    convo.loudRun = loud ? convo.loudRun + 1 : 0;
+    if (convo.loudRun >= 6) cutIn([frame], rate);
     return;
   }
+  listenTo(frame, rate);
+}
+
+// You talked over her: stop, and go on from what you have said so far.
+function cutIn(frames, rate) {
+  if (state.runId) { convo.cutRun = state.runId; api("POST", `/api/runs/${state.runId}/stop`).catch(() => {}); }
+  stopSpeaking();
+  resumeListening();
+  convo.ignoreUntil = 0;
+  for (const frame of frames) listenTo(frame, rate);
+}
+
+function listenTo(frame, rate) {
   if (convo.phase !== "listening" && convo.phase !== "hearing") return;
   const result = convo.detector.push(frame, rate);
   if (!result) return;
   if (result.event === "start") convoPhase("hearing");
-  else if (result.event === "end") heardInConversation(result.frames, result.speechMs, rate);
+  else if (result.event === "pause") convo.watch?.paused(result);
+  else if (result.event === "end") heardInConversation(convo.watch?.words(result.pauseId) || hearWords(result.frames, rate), result.speechMs);
 }
 
-async function heardInConversation(frames, speechMs, rate) {
+async function hearWords(frames, rate) {
+  return (await apiAudio(transcribePath(), encodeWav(downsample(frames, rate), TARGET_RATE))).text;
+}
+
+async function heardInConversation(words, speechMs) {
   convoPhase("thinking");
   hint("Turning your speech into text…");
   let text = "";
   try {
-    ({ text } = await apiAudio(transcribePath(), encodeWav(downsample(frames, rate), TARGET_RATE)));
+    text = await words;
   } catch (error) {
     convoProblem(error.message);
     resumeListening();
@@ -1716,13 +1791,17 @@ async function heardInConversation(frames, speechMs, rate) {
 // In conversation mode you are looking away from the screen: say what went wrong out
 // loud as well as showing it, instead of silently going back to listening.
 function convoProblem(message) {
+  convoBanner(message);
+  if (convo.on) speak(`Sorry, I couldn't answer. ${message}`).catch(() => {});
+}
+
+function convoBanner(message) {
   alertInline(message);
   const banner = $("convo-alert");
   banner.textContent = message;
   banner.hidden = false;
   clearTimeout(convo.alertTimer);
   convo.alertTimer = setTimeout(() => { banner.hidden = true; }, 12000);
-  if (convo.on) speak(`Sorry, I couldn't answer. ${message}`).catch(() => {});
 }
 
 $("convo").addEventListener("click", () => (convo.on ? stopConversation() : startConversation()));
@@ -1749,6 +1828,7 @@ function stopSpeaking() {
   speechQueue.closed = true;
   speechQueue.wake?.();
   voice.audioDone?.();
+  convo.over?.end();
   AxiomSam.cancel();
   $("stop-speaking").hidden = true;
   if (convo.on && convo.phase === "speaking") resumeListening();
@@ -1772,6 +1852,7 @@ function playBlob(blob, faceStart = null) {
     if (voice.url) URL.revokeObjectURL(voice.url);
     voice.url = URL.createObjectURL(blob);
     voice.audio = new Audio(voice.url);
+    convo.over?.hers.follow(blob, voice.audio, convo.ctx);
     AxiomAvatar.follow(voice.audio);
     AxiomSam.follow(voice.audio, faceStart);
     voice.audio.addEventListener("playing", () => { if (!voice.playingSince) voice.playingSince = Date.now(); revealAnswers(); });
@@ -1801,8 +1882,11 @@ function beginSpeech() {
   speechQueue.done = runSpeech(voice.speakToken);
 }
 
-// Pieces shorter than this are joined to a neighbour before they are spoken.
-const MIN_PIECE = 40;
+// Pieces shorter than this are joined to a neighbour before they are spoken: about 5 s of
+// her voice. Her face holds back the last ~3 s of a piece until the next one's sound comes,
+// so after a piece under ~4 s she often fell silent for 1-3 s (15 of 21 such joins in the
+// 23 Dec overnight run, 2 of 32 after longer ones).
+const MIN_PIECE = 80;
 function joinShort(pieces) {
   const out = [];
   for (const piece of pieces) {
@@ -1823,10 +1907,11 @@ function addSpeech(text) {
 // The first piece of an answer, cut short so her voice starts quickly (but about 3 s or
 // more: her face needs that much sound before it shows a first frame): after the first
 // sentence, colon or semicolon (answers often open "Here are three tips:"), else at a
-// comma, else at a word near 160 characters.
+// comma, else at a word near 160 characters. Pieces up to 110 characters (~7 s) are left
+// whole: short enough to make quickly.
 function firstSentence(text) {
   text = text || "";
-  if (text.length <= 160) return [text];
+  if (text.length <= 110) return [text];
   const cut = /^(.{40,200}?[.!?:;])\s+(\S.*)$/s.exec(text) || /^(.{50,160}?,)\s+(\S.*)$/s.exec(text);
   if (cut) return [cut[1], cut[2]];
   const space = text.lastIndexOf(" ", 160);
@@ -1844,13 +1929,26 @@ async function runSpeech(token) {
   const settings = state.data?.settings || {};
   const live = () => token === voice.speakToken;
   const chunks = [];
-  let ahead = null;
+  // Pieces asked for ahead of the one playing (their texts are chunks[0], chunks[1], ...).
+  // Two ahead: her face holds back the last ~3 s of a piece until the next one's sound
+  // comes, so with only one ahead she fell silent after short pieces (~4 s).
+  const AHEAD = 2;
+  const ahead = [];
   let face = null;  // Sam's face session for this answer, made with the first sound
   let first = true;
   const say = (text) => (face ? apiSpeechFace(text, AxiomSam.nextPiece(face)) : apiSpeech(text).then((blob) => ({ blob, faceStart: null })));
   // Once the answer is complete and every piece has been asked for, tell her face at once.
   // (the next piece, made ahead, is still in chunks until it plays)
-  const allAsked = () => speechQueue.closed && !speechQueue.pending.length && (!chunks.length || (chunks.length === 1 && ahead?.text === chunks[0]));
+  const allAsked = () => speechQueue.closed && !speechQueue.pending.length && chunks.length <= ahead.length;
+  // Without her face, one ahead is enough (nothing waits for the next piece's sound).
+  const topUp = () => {
+    const most = face ? AHEAD : 1;
+    while (live() && ahead.length < most && chunks.length > ahead.length) {
+      const piece = { text: chunks[ahead.length], audio: say(chunks[ahead.length]) };
+      piece.audio.catch(() => {});
+      ahead.push(piece);
+    }
+  };
   speechQueue.onClose = () => { if (face && allAsked()) AxiomSam.endReply(face); };
   // In conversation the next sentence often arrives while this one plays. Ask for its sound
   // then, not after this one ends: her face holds back the last ~3 s of a piece until it
@@ -1858,15 +1956,18 @@ async function runSpeech(token) {
   const makeNextWhilePlaying = async (played) => {
     let over = false;
     played.finally(() => { over = true; speechQueue.wake?.(); }).catch(() => {});
-    while (live() && !over && !ahead && !chunks.length) {
-      if (speechQueue.pending.length) { chunks.push(...await speechQueue.pending.shift()); break; }
+    while (live() && !over && chunks.length < AHEAD) {
+      if (speechQueue.pending.length) {
+        chunks.push(...await speechQueue.pending.shift());
+        if (face) topUp();  // ask for each piece as soon as it is there
+        continue;
+      }
       if (speechQueue.closed) break;
       await new Promise((resolve) => { speechQueue.wake = resolve; });
       speechQueue.wake = null;
     }
-    if (live() && !ahead && chunks.length && face && settings.voice_tts !== "system" && settings.voice_tts !== "off") {
-      ahead = { text: chunks[0], audio: say(chunks[0]) };
-      ahead.audio.catch(() => {});
+    if (live() && face) {
+      topUp();
       if (allAsked()) AxiomSam.endReply(face);
     }
   };
@@ -1883,7 +1984,15 @@ async function runSpeech(token) {
       if (settings.voice_tts === "off") { chunks.length = 0; continue; }
       if (!voice.speaking) { voice.speaking = true; $("stop-speaking").hidden = false; }
       // Start with one short sentence, so the first sound comes quickly.
-      if (first) { first = false; chunks.splice(0, 1, ...firstSentence(chunks[0])); }
+      if (first) {
+        first = false;
+        const [opening, rest] = firstSentence(chunks[0]);
+        // A short leftover spoken on its own brings back the pause (her face holds back its
+        // last ~3 s): join it to the next piece, or don't cut when there is none yet.
+        if (rest && rest.length < MIN_PIECE) {
+          if (chunks.length > 1) chunks.splice(0, 2, opening, `${rest} ${chunks[1]}`);
+        } else if (rest) chunks.splice(0, 1, opening, rest);
+      }
       const chunk = chunks.shift();
       if (settings.voice_tts === "system") {
         if (!localSystemVoices().length) throw new Error("No Windows voices are installed on this computer.");
@@ -1893,18 +2002,28 @@ async function runSpeech(token) {
       if (face === null && AxiomSam.live()) face = (await AxiomSam.beginReply()) || false;
       if (!live()) return;
       // Make the next piece while this one plays, so there are no long gaps.
-      const audio = ahead && ahead.text === chunk ? ahead.audio : say(chunk);
-      ahead = null;
-      if (chunks.length) { ahead = { text: chunks[0], audio: say(chunks[0]) }; ahead.audio.catch(() => {}); }
+      const audio = ahead.length && ahead[0].text === chunk ? ahead.shift().audio : say(chunk);
+      topUp();
       if (face && allAsked()) AxiomSam.endReply(face);
-      const { blob, faceStart } = await audio;
+      const { blob, faceStart, gesture } = await audio;
       if (!live()) return;
       AxiomSam.caption(chunk, chunks[0] || "");
-      await AxiomSam.ready(faceStart);
-      if (!live()) return;
-      const played = playBlob(blob, faceStart);
-      const fetched = makeNextWhilePlaying(played);
-      await played;
+      // Ask for the next piece now, while her face is still getting ready for this one, not
+      // once it starts playing: her face needs about 3 s of sound before its first frames,
+      // so the next piece arriving early brings her first frame ~1 s sooner.
+      let playbackOver;
+      const playing = new Promise((resolve) => { playbackOver = resolve; });
+      const fetched = makeNextWhilePlaying(playing);
+      let played = null;
+      try {
+        await AxiomSam.ready(faceStart);
+        if (!live()) return;
+        played = playBlob(blob, faceStart);
+        AxiomSam.gesture(gesture);
+        await played;
+      } finally {
+        playbackOver();
+      }
       await fetched;
     }
   } catch (error) {
@@ -1944,8 +2063,8 @@ $("speak-toggle").addEventListener("click", async () => {
   } catch (error) { alertInline(error.message); }
 });
 
-const VOICE_TEXT_FIELDS = ["voice_stt_path", "voice_stt_model", "voice_language", "voice_piper_path", "voice_piper_model", "voice_indonesian_model", "voice_kokoro_model", "voice_kokoro_voices", "voice_kokoro_voice", "voice_voicea_python", "voice_voicea_folder", "voice_voicea_speaker"];
-const VOICE_CHECK_FIELDS = ["voice_stt_gpu", "voice_auto_send", "voice_speak_replies", "voice_barge_in", "voice_voicea_gpu", "voice_fast_stt"];
+const VOICE_TEXT_FIELDS = ["voice_stt_path", "voice_stt_model", "voice_language", "voice_piper_path", "voice_piper_model", "voice_indonesian_model", "voice_kokoro_model", "voice_kokoro_voices", "voice_kokoro_voice", "voice_voicea_python", "voice_voicea_folder", "voice_voicea_speaker", "voice_turn_model", "voice_talkover_model"];
+const VOICE_CHECK_FIELDS = ["voice_stt_gpu", "voice_auto_send", "voice_speak_replies", "voice_barge_in", "voice_voicea_gpu", "voice_fast_stt", "voice_smart_turn", "voice_smart_talkover"];
 
 function fillSystemVoices(selected) {
   const select = $("voice_system_voice");
@@ -2044,6 +2163,46 @@ $("avatar-remove").addEventListener("click", async () => {
 });
 loadAvatarPicture();
 
+// Her full-body picture, for the full body switch in her panel.
+async function loadBodyPicture() {
+  try { const result = await api("GET", "/api/avatar/fullbody"); AxiomSam.setFigure(result.picture); } catch (error) { /* shoulders up only */ }
+  await loadBodyClips();
+}
+const CLIP_NAMES = { idle: "standing", shift: "standing shift", work: "working", work2: "working 2", work3: "working 3", work4: "working 4", sit: "sitting", "sit-shift": "sitting shift", talk: "talking", explain: "explaining", emphasis: "stressing", question: "asking", concern: "worried", warm: "greeting", count: "listing" };
+async function loadBodyClips(names) {
+  try {
+    const clips = names || (await api("GET", "/api/avatar/clips")).clips;
+    $("avatar-clips").textContent = clips.length ? `Clips: ${clips.map((name) => CLIP_NAMES[name]).join(", ")}` : "No clips yet: the still picture is shown.";
+    let pose = state.data?.settings?.avatar_body_pose;
+    if (!pose) { try { pose = (await api("GET", "/api/state")).settings?.avatar_body_pose; } catch (error) { pose = "stand"; } }
+    await AxiomSam.setClips(clips, pose);
+  } catch (error) { /* the still picture stays */ }
+}
+$("avatar-clip-use").addEventListener("click", async () => {
+  $("avatar-error").textContent = "";
+  try { const result = await api("POST", `/api/avatar/clips/${$("avatar-clip-name").value}`, { path: $("avatar-clip-path").value }); $("avatar-clip-path").value = ""; await loadBodyClips(result.clips); }
+  catch (error) { $("avatar-error").textContent = error.message; }
+});
+$("avatar-clip-remove").addEventListener("click", async () => {
+  $("avatar-error").textContent = "";
+  try { const result = await api("DELETE", `/api/avatar/clips/${$("avatar-clip-name").value}`); await loadBodyClips(result.clips); }
+  catch (error) { $("avatar-error").textContent = error.message; }
+});
+$("avatar_body_pose").addEventListener("change", async () => {
+  $("avatar-error").textContent = "";
+  try { await api("POST", "/api/settings", { avatar_body_pose: $("avatar_body_pose").value }); await refresh(); await loadBodyClips(); }
+  catch (error) { $("avatar-error").textContent = error.message; }
+});
+$("avatar-body-use").addEventListener("click", async () => {
+  $("avatar-error").textContent = "";
+  try { const result = await api("POST", "/api/avatar/fullbody", { path: $("avatar-body-path").value }); AxiomSam.setFigure(result.picture); $("avatar-body-path").value = ""; }
+  catch (error) { $("avatar-error").textContent = error.message; }
+});
+$("avatar-body-remove").addEventListener("click", async () => {
+  $("avatar-error").textContent = "";
+  try { await api("DELETE", "/api/avatar/fullbody"); AxiomSam.setFigure(null); } catch (error) { $("avatar-error").textContent = error.message; }
+});
+
 // ---- Sam: the live face panel and the conversation stage ---------------------------
 // Conversation mode shows Sam big, over the chat, when her live face is on.
 function showStage(on) {
@@ -2067,11 +2226,13 @@ function fillFaceSettings() {
   const settings = state.data?.settings || {};
   $("avatar_face").checked = Boolean(settings.avatar_face);
   $("avatar_face_runtime").value = settings.avatar_face_runtime || "";
+  $("avatar_face_moods").value = String(settings.avatar_face_moods ?? 0.5);
+  $("avatar_body_pose").value = settings.avatar_body_pose === "sit" ? "sit" : "stand";
 }
 $("face-save").addEventListener("click", async () => {
   $("face-error").textContent = "";
   try {
-    await api("POST", "/api/settings", { avatar_face: $("avatar_face").checked, avatar_face_runtime: $("avatar_face_runtime").value.trim() });
+    await api("POST", "/api/settings", { avatar_face: $("avatar_face").checked, avatar_face_runtime: $("avatar_face_runtime").value.trim(), avatar_face_moods: Number($("avatar_face_moods").value) });
     if (!$("avatar_face").checked) await api("POST", "/api/face/stop");
     await refresh();
     $("face-status").textContent = $("avatar_face").checked ? "Saved. Sam is waking up (about half a minute)." : "Saved. Live face off.";
@@ -2080,6 +2241,9 @@ $("face-save").addEventListener("click", async () => {
 });
 $("open-settings").addEventListener("click", fillFaceSettings);
 AxiomSam.mount();
+// She keeps working until her voice actually starts, not just until the answer is written.
+AxiomSam.workingWhen(() => avatarMode() === "thinking" || (voice.speaking && !voice.playingSince));
+loadBodyPicture();
 // ---- kids' safe mode (see guard.py) -------------------------------------------------
 // Locked: only safe chats show, and the owner's tools are hidden. The server enforces
 // all of it; this only keeps the page tidy and offers the PIN box.
@@ -2144,6 +2308,12 @@ for (const id of ["open-settings", "open-memory", "open-extensions", "open-voice
     askUnlock();
   }, { capture: true });
 }
+
+// ---- her terminal: a window with the commands you allowed, live (terminal.html) -------
+$("open-terminal").addEventListener("click", () => {
+  if (window.pywebview?.api?.open_terminal) window.pywebview.api.open_terminal();
+  else window.open("/terminal.html", "axiom-terminal", "width=820,height=460");
+});
 
 // ---- assist mode: a small window beside your work (assist.html) ----------------------
 $("open-assist").addEventListener("click", async () => {

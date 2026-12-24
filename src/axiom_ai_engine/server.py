@@ -25,20 +25,23 @@ from typing import Any, Callable
 from urllib.parse import parse_qs, urlsplit
 
 from . import APP_NAME, __version__
-from .agents import AgentTeam, Run, lead_system, memory_block, rules_block, run_turn
+from .agents import SCREEN_STEPS, AgentTeam, Run, lead_system, memory_block, rules_block, run_turn
 from .brain import FileIndex
 from .audit import AuditLog
 from .commands import CommandRunner
 from .config import SettingsError, SettingsStore
-from .desktop import open_desktop
+from .computer import Computer
+from .desktop import DesktopError, clean_url, open_desktop
 from .engine import EngineError, EngineManager, list_external_models
 from .folders import FileTools, FolderError, FolderRegistry
 from .avatar import AvatarError, AvatarStore
-from .face_live import FaceError, LiveFace
+from .face_live import FaceError, LiveFace, gesture_for, mood_for
 from .claude_line import ClaudeLine
 from .guard import Guard, GuardError, safe_reply
 from .remote import FallbackClient, ModelKey, RemoteModel
 from .prefsync import PrefSync
+from .sealed_net import NetError
+from .sealed_vm import SealedBrowser, SealedError
 from .sysinfo import SystemInfo
 from .selfcheck import Hooks, OverlaySkills, SelfCheck
 from .hardware import detect
@@ -49,7 +52,9 @@ from .skills import SkillError, SkillLibrary
 from .models import ModelError, ModelLibrary, default_search_folders, find_gguf_files, find_llama_server
 from .evals import EvalError, EvalRunner, EvalCase, load_tests
 from .store import CHAT_FLAGS, ConversationStore, MemoryStore, ProjectStore, read_rules
-from .voice import KOKORO_NAME, MAX_AUDIO_BYTES, SpeechToText, TextToSpeech, VoiceError, describe_kokoro_voice, kokoro_available, silent_wav, speech_chunks
+from .talkover import MAX_TALK_BYTES, TalkOverDetector
+from .turn import MAX_TURN_BYTES, TurnDetector
+from .voice import KOKORO_NAME, MAX_AUDIO_BYTES, SpeechToText, TextToSpeech, VoiceError, describe_kokoro_voice, kokoro_available, settle_language, silent_wav, speech_chunks, SURE_LANGUAGE
 
 MAX_BODY_BYTES = 2 * 1024 * 1024
 STATIC_FILES = {
@@ -58,10 +63,14 @@ STATIC_FILES = {
     "/vad.js": ("vad.js", "text/javascript; charset=utf-8"),
     "/avatar.js": ("avatar.js", "text/javascript; charset=utf-8"),
     "/claude.js": ("claude.js", "text/javascript; charset=utf-8"),
+    "/sealed.js": ("sealed.js", "text/javascript; charset=utf-8"),
     "/sam.js": ("sam.js", "text/javascript; charset=utf-8"),
     "/assist.html": ("assist.html", "text/html; charset=utf-8"),
     "/assist.js": ("assist.js", "text/javascript; charset=utf-8"),
     "/assist_core.js": ("assist_core.js", "text/javascript; charset=utf-8"),
+    "/terminal.html": ("terminal.html", "text/html; charset=utf-8"),
+    "/terminal.js": ("terminal.js", "text/javascript; charset=utf-8"),
+    "/terminal.css": ("terminal.css", "text/css; charset=utf-8"),
     "/assist.css": ("assist.css", "text/css; charset=utf-8"),
     "/style.css": ("style.css", "text/css; charset=utf-8"),
     "/logo.png": ("logo.png", "image/png"),
@@ -89,7 +98,7 @@ class RawResponse:
 # otherwise safe mode would never lock again on its own.
 BACKGROUND_ROUTES = {"/api/claude-line/messages"}
 
-RAW_UPLOAD_ROUTES = {"/api/voice/transcribe": ("audio/wav", MAX_AUDIO_BYTES)}
+RAW_UPLOAD_ROUTES = {"/api/voice/transcribe": ("audio/wav", MAX_AUDIO_BYTES), "/api/voice/turn": ("audio/wav", MAX_TURN_BYTES), "/api/voice/talkover": ("application/octet-stream", MAX_TALK_BYTES)}
 
 
 PRIVATE_KEEP_SECONDS = 15 * 60
@@ -125,11 +134,14 @@ LOCKED_ROUTES: list[tuple[str, re.Pattern[str], str]] = [
         ("POST", "/api/guard/unlock", ""),
         ("POST", "/api/guard/lock", ""),
         ("GET", "/api/avatar", ""),
+        ("GET", "/api/avatar/fullbody", ""),
+        ("GET", "/api/avatar/mouths", ""),
+        ("GET", "/api/avatar/clips(/(idle|shift|work|work2|work3|work4|sit|sit-shift|talk|explain|emphasis|question|concern|warm|count))?", ""),
         ("GET", "/api/face/(status|still|idle|frames)", ""),
         ("POST", "/api/face/(start|begin|end|cancel|clock)", ""),
         ("POST", "/api/engine/start", ""),
         ("GET", "/api/voice/(status|voices)", ""),
-        ("POST", "/api/voice/(transcribe|warm|stop|speak)", ""),
+        ("POST", "/api/voice/(transcribe|turn|talkover|warm|stop|speak)", ""),
         ("POST", "/api/conversations", ""),
         ("GET", "/api/conversations/(?P<conversation_id>c[0-9a-f]{12})", "chat"),
         ("POST", "/api/conversations/(?P<conversation_id>c[0-9a-f]{12})", "chat"),
@@ -145,7 +157,7 @@ class Services:
         self.home = home
         self.settings = SettingsStore(home)
         vault = lambda: self.settings.load().get("memory_vault") or ""  # noqa: E731
-        self.folders = FolderRegistry(home, vault)
+        self.folders = FolderRegistry(home, vault, Computer(self.settings.load, [Path(__file__).resolve().parents[2], home]))
         self.files = FileTools(self.folders, home / "backups")
         self.commands = CommandRunner(self.files)
         self.audit = AuditLog(home)
@@ -153,7 +165,8 @@ class Services:
         self.face = LiveFace(home)
         self.conversations = ConversationStore(home)
         self.guard = Guard(home)
-        self.desktop = open_desktop(locked=self.guard.locked, settings=self.settings.load, own_profile=str((home / "own-browser").resolve()))
+        self.sealed = SealedBrowser(home, self.settings.load, self.guard.locked, self.audit.record)
+        self.desktop = open_desktop(locked=self.guard.locked, settings=self.settings.load, own_profile=str((home / "own-browser").resolve()), sealed=self.sealed)
         self.desktop.guard_own()
         self.claude = ClaudeLine(home, self.guard.locked)
         self.projects = ProjectStore(home)
@@ -170,12 +183,18 @@ class Services:
         self.private_until = float("-inf")  # until then this computer's model stays loaded for a private chat
         self.parked_for_remote = False  # this computer's model was unloaded for the other's
         self.stt = SpeechToText(home)
+        self.turn = TurnDetector()
+        self.talkover = TalkOverDetector()
         self.tts = TextToSpeech(home)
         self.arbiter = GpuArbiter(self._yield_gpu, self.engine.resume_after_gpu)
         self.jobs = JobQueue(home, self.arbiter, job_handlers)
         self.evals = EvalRunner(home)
         self.runs: dict[str, Run] = {}
         self.active_by_conversation: dict[str, str] = {}
+        # Spoken language per chat (whisper code), and the one heard for the next spoken turn.
+        self.spoken_language: dict[str, str] = {}
+        self.turn_language: dict[str, str | None] = {}
+        self.speaking_language: str | None = None  # of the latest spoken turn: picks the voice that reads it
         self._lock = threading.Lock()
         self._hardware: dict[str, Any] | None = None
         self.switching: dict[str, str] = {}
@@ -195,6 +214,16 @@ class Services:
         self.selfcheck.start_schedule()
         self.prefsync = PrefSync(home, self.settings, self.audit.record)
         self.system_info = SystemInfo()
+
+    def stop_work(self, wait: float = 5.0) -> None:
+        """The app is closing: end every answer and what it started, so no command or scan
+        carries on with no window and no Stop button."""
+        for run in list(self.runs.values()):
+            run.stop.set()
+        self.commands.terminal.close()
+        until = time.monotonic() + wait
+        while time.monotonic() < until and (self.commands.terminal.since(0)["running"] or any(not run.done for run in list(self.runs.values()))):
+            time.sleep(0.05)
 
     def model_client(self, settings: dict[str, Any]) -> Any:
         """The model to chat with: the other computer's when it is up (falling back to this
@@ -275,8 +304,9 @@ class Services:
         chat = self.conversations.memory(conversation_id) if conversation_id else ""
         return rules_block(self.rules()) + memory_block(self.memory.load(), chat)
 
-    def make_team(self, client: ChatClient, settings: dict[str, Any], remember: Callable[[str, str], str] | None, *, read_only: bool = False, skills: Any = None, assist: bool = False) -> AgentTeam:
-        return AgentTeam(client=client, folders=self.folders, files=self.files, commands=self.commands, audit=self.audit, settings=settings, skills=skills or self.skills, plugins=self.plugins, remember=remember, brain=self.brain, read_only=read_only, claude=self.claude, desktop=self.desktop if assist else None, private_client=lambda: self.private_client(settings), system=self.system_report)
+    def make_team(self, client: ChatClient, settings: dict[str, Any], remember: Callable[[str, str], str] | None, *, read_only: bool = False, skills: Any = None, assist: bool = False, screen: bool = True) -> AgentTeam:
+        return AgentTeam(client=client, folders=self.folders, files=self.files, commands=self.commands, audit=self.audit, settings=settings, skills=skills or self.skills, plugins=self.plugins, remember=remember, brain=self.brain, read_only=read_only, claude=self.claude, desktop=self.desktop if assist else None, private_client=lambda: self.private_client(settings),
+                         computer=self.desktop if screen and not read_only else None, system=self.system_report)
 
     def system_report(self, view: str, name: str = "") -> dict[str, Any]:
         """Sam's read-only look at this computer, plus the link to the other computer's model."""
@@ -407,7 +437,7 @@ class Services:
         run = Run("test")
         run.request_approval = lambda request, agent: "deny"  # type: ignore[method-assign]
         passages = self.context_for(team, settings, case.task)
-        worker = threading.Thread(target=run_turn, args=(team, run, [], case.task, lambda finished, history: None), kwargs={"memory": self.instructions(), "passages": passages, "skills": self.skills_for(case.task, skill_override)}, daemon=True)
+        worker = threading.Thread(target=run_turn, args=(team, run, [], case.task, lambda finished, history: None), kwargs={"memory": self.instructions(), "passages": passages, "skills": self.skills_for(case.task, skill_override), "exact_note": self.skills.exact_note(case.task)}, daemon=True)
         worker.start()
         while worker.is_alive():
             if stop.is_set():
@@ -603,6 +633,7 @@ class Services:
                 raise ApiError(409, "This chat is still working. Wait for it or press Stop.")
             run = Run(conversation_id)
             run.private = bool(conversation.get("private"))
+            run.packets = bool(conversation.get("packets"))
             self.runs[run.id] = run
             self.active_by_conversation[conversation_id] = run.id
         client = self.model_client(settings)
@@ -616,7 +647,7 @@ class Services:
 
         if assist:
             # Working an app takes a look and a check around every click.
-            settings = {**settings, "max_steps_per_turn": max(30, settings["max_steps_per_turn"])}
+            settings = {**settings, "max_steps_per_turn": max(SCREEN_STEPS, settings["max_steps_per_turn"])}
         team = self.make_team(client, settings, remember, assist=assist and self.desktop.available)
         memory = self.instructions(conversation_id)
         passages = self.context_for(team, settings, text)
@@ -625,10 +656,13 @@ class Services:
         def on_done(finished: Run, history: list[dict[str, Any]]) -> None:
             steps = [event for event in finished.events if event["type"] in ("step", "note", "tasks", "helper_started", "helper_finished", "approval_needed", "approval_answered", "error")]
             turn = {"run_id": finished.id, "user": text, "final": finished.final, "events": steps}
-            self.conversations.save_turn(conversation_id, turn, _compact_history(history), private=finished.private)
+            self.conversations.save_turn(conversation_id, turn, _compact_history(history), private=finished.private, packets=finished.packets)
             self.audit.record("turn_finished", run_id=finished.id, conversation_id=conversation_id, stopped=finished.stop.is_set())
 
-        thread = threading.Thread(target=run_turn, args=(team, run, list(conversation.get("history") or []), text, on_done), kwargs={"voice": voice, "memory": memory, "passages": passages, "skills": self.skills_for(text)}, daemon=True)
+        language = self.turn_language.pop(conversation_id, None) if voice else None
+        if voice:
+            self.speaking_language = language or self.spoken_language.get(conversation_id)
+        thread = threading.Thread(target=run_turn, args=(team, run, list(conversation.get("history") or []), text, on_done), kwargs={"voice": voice, "memory": memory, "passages": passages, "skills": self.skills_for(text), "language": language, "exact_note": self.skills.exact_note(text, [str(item.get("content") or "") for item in conversation.get("history") or [] if item.get("role") == "user"]), "quote_check": self.skills.exact_check(text)}, daemon=True)
         thread.start()
         return run
 
@@ -674,17 +708,18 @@ class Services:
         if self.active_by_conversation.get(conversation_id) and not self.runs[self.active_by_conversation[conversation_id]].done:
             return None
         settings = self.settings.load()
-        client = self.model_client(settings)
-        team = self.make_team(client, settings, lambda fact, scope: "", assist=assist and self.desktop.available)
+        private = bool(conversation.get("private"))
 
         def work() -> None:
             try:
+                client = self.private_client(settings) if private else self.model_client(settings)
+                team = self.make_team(client, settings, lambda fact, scope: "", assist=assist and self.desktop.available)
                 system = lead_system(team, self.instructions(conversation_id), voice)
                 messages = [{"role": "system", "content": system}, *(conversation.get("history") or []), {"role": "user", "content": "…"}]
                 team._trim(messages)
                 prime = getattr(client, "prime", None)
                 if prime is not None:
-                    prime(messages, team.tools("lead"))
+                    prime(messages, team.tools("lead", private=private, packets=bool(conversation.get("packets"))))
             except Exception:  # a warm-up must never get in the way
                 pass
 
@@ -789,6 +824,57 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
         services.avatar.remove()
         services.audit.record("avatar_picture_removed")
         return services.avatar.load()
+
+    # Her full-body picture, shown when the Sam panel is switched to full body.
+    @route("GET", "/api/avatar/fullbody")
+    def get_avatar_fullbody(body: dict, query: dict) -> Any:
+        return services.avatar.load("fullbody")
+
+    @route("POST", "/api/avatar/fullbody")
+    def set_avatar_fullbody(body: dict, query: dict) -> Any:
+        try:
+            kind = services.avatar.set_from(str(body.get("path") or ""), "fullbody")
+        except AvatarError as error:
+            raise ApiError(400, str(error)) from error
+        services.audit.record("avatar_fullbody_set", kind=kind)
+        return services.avatar.load("fullbody")
+
+    @route("DELETE", "/api/avatar/fullbody")
+    def remove_avatar_fullbody(body: dict, query: dict) -> Any:
+        services.avatar.remove("fullbody")
+        services.audit.record("avatar_fullbody_removed")
+        return services.avatar.load("fullbody")
+
+    # Her full-body motion clips (idle, talk, sit), played in the panel in full body.
+    @route("GET", "/api/avatar/mouths")
+    def get_avatar_mouths(body: dict, query: dict) -> Any:
+        return {"mouths": services.avatar.mouths()}
+
+    @route("GET", "/api/avatar/clips")
+    def list_avatar_clips(body: dict, query: dict) -> Any:
+        return {"clips": services.avatar.clips()}
+
+    @route("GET", "/api/avatar/clips/(?P<name>idle|shift|work|work2|work3|work4|sit|sit-shift|talk|explain|emphasis|question|concern|warm|count)")
+    def get_avatar_clip(body: dict, query: dict, name: str) -> Any:
+        data = services.avatar.clip(name)
+        if data is None:
+            raise ApiError(404, "No such clip.")
+        return RawResponse(data, "video/mp4")
+
+    @route("POST", "/api/avatar/clips/(?P<name>idle|shift|work|work2|work3|work4|sit|sit-shift|talk|explain|emphasis|question|concern|warm|count)")
+    def set_avatar_clip(body: dict, query: dict, name: str) -> Any:
+        try:
+            services.avatar.set_clip(name, str(body.get("path") or ""))
+        except AvatarError as error:
+            raise ApiError(400, str(error)) from error
+        services.audit.record("avatar_clip_set", clip=name)
+        return {"clips": services.avatar.clips()}
+
+    @route("DELETE", "/api/avatar/clips/(?P<name>idle|shift|work|work2|work3|work4|sit|sit-shift|talk|explain|emphasis|question|concern|warm|count)")
+    def remove_avatar_clip(body: dict, query: dict, name: str) -> Any:
+        services.avatar.remove_clip(name)
+        services.audit.record("avatar_clip_removed", clip=name)
+        return {"clips": services.avatar.clips()}
 
     def face_session(body: dict, query: dict) -> str:
         value = body.get("session") if body else (query.get("session") or [""])[0]
@@ -997,6 +1083,27 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
         services.audit.record("claude_line_set_up", on=status["ready"])
         return status
 
+    @route("GET", "/api/sealed-browser")
+    def sealed_status(body: dict, query: dict) -> Any:
+        return services.sealed.status()
+
+    @route("POST", "/api/sealed-browser/(?P<action>setup|update|remove|cancel|close|open)")
+    def sealed_action(body: dict, query: dict, action: str) -> Any:
+        try:
+            if action == "open":
+                services.sealed.open(clean_url(body.get("url", "")))
+                services.audit.record("sealed_browser", action="open", ok=True)
+            elif action == "close":
+                services.sealed.close()
+                services.audit.record("sealed_browser", action="close", ok=True)
+            elif action == "cancel":
+                services.sealed.cancel()
+            else:
+                services.sealed.begin(action)
+        except (SealedError, NetError, DesktopError) as error:
+            raise ApiError(409, str(error)) from error
+        return services.sealed.status()
+
     @route("GET", "/api/claude-line/messages")
     def claude_line_messages(body: dict, query: dict) -> Any:
         return {"ready": services.claude.ready(), "messages": services.claude.messages()}
@@ -1198,6 +1305,21 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
         run = services.start_chat(conversation_id, str(body.get("text") or ""), voice=body.get("voice") is True, assist=body.get("assist") is True)
         return {"run_id": run.id}
 
+    # The terminal window: only to watch and to stop. Commands start from a chat, after Allow.
+    @route("GET", "/api/terminal")
+    def terminal(_body, query):
+        after = (query.get("after") or ["0"])[0]
+        return services.commands.terminal.since(int(after) if after.isdigit() else 0)
+
+    @route("POST", "/api/terminal/stop")
+    def terminal_stop(_body, _query):
+        return {"stopped": services.commands.terminal.stop()}
+
+    @route("POST", "/api/terminal/clear")
+    def terminal_clear(_body, _query):
+        services.commands.terminal.clear()
+        return {"ok": True}
+
     @route("GET", "/api/runs/(?P<run_id>r[0-9a-f]{12})/events")
     def run_events(body: dict, query: dict, run_id: str) -> Any:
         run = services.run(run_id)
@@ -1260,11 +1382,54 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
                 except KeyError:
                     pass
             started = time.monotonic()
-            result = services.stt.transcribe(body.get("audio") or b"", services.settings.load(), prompt=hints)
+            settings = services.settings.load()
+            audio = body.get("audio") or b""
+            result = services.stt.transcribe(audio, settings, prompt=hints)
+            if chat and str(settings.get("voice_language") or "auto") == "auto":
+                # A chat keeps the language it is spoken in until a clear clip says otherwise; a short,
+                # unsure clip is heard again in that language instead of flipping it.
+                held = services.spoken_language.get(chat)
+                keep, again = settle_language(held, result.get("language"), result.get("language_p"), float(result.get("seconds") or 0))
+                if again:
+                    result = {**services.stt.transcribe(audio, settings, prompt=hints, language=keep), "reheard": True}
+                # "aside" is a word said over her: heard in the chat's language, but no turn of its own.
+                if query.get("aside") != ["1"]:
+                    if keep:
+                        services.spoken_language[chat] = keep
+                    confident = again or (result.get("language_p") or 0) >= SURE_LANGUAGE
+                    services.turn_language[chat] = result.get("language") if confident else None
         except VoiceError as error:
             raise ApiError(400, str(error)) from error
         # Only sizes go in the log: never the recording, never the words.
         services.audit.record("voice_heard", seconds=result["seconds"], chars=len(result["text"]), took_ms=round((time.monotonic() - started) * 1000))
+        return result
+
+    @route("POST", "/api/voice/turn")
+    def voice_turn(body: dict, query: dict) -> Any:
+        """Does what was just said sound finished? Only an opinion; the window decides."""
+        settings = services.settings.load()
+        if not settings["voice_smart_turn"]:
+            raise ApiError(409, "Smart Turn is off.")
+        started = time.monotonic()
+        try:
+            result = services.turn.check(body.get("audio") or b"", settings)
+        except VoiceError as error:
+            raise ApiError(400, str(error)) from error
+        services.audit.record("voice_turn", done=result["done"], chance=result["chance"], took_ms=round((time.monotonic() - started) * 1000))
+        return result
+
+    @route("POST", "/api/voice/talkover")
+    def voice_talkover(body: dict, query: dict) -> Any:
+        """Is someone cutting in on her? Only an opinion; the window decides."""
+        settings = services.settings.load()
+        if not settings["voice_smart_talkover"]:
+            raise ApiError(409, "The talk-over check is off.")
+        try:
+            result = services.talkover.listen(body.get("audio") or b"", settings, start=query.get("start") == ["1"])
+        except VoiceError as error:
+            raise ApiError(400, str(error)) from error
+        if result["stop"]:
+            services.audit.record("voice_talkover", chance=result["chance"])
         return result
 
     @route("POST", "/api/voice/warm")
@@ -1292,7 +1457,18 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
         conversation_id = str(body.get("conversation_id") or "")
         if conversation_id:
             services.prime_chat(conversation_id, assist=body.get("assist") is True)
-        return services.stt.status()
+        status = dict(services.stt.status())
+        if settings["voice_smart_turn"]:
+            try:
+                services.turn.check(silent_wav(0.6), settings)
+            except VoiceError as error:
+                status["turn_error"] = str(error)  # listening still works, with the ordinary pause
+        if settings["voice_smart_talkover"]:
+            try:
+                services.talkover.listen(bytes(4 * 3200), settings, start=True)
+            except VoiceError as error:
+                status["talkover_error"] = str(error)  # talking over her still works, by loudness
+        return status
 
     @route("POST", "/api/voice/stop")
     def voice_stop(body: dict, query: dict) -> Any:
@@ -1336,22 +1512,26 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
             raise ApiError(400, "face must be {session, seq}.")
         try:
             started = time.monotonic()
-            audio = services.tts.synthesize(str(body.get("text") or ""), settings)
+            language = str(body.get("language") or services.speaking_language or "")[:3] or None
+            audio = services.tts.synthesize(str(body.get("text") or ""), settings, language)
             services.audit.record("voice_made", chars=len(str(body.get("text") or "")), took_ms=round((time.monotonic() - started) * 1000))
         except VoiceError as error:
             if face:
                 services.face.skip(face["session"], face["seq"])
             raise ApiError(400, str(error)) from error
+        gesture = {"X-Sam-Gesture": gesture_for(str(body.get("text") or ""))}
         if not face:
-            return RawResponse(audio, "audio/wav")
+            return RawResponse(audio, "audio/wav", gesture)
         # Sam's face: pad the sound to whole video frames and hand it to her, in order.
         # If her face can't take it, the voice still plays.
         try:
-            padded, start, frames = services.face.feed(face["session"], face["seq"], audio)
+            text = str(body.get("text") or "")
+            strength = float(settings.get("avatar_face_moods") or 0)
+            padded, start, frames = services.face.feed(face["session"], face["seq"], audio, mood=mood_for(text) if strength > 0 else "", strength=strength)
         except FaceError:
             services.face.skip(face["session"], face["seq"])
-            return RawResponse(audio, "audio/wav")
-        return RawResponse(padded, "audio/wav", {"X-Face-Start": str(start), "X-Face-Frames": str(frames)})
+            return RawResponse(audio, "audio/wav", gesture)
+        return RawResponse(padded, "audio/wav", {"X-Face-Start": str(start), "X-Face-Frames": str(frames), **gesture})
 
     @route("GET", "/api/jobs")
     def list_jobs(body: dict, query: dict) -> Any:
@@ -1404,7 +1584,7 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
             if method == "GET" and parts.path in STATIC_FILES:
                 name, kind = STATIC_FILES[parts.path]
                 data = resources.files("axiom_ai_engine").joinpath("ui", name).read_bytes()
-                if name in ("index.html", "assist.html"):
+                if name in ("index.html", "assist.html", "terminal.html"):
                     data = data.replace(b"__AXIOM_TOKEN__", token.encode("ascii"))
                     theme = services.settings.load().get("theme", "light")
                     data = data.replace(b'data-theme="light"', f'data-theme="{theme}"'.encode("ascii"), 1)
@@ -1512,5 +1692,6 @@ class AppServer:
     def stop(self) -> None:
         self.services.face.stop()
         self.services.prefsync.stop()
+        self.services.sealed.app_closing()
         self.httpd.shutdown()
         self.httpd.server_close()

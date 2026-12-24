@@ -19,6 +19,7 @@
     <button class="tool" type="button" id="open-extensions" aria-label="Skills and plugins" data-tip="Skills and plugins"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M5 4h14v16H5zM9 8h6M9 12h6M9 16h3"/></svg></button>
     <button class="tool" type="button" id="open-voices" aria-label="Voices" data-tip="Voices"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 3v12M8 7v5M16 7v5M4 10v2M20 10v2M9 21h6M12 15v6"/></svg></button>
     <button class="tool" type="button" id="open-assist" aria-label="Assist mode" data-tip="Assist mode: a small window beside your work"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 5h18v14H3zM15 5v14M17.5 9h1M17.5 12h1"/></svg></button>
+    <button class="tool" type="button" id="open-terminal" aria-label="Terminal" data-tip="Terminal: watch the commands you allowed"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 5h18v14H3zM7 9l3 3-3 3M12 15h5"/></svg></button>
     <span class="grow"></span>
     <button class="tool" type="button" id="open-activity" aria-label="Activity log" data-tip="Activity log"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 12h4l2-6 4 12 2-6h4"/></svg></button>
     <button class="tool" type="button" id="open-settings" aria-label="Settings" data-tip="Settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M5 19l2-2M17 7l2-2"/></svg></button>
@@ -109,6 +110,8 @@
   </main>
   <aside class="sam-panel" aria-label="Sam">
     <div class="sam-face"><canvas data-sam-face role="img" aria-label="Sam's face"></canvas></div>
+    <div class="sam-figure" hidden><img data-sam-figure alt="Sam, full body"><video data-sam-clip="a" muted playsinline aria-hidden="true" hidden></video><video data-sam-clip="b" muted playsinline aria-hidden="true" hidden></video><canvas class="sam-mouth" data-sam-mouth aria-hidden="true" hidden></canvas><canvas class="sam-work" data-sam-work aria-hidden="true" hidden></canvas></div>
+    <canvas class="sam-rain" data-sam-rain aria-hidden="true" hidden></canvas>
     <div class="sam-cap" hidden>
       <span class="sam-label">Now saying</span><p data-sam-now></p>
       <span class="sam-label">Next</span><p class="sam-next" data-sam-next></p>
@@ -117,6 +120,7 @@
       <div class="sam-who"><strong id="sam-name">Sam</strong> <span class="sam-state" data-sam-state>Face off</span><span class="sam-wave" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span></div>
       <div class="sam-actions">
         <button id="sam-stop" class="ghost" type="button">Stop talking</button>
+        <button id="sam-body" class="ghost" type="button" aria-pressed="false" title="Show all of Sam, or just her face and shoulders" hidden>Full body</button>
         <button id="sam-hide" class="ghost" type="button" title="Stops her face and frees its graphics memory. Chat and voice keep working.">Turn face off</button>
         <button id="sam-talk" class="primary" type="button">Talk</button>
       </div>
@@ -216,6 +220,14 @@
       <p class="hint">Uses a small file in your memory vault, which OneDrive copies between computers. The newest change wins. It never holds the model key, addresses, model files, graphics-card or face settings, or folders.</p>
       <p id="share-status" class="hint" role="status"></p>
     </section>
+    <section class="card" id="sealed-card">
+      <h3>Sealed browser for high-risk websites</h3>
+      <p class="hint">A small separate machine in VirtualBox. Nothing is shared with Windows, it can't reach your home network, and it has internet only while your VPN is on. Closing it throws away everything from the visit. Websites on the high-risk list open here and nowhere else.</p>
+      <label>VPN adapter name<input id="sealed_vpn" type="text" autocomplete="off" placeholder="ProtonVPN"></label>
+      <label id="sealed-url-row" hidden>Website<input id="sealed-url" type="text" autocomplete="off" placeholder="https://…"></label>
+      <span class="row" id="sealed-buttons"></span>
+      <p id="sealed-status" class="hint" role="status"></p>
+    </section>
     <section class="card" id="claude-card">
       <h3>Messages to Claude</h3>
       <p class="hint">Say "tell Claude…" or "ask Claude…". You see the exact words and send them yourself, every time. Only those words leave this computer. A message from Sam never counts as your approval. Off while Sam is locked.</p>
@@ -246,10 +258,26 @@
       <label class="check"><input id="auto_context" type="checkbox"> File brain: add the best passages from your folders to each question</label>
     </section>
     <section class="card grid">
+      <h3>Network scanning</h3>
+      <p class="hint">Lets Sam check whether your network is safe and run nmap scans. She shows you the exact command and waits for your Allow before anything runs. Scans that try passwords, probe for weaknesses or can crash a device pause and explain the risk, and ask every time. Use it only on networks and devices you own or have permission to test. Results stay on this computer. nmap is a free tool from nmap.org; Sam never installs it herself.</p>
+      <label class="check"><input id="network_scan" type="checkbox"> Let Sam check the network and run nmap scans</label>
+    </section>
+    <section class="card grid">
+      <h3>Wireshark</h3>
+      <p class="hint">Lets Sam record this computer's own network traffic for up to 10 minutes and read capture files, to see what it talks to or why a connection is slow. She shows you the exact command and waits for your Allow before every recording. Recordings stay on this computer. In a chat where she has read one, messages to Claude and plugins are off. Use it only on networks you own or have permission to test. Wireshark is a free program from wireshark.org; Sam never installs it herself.</p>
+      <label class="check"><input id="wireshark" type="checkbox"> Let Sam record and read network traffic with Wireshark</label>
+    </section>
+    <section class="card grid">
       <h3>Assistant</h3>
       <label>Name<input id="assistant_name" type="text" maxlength="40" placeholder="Sam"></label>
       <label>Full name<input id="assistant_full_name" type="text" maxlength="80" placeholder="Axiom Synthetic Analyst Module"></label>
       <label>App icon (.ico, Windows; applies at next start)<span class="row"><input id="app_icon" type="text" placeholder="Full path to a .ico file"><button id="app-icon-browse" type="button" class="ghost">Browse…</button></span></label>
+    </section>
+    <section class="card">
+      <h3>This computer</h3>
+      <label class="check"><input id="whole_computer" type="checkbox"> Let the assistant use all files on this computer</label>
+      <p class="hint">Reading, and changing notes and documents, goes ahead, with an Undo for every change. Commands, programs, scripts and replacing a whole file ask you first. Always off limits: places for passwords, keys and sign-ins, Windows' own files and this app itself.</p>
+      <label>Also keep out of (parts of folder or file names)<textarea id="computer_keep_out" rows="3" placeholder="For example: Taxes, Medical"></textarea></label>
     </section>
     <section class="card" id="training-card">
       <h3>Rules and tests</h3>
@@ -287,7 +315,15 @@
         <label class="check"><input id="voice_barge_in" type="checkbox"> In conversation mode, talking over an answer stops it</label>
         <label class="check"><input id="voice_fast_stt" type="checkbox"> Faster speech recognition for short sentences (turn off if words come out wrong)</label>
         <label>In conversation mode, a pause this long means I've finished (seconds)<input id="voice_conversation_pause" type="number" min="0.4" max="4" step="0.1"></label>
+        <label class="check"><input id="voice_smart_talkover" type="checkbox"> When I talk over an answer, tell a real interruption from a "yeah" (needs the talk-over file below)</label>
+        <label class="check"><input id="voice_smart_turn" type="checkbox"> Answer sooner when I clearly sound finished (Smart Turn; needs its file below)</label>
       </div>
+      <label>Smart Turn model (smart-turn-v3.2-cpu.onnx)
+        <span class="row"><input id="voice_turn_model" type="text"><button type="button" class="ghost" data-pick="voice_turn_model">Browse…</button></span>
+      </label>
+      <label>Talk-over model (euphon-vad-r-int8.onnx)
+        <span class="row"><input id="voice_talkover_model" type="text"><button type="button" class="ghost" data-pick="voice_talkover_model">Browse…</button></span>
+      </label>
       <label>Voice for answers
         <select id="voice_tts">
           <option value="system">Windows voices (no setup)</option>
@@ -324,11 +360,20 @@
     </section>
     <section class="card" id="avatar-card">
       <h3>Avatar</h3>
-      <p class="hint">A picture of a face looking straight ahead. It stays on this computer. Without one, the engine shows the signal ring.</p>
+      <p class="hint">A picture of a face looking straight ahead. It stays on this computer. Without one, the engine shows the particle swarm.</p>
       <label>Picture (PNG, JPEG or WebP)
         <span class="row"><input id="avatar-path" type="text" placeholder="C:\Users\you\Pictures\avatar.png"><button type="button" class="ghost" data-pick="avatar-path">Browse…</button></span>
       </label>
-      <span class="row end"><button id="avatar-remove" type="button" class="ghost">Use the signal ring</button><button id="avatar-use" type="button" class="ghost">Use this picture</button></span>
+      <span class="row end"><button id="avatar-remove" type="button" class="ghost">Use the particle swarm</button><button id="avatar-use" type="button" class="ghost">Use this picture</button></span>
+      <label>Full-body picture (shown when her panel is switched to full body)
+        <span class="row"><input id="avatar-body-path" type="text" placeholder="C:\Users\you\Pictures\full-body.png"><button type="button" class="ghost" data-pick="avatar-body-path">Browse…</button></span>
+      </label>
+      <label>Full-body clip (MP4, made on this computer)
+        <span class="row"><select id="avatar-clip-name" aria-label="Which clip"><option value="idle">Standing (loops)</option><option value="shift">Standing, shifting posture</option><option value="work">Working at her screen (while she looks things up)</option><option value="work2">Working, another move</option><option value="work3">Working, a third move</option><option value="work4">Working, a fourth move</option><option value="sit">Sitting (loops)</option><option value="sit-shift">Sitting, shifting posture</option><option value="explain">Gesture: explaining</option><option value="emphasis">Gesture: stressing a point</option><option value="question">Gesture: asking</option><option value="concern">Gesture: worried</option><option value="warm">Gesture: greeting or pleased</option><option value="count">Gesture: listing points</option><option value="talk">Talking (used for explaining if there is no explaining clip)</option></select><input id="avatar-clip-path" type="text" placeholder="C:\AXIOM\avatar-fullbody\clips-v2\sam-idle.mp4"><button type="button" class="ghost" data-pick="avatar-clip-path">Browse…</button></span>
+      </label>
+      <span class="row end"><span id="avatar-clips" class="hint"></span><button id="avatar-clip-remove" type="button" class="ghost">Remove this clip</button><button id="avatar-clip-use" type="button" class="ghost">Use this clip</button></span>
+      <label>In full body she<select id="avatar_body_pose"><option value="stand">stands, and gestures when what she says calls for it</option><option value="sit">sits</option></select></label>
+      <span class="row end"><button id="avatar-body-remove" type="button" class="ghost">Remove full-body picture</button><button id="avatar-body-use" type="button" class="ghost">Use this full-body picture</button></span>
       <p id="avatar-error" class="error" role="alert"></p>
       <h3>Live face</h3>
       <p class="hint">Sam's face moves with her voice, made on this computer by the face runtime (a folder with Ditto, its model files and her picture). It uses about 1.3 GB of graphics memory, and makes the chat a little slower while she talks.</p>
@@ -336,6 +381,11 @@
       <label>Face runtime folder
         <span class="row"><input id="avatar_face_runtime" type="text" placeholder="C:\AXIOM\avatar-ditto"><button type="button" class="ghost" data-pick="avatar_face_runtime" data-pick-folder="1">Browse…</button></span>
       </label>
+      <label>Her expressions<select id="avatar_face_moods">
+        <option value="0">Calm: the same gentle face throughout</option>
+        <option value="0.5">Light: a smile for good news, a worried brow for bad, brows up on questions</option>
+        <option value="1">Strong: the same, more visible</option>
+      </select></label>
       <span class="row end"><span id="face-status" class="hint"></span><button id="face-save" type="button" class="ghost">Save live face</button></span>
       <p id="face-error" class="error" role="alert"></p>
     </section>
@@ -420,5 +470,6 @@
 <script src="/sam.js"></script>
 <script src="/app.js"></script>
 <script src="/claude.js"></script>
+<script src="/sealed.js"></script>
 </body>
 </html>

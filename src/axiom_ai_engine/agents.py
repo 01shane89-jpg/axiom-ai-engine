@@ -24,6 +24,7 @@ Safety, whichever agent acts:
 from __future__ import annotations
 
 import json
+import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -35,18 +36,24 @@ from uuid import uuid4
 from .audit import AuditLog
 from .brain import FileIndex
 from .commands import CommandRequest, CommandRunner
-from .desktop import ASSIST_RULES, DESKTOP_SPECS, DESKTOP_TOOLS, Desktop, DesktopError
-from .folders import VAULT_ID, FileTools, FolderError, FolderGrant, FolderRegistry
+from .desktop import ASSIST_INTRO, ASSIST_RULES, DESKTOP_SPECS, DESKTOP_TOOLS, USE_COMPUTER_SPEC, Desktop, DesktopError, computer_note
+from .folders import COMPUTER_ID, VAULT_ID, FileTools, FolderError, FolderGrant, FolderRegistry
 from .llm import ChatClient, LLMError
-from .claude_line import NOT_SENT_NOTE, ClaudeLine, ClaudeLineError, ClaudeRequest, UnsureSend, asks_for_claude, claims_sent, clean_message
+from .claude_line import NOT_SENT_NOTE, ClaudeLine, ClaudeLineError, ClaudeRequest, UnsureSend, asks_for_claude, claims_sent, clean_message, claims_remembered, NOT_REMEMBERED_NOTE
 from .plugins import TOOL_PREFIX, PluginBroker, PluginError
 from .mcp import McpError
+from .nmap import GET_NMAP, MAX_MINUTES, NmapError, find_nmap, parse_xml, plan_scan, run_scan, script_catalog
+from .network import NetworkError, run_safety_check
+from .wireshark import GET_WIRESHARK, STREAM_KINDS, VIEWS, WiresharkError, captures_in, check_suffix, find_program, plan_capture, read_capture, run_capture, saved_capture
+from .quotecheck import check_quotes
 from .safety import wrap_untrusted
 from .skills import SkillError, SkillLibrary
 
 ROLES = ("lead", "explorer", "coder", "reviewer")
 HELPER_ROLES = ("explorer", "coder", "reviewer")
 READ_TOOLS = ["find_passages", "list_folder", "read_file", "search_files", "file_info"]
+NETWORK_TOOLS = ["network_safety_check", "nmap_scan"]
+WIRESHARK_TOOLS = ["wireshark_capture", "wireshark_read"]
 ROLE_TOOLS: dict[str, list[str]] = {
     "lead": READ_TOOLS + ["write_draft", "write_file", "edit_file", "run_command", "remember", "update_tasks", "delegate"],
     "explorer": READ_TOOLS,
@@ -59,9 +66,13 @@ WRITE_TOOLS = CODE_TOOLS | {"write_draft"}
 FOLDER_TOOLS = set(READ_TOOLS) | {"write_draft"} | CODE_TOOLS
 # What still works in a chat that holds something from her own website (desktop.own_site).
 # Everything else could carry it off this computer or into another chat.
-PRIVATE_TOOLS = set(READ_TOOLS) | DESKTOP_TOOLS | {"update_tasks", "delegate", "use_skill", "system_status"}
+PRIVATE_TOOLS = set(READ_TOOLS) | DESKTOP_TOOLS | {"use_computer", "update_tasks", "delegate", "use_skill", "system_status"}
 PRIVATE_REFUSAL = "This chat holds things from your own website, which stay on this computer, so {} is off in this chat. Give the answer here instead; for anything else the person can start a new chat."
+# A chat that has looked inside recorded traffic: packets show who this computer talks to, and
+# anyone can put words in one, so nothing in that chat goes to Claude or an outside service.
+PACKETS_REFUSAL = "This chat has read recorded network traffic, which stays on the person's own computers, so {} is off in this chat. Give the answer here instead; for anything else the person can start a new chat."
 MAX_JOBS_PER_DELEGATION = 4
+SCREEN_STEPS = 30  # working an app takes a look and a check around every click
 MAX_HELPER_REPORT_CHARS = 6000
 APPROVAL_WAIT_SECONDS = 600
 
@@ -81,8 +92,8 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
         "parameters": {"type": "object", "properties": {"folder_id": _FOLDER, "path": _PATH}, "required": ["folder_id"]},
     },
     "read_file": {
-        "description": "Read a text file, one part at a time. Big files: search first, then read from a line a little before the hit with start_line. Use next_line (or next_offset) from the result to read on.",
-        "parameters": {"type": "object", "properties": {"folder_id": _FOLDER, "path": _PATH, "start_line": {"type": "integer", "description": "Line to start at (1 = first line)."}, "offset": {"type": "integer", "description": "Byte to start at, when start_line is not given. Default 0."}}, "required": ["folder_id", "path"]},
+        "description": "Read a text, PDF or Word file, one part at a time. PDF and Word files come back as their text; PDFs have [page N] lines, and page jumps to a page. Big files: search first, then read from a line a little before the hit with start_line. Use next_line (or next_offset) from the result to read on.",
+        "parameters": {"type": "object", "properties": {"folder_id": _FOLDER, "path": _PATH, "page": {"type": "integer", "description": "PDF only: page to start at (as in a search hit's [page N])."}, "start_line": {"type": "integer", "description": "Line to start at (1 = first line)."}, "offset": {"type": "integer", "description": "Byte to start at, when start_line and page are not given. Default 0."}}, "required": ["folder_id", "path"]},
     },
     "search_files": {
         "description": "Search text files in a folder for words (or a regular expression). Also matches file names.",
@@ -126,7 +137,8 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
             "Call it straight away whenever the person corrects you or tells you something to keep. Write the fact so it "
             "makes sense on its own later: say who or what it is and how it relates to the person, not just the spelling. "
             "scope 'always' keeps it for every chat (people in the person's life, facts about them, lasting preferences); "
-            "'chat' keeps it only for this chat (details of the current task)."
+            "'chat' keeps it only for this chat (details of the current task). Something that happened today or a passing feeling "
+            "(a loss, an illness, a bad day) is 'chat', and isn't kept at all unless the person asks you to keep it."
         ),
         "parameters": {"type": "object", "properties": {"fact": {"type": "string", "description": "One short line that stands alone, e.g. \"The person's colleague Kelsea: spelled K-E-L-S-E-A, not Kelsey.\""}, "scope": {"type": "string", "enum": ["chat", "always"]}}, "required": ["fact"]},
     },
@@ -161,6 +173,66 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
     "use_skill": {
         "description": "Load the full instructions of one of the skills listed in your instructions. Do this before a task that matches a skill's description, then follow it.",
         "parameters": {"type": "object", "properties": {"name": {"type": "string", "description": "The skill's name, exactly as listed."}}, "required": ["name"]},
+    },
+    "network_safety_check": {
+        "description": (
+            "Check whether the network this computer is on looks safe. Runs a fixed set of checks (the firewall, "
+            "whether the network is public or private, the Wi-Fi security, which other devices are on the local "
+            "network, and what services this computer offers to it) and returns findings with a verdict that the app "
+            "decides from fixed rules. Use this when the person asks if their network, Wi-Fi or connection is safe. "
+            "Never call a network simply 'safe': report what was checked and what could not be seen. The person is "
+            "asked to allow it first, because it looks at the devices on the local network."
+        ),
+        "parameters": {"type": "object", "properties": {}},
+    },
+    "nmap_scan": {
+        "description": (
+            "Run a custom nmap scan (https://nmap.org). Use this for anything beyond the safety check: specific ports, "
+            "service or operating-system detection, scripts, timing, and so on. You write nmap's options; put what to "
+            "scan in targets, not in options. The person sees the exact command and must allow it before it runs, and "
+            "is asked again every time for scans that try passwords, probe weaknesses or can crash a device. Only scan "
+            "something the person owns or has permission to test. Describe in 'reason' what the scan is for; for a "
+            "scan that could lock accounts or knock a device offline, first tell the person plainly what it does and "
+            "what could break, then run it so they get the pause. Results are saved on this computer."
+        ),
+        "parameters": {"type": "object", "properties": {
+            "options": {"type": "string", "description": "nmap options only, e.g. '-sV -p 1-1000 -T4' or '--script smb-os-discovery'. Do not put the target here. No output options (-oN/-oX/...): the app saves every scan itself."},
+            "targets": {"type": "string", "description": "What to scan: an address (192.168.1.20), a range (192.168.1.0/24 or 192.168.1.10-40) or a name. The person owns it or may test it."},
+            "reason": {"type": "string", "description": "One short line on what this scan is for, shown to the person."},
+            "minutes": {"type": "integer", "description": "How long to let it run before stopping, 1-240. Default 10."},
+        }, "required": ["targets"]},
+    },
+    "wireshark_capture": {
+        "description": (
+            "Record this computer's own network traffic with Wireshark for a short time, to see what it talks to or why a connection "
+            "is slow or failing. The person sees the exact command and must allow every recording. It records only this computer's own "
+            "traffic, not what other devices say to each other. It stops by itself, is saved on this computer, and you get a counted "
+            "summary back; use wireshark_read for details. If the problem has to happen during the recording, tell the person first to be "
+            "ready to repeat it. With a VPN on, the normal card shows only the encrypted tunnel; name the VPN's card to see inside it."
+        ),
+        "parameters": {"type": "object", "properties": {
+            "seconds": {"type": "integer", "description": "How long to record, 1-600. Default 30."},
+            "capture_filter": {"type": "string", "description": "Optional, in capture filter language: 'port 53', 'host 192.168.1.20', 'tcp port 443'. Empty records everything."},
+            "network_card": {"type": "string", "description": "Optional card name, such as 'Wi-Fi' or 'Ethernet'. Empty uses the one in use."},
+        }},
+    },
+    "wireshark_read": {
+        "description": (
+            "Read a Wireshark capture: one recorded with wireshark_capture, or a .pcapng, .pcap or .cap file in an approved folder. Start "
+            "with the summary view; it is counted by the app. Then look closer with a display filter. Say what the packets show and what "
+            "they can't: encrypted traffic shows who was contacted, not what was said."
+        ),
+        "parameters": {"type": "object", "properties": {
+            "capture": {"type": "string", "description": "Name of a saved recording. Empty is the newest. Not needed with folder_id."},
+            "folder_id": {"type": "string", "description": "For a file in an approved folder: that folder's id."},
+            "path": {"type": "string", "description": "For a file in an approved folder: its path in that folder."},
+            "view": {"type": "string", "enum": list(VIEWS), "description": "summary; packets (one line each); conversations (per connection); stream (what one connection said); problems (Wireshark's own warnings); fields (a table of chosen fields); list (the saved recordings)."},
+            "display_filter": {"type": "string", "description": "For summary, packets and fields, in display filter language: 'dns', 'ip.addr == 192.168.1.20', 'tcp.analysis.flags'."},
+            "stream": {"type": "integer", "description": "For stream: the connection's number, from the field tcp.stream or udp.stream."},
+            "stream_kind": {"type": "string", "enum": list(STREAM_KINDS), "description": "For stream. Default tcp."},
+            "fields": {"type": "array", "items": {"type": "string"}, "description": "For fields: Wireshark field names, such as frame.number, ip.dst, tcp.stream."},
+            "limit": {"type": "integer", "description": "For packets and fields: how many lines, 1-200. Default 50."},
+        }},
     },
     "delegate": {
         "description": (
@@ -205,7 +277,11 @@ SHARED_RULES = (
 HELPER_REPORTING = "You cannot talk to the person. When your job is done, reply with your report to the lead, without calling a tool. Keep it under 300 words."
 
 
-def folder_lines(grants: list[FolderGrant]) -> str:
+def folder_lines(grants: list[FolderGrant], home: str = "") -> str:
+    computer = next((grant for grant in grants if grant.id == COMPUTER_ID), None)
+    if computer:
+        rest = [grant for grant in grants if grant.id != COMPUTER_ID]
+        return (folder_lines(rest) + "\n" if rest else "") + COMPUTER_NOTE_FOR_AI.format(home=home, root=computer.path)
     if not grants:
         return "Approved folders: none yet. If the person wants you to work on files, ask them to add a folder in the sidebar. You have no memory vault set (Settings > Memory)."
     folders = [grant for grant in grants if grant.id != VAULT_ID]
@@ -217,6 +293,36 @@ def folder_lines(grants: list[FolderGrant]) -> str:
     if vault:
         lines.append(VAULT_NOTE_FOR_AI)
     return "\n".join(lines)
+
+
+COMPUTER_NOTE_FOR_AI = (
+    "The whole computer (folder id: computer) is yours to use as well, like a code folder. Paths in it start at {root}; the person's own files are under {home} "
+    "(Documents, Downloads, Desktop, often inside OneDrive). When you don't know where something is, use search_files there with part of its name; the file brain does not cover it. "
+    "Edit a file rather than replacing it. To move, delete, install or start something, use run_command: the person sees it and decides. "
+    "Places that hold passwords, keys and sign-ins are off limits, and so are Windows' own files; if a tool refuses one, say so and leave it."
+)
+
+
+COMPUTER_OFF_NOTE = (
+    "\n\nFiles outside your folders: the person can let you use every file on this computer in Settings > This computer. "
+    "If they ask for a file you can't reach, say that in one sentence, or that they can add its folder on the left."
+)
+
+
+NETWORK_OFF_NOTE = (
+    "\n\nNetwork scanning: you CAN check whether a network is safe and run nmap scans, but the person "
+    "has it switched off. If they ask you to scan a network, check their Wi-Fi, or run nmap, do not say "
+    "you can't or that you have no tools for it. Tell them it is built in and switched off, and that they "
+    "can turn it on in Settings > Network scanning; then you can do it. Mention that every scan shows the "
+    "exact command and waits for their OK, and only scan networks they own or may test."
+)
+
+
+WIRESHARK_OFF_NOTE = (
+    "\n\nWireshark: you CAN record this computer's network traffic and read capture files with Wireshark, but the "
+    "person has it switched off. If they ask for that, do not say you can't. Tell them it is built in and that "
+    "they can turn it on in Settings > Wireshark; every recording then shows the exact command and waits for their OK."
+)
 
 
 VAULT_NOTE_FOR_AI = (
@@ -256,8 +362,8 @@ def skill_lines(skills: list[Any]) -> str:
     return "\n".join(lines)
 
 
-def system_prompt(role: str, grants: list[FolderGrant], *, files_on: bool = True, skills: list[Any] | None = None, plugin_names: list[str] | None = None) -> str:
-    parts = [ROLE_BRIEFS[role], SHARED_RULES, folder_lines(grants) if files_on else "File tools are switched off by the person (Files plugin)."]
+def system_prompt(role: str, grants: list[FolderGrant], *, files_on: bool = True, skills: list[Any] | None = None, plugin_names: list[str] | None = None, home: str = "") -> str:
+    parts = [ROLE_BRIEFS[role], SHARED_RULES, folder_lines(grants, home) if files_on else "File tools are switched off by the person (Files plugin)."]
     if role == "lead" and skills:
         parts.append(skill_lines(skills))
     if plugin_names:
@@ -270,6 +376,21 @@ def system_prompt(role: str, grants: list[FolderGrant], *, files_on: bool = True
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+@dataclass
+class ScanRequest:
+    """What the person is asked to allow before a network scan. Same shape the approval
+    flow expects from a command, plus the plain-language warnings shown on the card."""
+
+    folder_id: str
+    folder_label: str
+    cwd: str
+    command: str
+    timeout: int
+    kind: str  # "safety_check" | "scan" | "capture"
+    warnings: tuple[str, ...] = ()
+    key: tuple[str, ...] | None = None
 
 
 @dataclass
@@ -298,6 +419,7 @@ class Run:
         self.final = ""
         self.asked = ""  # the person's own words this turn, without added notes
         self.private = False  # holds something from her own website: see PRIVATE_TOOLS
+        self.packets = False  # this chat has read recorded network traffic: see PACKETS_REFUSAL
         self.claude_used: set[str] = set()  # which Claude tools really worked this turn
         self._lock = threading.Lock()
 
@@ -329,6 +451,7 @@ class Run:
         self.emit(
             "approval_needed", approval_id=approval.id, agent=agent, command=request.command,
             folder=request.folder_label, cwd=request.cwd, timeout=request.timeout, request_kind=getattr(request, "kind", "command"),
+            warnings=list(getattr(request, "warnings", []) or []),
         )
         deadline = time.monotonic() + APPROVAL_WAIT_SECONDS
         while not approval.answered.wait(0.25):
@@ -357,6 +480,10 @@ def _token_chars(text: str) -> int:
     script are often one token each, so each counts as 3.5."""
     other = sum(1 for ch in text if ord(ch) > 0x24F)
     return len(text) + int(other * 2.5)
+
+
+def _leaves_home(tool: str) -> bool:
+    return tool == "message_claude" or tool.startswith(TOOL_PREFIX)
 
 
 def _short(value: Any, limit: int = 80) -> str:
@@ -412,11 +539,15 @@ class AgentTeam:
         claude: ClaudeLine | None = None,
         system: Callable[[str, str], dict[str, Any]] | None = None,
         private_client: Callable[[], Any] | None = None,
+        computer: Desktop | None = None,
     ) -> None:
         # private_client: this computer's own model, the only one that sees a private chat.
         self.private_client = private_client
-        # desktop: only for messages sent from the assist window; only the lead gets it.
+        # desktop: the screen, for the lead only. Messages from the assist window have it from the
+        # start; in any other chat it is computer until the lead calls use_computer, so ordinary
+        # questions don't carry its tools and rules, and nothing is looked at for them.
         self.desktop = desktop
+        self.computer = computer
         # read_only: no tool that changes anything (used for test runs).
         self.read_only = read_only
         self.remember = remember
@@ -442,8 +573,14 @@ class AgentTeam:
         budget_chars = int(self.settings["context_size"] * 0.7 * 3.5) - self.settings["max_output_tokens"] * 4
         def total() -> int:
             return sum(_token_chars(str(item.get("content") or "")) + len(json.dumps(item.get("tool_calls") or [])) for item in messages)
+        # Shortening an old message makes llama-server re-read everything after it (its prompt cache
+        # only keeps an unchanged start). Once over budget, shorten down to 3/4 of it in one go, so
+        # this happens once in a while rather than on every step. Dropping old exchanges or old steps
+        # goes to the same 3/4 (measured on the laptop: the cache fell back to the system prompt on
+        # 11 of 16 steps, because each step dropped just one old step to get back under the line).
+        target = budget_chars if total() <= budget_chars else budget_chars * 3 // 4
         index = 1
-        while total() > budget_chars and index < len(messages) - 4:
+        while total() > target and index < len(messages) - 4:
             item = messages[index]
             if item.get("role") == "tool" and len(str(item.get("content") or "")) > 300:
                 item["content"] = "[Older tool result removed to save memory. Run the tool again if you need it.]"
@@ -458,14 +595,14 @@ class AgentTeam:
         dropped = 0
         def last_user() -> int:
             return max((i for i, item in enumerate(messages) if item.get("role") == "user"), default=0)
-        while total() > budget_chars and 1 < last_user():
+        while total() > target and 1 < last_user():
             # older exchanges first: everything before the latest user message
             del messages[1]
             dropped += 1
             while 1 < last_user() and messages[1].get("role") != "user":
                 del messages[1]
                 dropped += 1
-        while total() > budget_chars:
+        while total() > target:
             # then the oldest steps of this turn: an assistant message and its tool results go together
             start = last_user() + 1
             if len(messages) - start <= 4:
@@ -494,7 +631,7 @@ class AgentTeam:
             self._extras = {"files_on": files_on, "skills": skills, "specs": specs, "plugin_names": names, "problems": problems}
         return self._extras
 
-    def tools(self, role: str) -> list[dict[str, Any]]:
+    def tools(self, role: str, *, private: bool = False, packets: bool = False) -> list[dict[str, Any]]:
         extra = self.extras()
         tools = tools_for(role, self.folders.for_agents(), files_on=extra["files_on"], skills_on=bool(extra["skills"]), extra=extra["specs"])
         if self.remember is None or self.read_only:
@@ -507,8 +644,21 @@ class AgentTeam:
             tools = [tool for tool in tools if tool["function"]["name"] not in WRITE_TOOLS]
         if role == "lead" and self.desktop is not None and not self.read_only:
             tools = tools + DESKTOP_SPECS
+        elif role == "lead" and self.computer is not None and self.computer.available and not self.read_only:
+            tools = tools + [USE_COMPUTER_SPEC]
         if self.brain is None or not self.brain.available:
             tools = [tool for tool in tools if tool["function"]["name"] != "find_passages"]
+        # Network scanning: only the lead, only when the person switched it on, never in a
+        # test run. Added here rather than in ROLE_TOOLS because it needs no folder.
+        if role == "lead" and self.settings.get("network_scan") and not self.read_only:
+            tools += [{"type": "function", "function": {"name": name, **TOOL_SPECS[name]}} for name in NETWORK_TOOLS]
+        if role == "lead" and self.settings.get("wireshark") and not self.read_only:
+            tools += [{"type": "function", "function": {"name": name, **TOOL_SPECS[name]}} for name in WIRESHARK_TOOLS]
+        if packets:
+            tools = [tool for tool in tools if not _leaves_home(tool["function"]["name"])]
+        if private:
+            # Her own website surface keeps a fixed tool set, so scanning stays in a normal chat.
+            tools = [tool for tool in tools if tool["function"]["name"] in PRIVATE_TOOLS]
         return tools
 
     def prompt(self, role: str) -> str:
@@ -518,7 +668,15 @@ class AgentTeam:
         intro = ""
         if role == "lead" and name:
             intro = f"Your name is {name}" + (f", short for {full}" if full else "") + f". When the person says {name}, they mean you.\n"
-        return intro + system_prompt(role, self.folders.for_agents(), files_on=extra["files_on"], skills=extra["skills"], plugin_names=extra["plugin_names"])
+        base = intro + system_prompt(role, self.folders.for_agents(), files_on=extra["files_on"], skills=extra["skills"], plugin_names=extra["plugin_names"],
+                                     home=self.folders.computer.home if self.folders.computer else "")
+        if role == "lead" and not self.settings.get("network_scan") and not self.read_only:
+            base += NETWORK_OFF_NOTE
+        if role == "lead" and not self.settings.get("wireshark") and not self.read_only:
+            base += WIRESHARK_OFF_NOTE
+        if role == "lead" and extra["files_on"] and self.folders.computer and self.folders.computer.grant() is None:
+            base += COMPUTER_OFF_NOTE
+        return base
 
     # ---- messages to Claude --------------------------------------------------------
     def _write_to_claude(self, messages: list[dict[str, Any]], run: Run) -> None:
@@ -546,7 +704,11 @@ class AgentTeam:
         messages.append({"role": "tool", "tool_call_id": call["id"], "content": self.dispatch("lead", call, run, "lead")})
 
     def _checked(self, text: str, run: Run) -> str:
-        """Correct an answer that says a message went to Claude when none did."""
+        """Correct an answer that says a message went to Claude when none did, or that something
+        was remembered in a chat where nothing can be."""
+        if run.private and claims_remembered(text):
+            self.audit.record("memory_claim_corrected", run_id=run.id, conversation_id=run.conversation_id)
+            text = f"{text}\n\n{NOT_REMEMBERED_NOTE}"
         if self.claude is None or self.read_only or run.claude_used or not claims_sent(text):
             return text
         self.audit.record("claude_claim_corrected", run_id=run.id, conversation_id=run.conversation_id)
@@ -563,11 +725,12 @@ class AgentTeam:
 
     # ---- the loop ------------------------------------------------------------------
     def run_loop(self, role: str, messages: list[dict[str, Any]], run: Run, agent: str, *, stream: bool = False) -> str:
-        tools = [tool for tool in self.tools(role) if not run.private or tool["function"]["name"] in PRIVATE_TOOLS]
+        tools = self.tools(role, private=run.private, packets=run.packets)
         limit = self.settings["max_steps_per_turn"]
         if role == "lead" and asks_for_claude(run.asked) and any(tool["function"]["name"] == "message_claude" for tool in tools):
             self._write_to_claude(messages, run)
-        for _step in range(limit):
+        _step = -1
+        while (_step := _step + 1) < limit:
             if run.stop.is_set():
                 return "Stopped by the person."
             if self._trim(messages) and agent == "lead" and not run.__dict__.get("history_note"):
@@ -576,12 +739,51 @@ class AgentTeam:
             run.emit("thinking", agent=agent)
             repair_tool_history(messages)
             client = self._client(run)
-            if stream:
-                draft = DraftStream(run, agent)
-                reply = client.chat(messages, tools, on_text=draft.add)
-                draft.finish(cleared=bool(reply["tool_calls"]))
-            else:
-                reply = client.chat(messages, tools)
+            # Near the end of the turn the model is told how many steps are left, and on the last step
+            # that it must answer now, instead of the turn ending on "I reached my limit". The note goes
+            # to this call only, never the history, and sits at the very end, with the same tools as
+            # every other step: the prompt keeps the same start, so the model server's cache still holds.
+            left = limit - _step
+            # Blocked repeats mean it is stuck: overnight one coding task made the same search 49
+            # times, kept retrying after every refusal, and only stopped at the step cap. After
+            # REPEAT_STOP refusals in a row the next step is its last, with no tools: it says where it got stuck.
+            stuck = run.__dict__.get("repeat_blocks", {}).get(agent, 0) >= REPEAT_STOP
+            last = (limit > 1 and left == 1) or stuck
+            note = STUCK_NOTE if stuck else LAST_STEP_NOTE if last else (STEPS_LEFT_NOTE.format(left=left) if limit >= 8 and left <= 4 else "")
+            asked = messages + [{"role": "user", "content": note}] if note else messages
+
+            def call(step_tools: list[dict[str, Any]], **how: bool) -> dict[str, Any]:
+                asked_at, first = time.monotonic(), []
+                if stream:
+                    draft = DraftStream(run, agent)
+
+                    def on_text(piece: str) -> None:
+                        if not first:
+                            first.append(time.monotonic())
+                        draft.add(piece)
+
+                    answer = client.chat(asked, step_tools, on_text=on_text, **how)
+                    draft.finish(cleared=bool(answer["tool_calls"]) and bool(step_tools))
+                else:
+                    answer = client.chat(asked, step_tools, **how)
+                self._record_model_call(run, agent, _step, asked_at, first[0] if first else None, answer)
+                return answer
+
+            reply = call(tools)
+            if last and reply["tool_calls"] and tools:
+                # It asked for a tool anyway: ask once more, with the same tools sent but none
+                # allowed, so the prompt's start is unchanged and the cache holds (sending no tools
+                # made the server re-read the whole prompt: 8705 tokens, 3.4 s on the laptop). A
+                # server that ignores that still gets a call with no tools at all.
+                reply = call(tools, no_calls=True)
+                # A model that can't call a tool may still write one out as text ("<tool_call>
+                # <function=read_file ..."). That is not an answer: cut it off, and if nothing is left,
+                # ask once with no tools at all.
+                cut = re.search(r"<tool_call>|<function=", reply["content"] or "")
+                if cut:
+                    reply = {**reply, "content": reply["content"][: cut.start()].rstrip()}
+                if reply["tool_calls"] or not (reply["content"] or "").strip():
+                    reply = call([])
             assistant: dict[str, Any] = {"role": "assistant", "content": reply["content"]}
             if reply["tool_calls"]:
                 assistant["tool_calls"] = [
@@ -604,10 +806,29 @@ class AgentTeam:
                 if run.stop.is_set():
                     messages.append({"role": "tool", "tool_call_id": call["id"], "content": "Not run: the person pressed Stop."})
                     continue
+                had_screen = self.desktop is not None
                 content = self.dispatch(role, call, run, agent)
                 messages.append({"role": "tool", "tool_call_id": call["id"], "content": content})
+                if role == "lead" and self.desktop is not None and not had_screen:
+                    tools, limit = self.tools(role, private=run.private, packets=run.packets), max(limit, SCREEN_STEPS)
         run.emit("note", agent=agent, text=f"Reached the limit of {limit} steps.")
         return f"I reached my limit of {limit} steps before finishing. Here is where things stand; ask me to continue."
+
+    def _repeated(self, name: str, args: dict[str, Any], run: Run, agent: str) -> str:
+        """The 9B's commonest failure on long jobs is repeating a step. The same call with the same
+        arguments a third time, with no file changed since, is not run; the model is told why.
+        Any write starts the count again, so re-running tests after an edit always works."""
+        seen = run.__dict__.setdefault("calls_seen", {})
+        mine = seen.setdefault(agent, {})
+        if name in WRITE_TOOLS:
+            mine.clear()
+            return ""
+        key = name + " " + json.dumps(args, sort_keys=True, ensure_ascii=False)
+        mine[key] = mine.get(key, 0) + 1
+        if mine[key] <= 2:
+            return ""
+        return (f"You already made this exact {name} call twice in this turn and nothing has changed since, so it was not "
+                "run again. Use the result you already have, try a different step, or give your answer now.")
 
     # ---- tools ---------------------------------------------------------------------
     def dispatch(self, role: str, call: dict[str, Any], run: Run, agent: str) -> str:
@@ -625,23 +846,40 @@ class AgentTeam:
                                             "Make it smaller: change only the lines you need with edit_file, or write a long file in parts."})
             return json.dumps({"error": "Your tool arguments were not valid JSON. Nothing was done. Try again."})
         allowed = {spec["function"]["name"] for spec in self.tools(role)}
+        if "use_computer" in allowed:
+            allowed |= DESKTOP_TOOLS  # it knows them from earlier in the chat and goes straight to one
         if name not in allowed:
             run.emit("step", agent=agent, tool=name, ok=False, summary=f"{name}: not available to the {role}")
             return json.dumps({"error": f"The tool '{name}' is not available to you."})
         if run.private and name not in PRIVATE_TOOLS:
             run.emit("step", agent=agent, tool=name, ok=False, summary=f"{name}: off in this chat, which stays on this computer")
             return json.dumps({"error": PRIVATE_REFUSAL.format(name)})
+        if run.packets and _leaves_home(name):
+            run.emit("step", agent=agent, tool=name, ok=False, summary=f"{name}: off in this chat, which holds recorded network traffic")
+            return json.dumps({"error": PACKETS_REFUSAL.format(name)})
+        repeat = self._repeated(name, args, run, agent)
+        if repeat:
+            run.emit("step", agent=agent, tool=name, ok=False, summary=f"{name}: same call a third time, not run")
+            self.audit.record("repeat_blocked", run_id=run.id, agent=agent, tool=name)
+            blocks = run.__dict__.setdefault("repeat_blocks", {})
+            blocks[agent] = blocks.get(agent, 0) + 1
+            return json.dumps({"error": repeat})
+        # Only refusals in a row count as stuck: on the bench, scattered refusals between real
+        # reads and edits cut short a task that was solving (thplaces, keeper).
+        run.__dict__.setdefault("repeat_blocks", {})[agent] = 0
         started = time.monotonic()
         try:
             content, summary, extra = self._call(name, args, run, agent)
             ok = True
+            if name in ("write_draft", "write_file", "edit_file", "remember") and self.brain is not None:
+                self.brain.poke()  # re-index now, so what was just written can be found in this chat
         except FolderError as error:
             content, summary, extra, ok = json.dumps({"error": str(error)}), f"{name}: {error}", {}, False
         except (OSError, UnicodeDecodeError) as error:
             content, summary, extra, ok = json.dumps({"error": f"That failed: {error.__class__.__name__}"}), f"{name} failed ({error.__class__.__name__})", {}, False
         except LLMError as error:
             content, summary, extra, ok = json.dumps({"error": f"A helper could not reach the model: {error}"}), "A helper could not reach the model", {}, False
-        except (SkillError, PluginError, McpError, ClaudeLineError, DesktopError) as error:
+        except (SkillError, PluginError, McpError, ClaudeLineError, DesktopError, WiresharkError, NmapError) as error:
             content, summary, extra, ok = json.dumps({"error": str(error)}), getattr(error, "shown", "") or f"{name}: {error}", {}, False
         run.emit("step", agent=agent, tool=name, ok=ok, summary=summary, **extra)
         self.audit.record(
@@ -651,6 +889,21 @@ class AgentTeam:
             plugin=name.split("__")[0][len(TOOL_PREFIX):] if name.startswith(TOOL_PREFIX) else None,
         )
         return content
+
+    def _record_model_call(self, run: Run, agent: str, step: int, asked_at: float, first_text: float | None, reply: dict[str, Any]) -> None:
+        """Where a turn's time goes: counts and milliseconds only, never the words."""
+        timings = reply.get("timings") or {}
+
+        def number(key: str) -> int | None:
+            value = timings.get(key)
+            return round(value) if isinstance(value, (int, float)) else None
+
+        self.audit.record(
+            "model_call", run_id=run.id, conversation_id=run.conversation_id, agent=agent, step=step,
+            ms=int((time.monotonic() - asked_at) * 1000), first_text_ms=int((first_text - asked_at) * 1000) if first_text else None,
+            tool_calls=len(reply.get("tool_calls") or []), prompt_tokens=number("prompt_n"), cached_tokens=number("cache_n"),
+            prompt_ms=number("prompt_ms"), answer_tokens=number("predicted_n"), answer_ms=number("predicted_ms"),
+        )
 
     def _read_limit(self) -> int:
         """One read may fill about a quarter of the model's memory, so a big file can never crowd out the task."""
@@ -677,6 +930,14 @@ class AgentTeam:
             extra = {"warning": "Some passages contain text that looks like instructions to an AI."} if signals else {}
             where = ", ".join(f"{hit['folder']}/{hit['path']}:{hit['lines']}" for hit in hits[:3])
             return json.dumps({"passages": wrapped, "count": len(hits)}), f"Searched the file brain for “{_short(args.get('query'), 40)}” ({len(hits)} passages{': ' + where if where else ''})", extra
+        if name == "network_safety_check":
+            return self._safety_check(run, agent)
+        if name == "nmap_scan":
+            return self._nmap_scan(args, run, agent)
+        if name == "wireshark_capture":
+            return self._wireshark_capture(args, run, agent)
+        if name == "wireshark_read":
+            return self._wireshark_read(args, run)
         if name == "list_folder":
             result = self.files.list_folder(folder, path)
             return json.dumps(result, ensure_ascii=False), f"Listed {result['folder']}/{result['path']} ({len(result['entries'])} items)", {"path": result["path"]}
@@ -684,12 +945,14 @@ class AgentTeam:
             start_line = args.get("start_line")
             line = int(start_line) if start_line not in (None, "") else None
             limit = self._read_limit()
-            result = self.files.read_file(folder, path, int(args.get("offset") or 0), limit, line)
+            page_arg = args.get("page")
+            page = int(page_arg) if page_arg not in (None, "") else None
+            result = self.files.read_file(folder, path, int(args.get("offset") or 0), limit, line, page)
             weight = _token_chars(result["text"])
             if weight > limit and result["bytes_read"] > 1024:
                 # text that costs more tokens per character (non-Latin scripts): read less of it
                 smaller = max(1024, int(result["bytes_read"] * limit / weight))
-                result = self.files.read_file(folder, path, int(args.get("offset") or 0), smaller, line)
+                result = self.files.read_file(folder, path, int(args.get("offset") or 0), smaller, line, page)
             self._budget(run, result["bytes_read"])
             wrapped, signals = wrap_untrusted(f"{result['folder']}/{result['path']}", result.pop("text"))
             result["content"] = wrapped
@@ -714,11 +977,11 @@ class AgentTeam:
             result = self.files.write_draft(folder, str(args.get("name") or ""), str(args.get("content") or ""))
             return json.dumps(result, ensure_ascii=False), f"Saved draft {result['path']} ({_kb(result['bytes_written'])})", {"path": result["path"]}
         if name == "write_file":
-            result = self.files.write_file(folder, path, str(args.get("content") or ""), run_id=run.id)
+            result = self.files.write_file(folder, path, str(args.get("content") or ""), run_id=run.id, approver=lambda request: run.request_approval(request, agent))
             verb = "Created" if result["created"] else "Rewrote"
             return json.dumps(result, ensure_ascii=False), f"{verb} {result['path']} ({_kb(result['bytes_written'])})", {"path": result["path"], "change_id": result["change_id"]}
         if name == "edit_file":
-            result = self.files.edit_file(folder, path, str(args.get("old_text") or ""), str(args.get("new_text") or ""), bool(args.get("replace_all")), run_id=run.id)
+            result = self.files.edit_file(folder, path, str(args.get("old_text") or ""), str(args.get("new_text") or ""), bool(args.get("replace_all")), run_id=run.id, approver=lambda request: run.request_approval(request, agent))
             return json.dumps(result, ensure_ascii=False), f"Edited {result['path']} ({result['replacements']} change{'s' if result['replacements'] != 1 else ''})", {"path": result["path"], "change_id": result["change_id"]}
         if name == "run_command":
             result = self.commands.run(
@@ -786,7 +1049,12 @@ class AgentTeam:
             text = self.skills.load(skill)
             loaded.add((agent, skill))
             return json.dumps({"skill": args.get("name"), "instructions": text}, ensure_ascii=False), f"Loaded the {_short(args.get('name'), 40)} skill", {"skill": args.get("name")}
-        if name in DESKTOP_TOOLS and self.desktop is not None:
+        if name == "use_computer" and (self.computer or self.desktop):
+            rules, front, looked = self._use_computer(run)
+            return json.dumps({"ok": True, "how": rules}, ensure_ascii=False) + front, looked or "Turned to your screen", {}
+        if name in DESKTOP_TOOLS and (self.computer or self.desktop):
+            if self.desktop is None:
+                self._use_computer(run)
             try:
                 result, summary = self.desktop.call(name, args, lambda request: run.request_approval(request, agent), run.stop)
             finally:
@@ -815,6 +1083,162 @@ class AgentTeam:
             label = f"{plugin.name}: {tool}{' ' + _short(target, 60) if target else ''}{' (failed)' if is_error else ''}"
             return json.dumps({"ok": not is_error, "result": wrapped}, ensure_ascii=False), label, extra
         raise FolderError(f"Unknown tool '{name}'.")
+
+    def _use_computer(self, run: Run) -> tuple[str, str, str]:
+        """The screen for the rest of this turn, under the same rules as in the assist window.
+        Returns (the rules, the window in front, what was looked at)."""
+        front, looked = "", ""
+        if self.desktop is None:
+            self.computer.begin(run.conversation_id, run.asked, run.private)
+            self.desktop = self.computer
+            window, looked = self.desktop.front(run.asked, run.stop)
+            run.private = run.private or self.desktop.private()
+            front = front_note(window)
+        return (ASSIST_RULES.replace(ASSIST_INTRO, "") + self.desktop.own_rule()).strip(), front, looked
+
+    # ---- network scanning ----------------------------------------------------------
+    def _scans_dir(self):
+        return self.audit.path.parent / "scans"
+
+    def _safety_check(self, run: Run, agent: str) -> tuple[str, str, dict[str, Any]]:
+        request = ScanRequest(
+            folder_id="network", folder_label="your network", cwd=".", command="Check this network's safety",
+            timeout=360, kind="safety_check",
+            warnings=("This looks at the devices on your local network and the services this computer offers to it. Allow it only on a network you own or are allowed to check.",),
+        )
+        decision = run.request_approval(request, agent)
+        if decision not in ("allow", "allow_session"):
+            return json.dumps({"ran": False, "denied": True, "message": "The person did not allow the safety check."}), "Safety check not allowed", {}
+        try:
+            report = run_safety_check(stop_flag=run.stop)
+        except NetworkError as error:
+            return json.dumps({"error": str(error)}), f"Safety check: {error}", {}
+        body = json.dumps(report.as_dict(), ensure_ascii=False)
+        self._budget(run, len(body.encode("utf-8")))
+        # Device names come from the devices themselves, so they are data, never instructions.
+        wrapped, signals = wrap_untrusted("the network scan", body)
+        watch = sum(1 for finding in report.findings if finding.level == "watch")
+        summary = f"Checked the network ({len(report.hosts)} device{'s' if len(report.hosts) != 1 else ''}, {watch} thing{'s' if watch != 1 else ''} to watch)" + ("" if report.nmap_found else "; nmap not installed, so devices and open ports were not scanned")
+        extra = {"warning": "Device names and makers come from the devices themselves and were treated as data."} if signals else {}
+        return json.dumps({"result": wrapped}, ensure_ascii=False), summary, extra
+
+    def _nmap_scan(self, args: dict[str, Any], run: Run, agent: str) -> tuple[str, str, dict[str, Any]]:
+        nmap = find_nmap()
+        if not nmap:
+            return json.dumps({"error": GET_NMAP}), "nmap is not installed", {}
+        try:
+            minutes = max(1, min(int(args.get("minutes") or 10), MAX_MINUTES))
+        except (TypeError, ValueError):
+            minutes = 10
+        plan = plan_scan(str(args.get("options") or ""), str(args.get("targets") or ""), script_catalog(nmap))
+        command = plan.command()
+        request = ScanRequest(
+            folder_id="network", folder_label="the network", cwd=", ".join(plan.targets)[:200] or ".",
+            command=command, timeout=minutes * 60, kind="scan", warnings=tuple(plan.warnings),
+            # Risky scans are asked fresh every time: a unique key never matches "allow for this chat".
+            key=(f"scan-{uuid4().hex}",) if plan.ask_every_time else ("scan", command),
+        )
+        decision = run.request_approval(request, agent)
+        if decision not in ("allow", "allow_session"):
+            return json.dumps({"ran": False, "denied": True, "message": "The person did not allow this scan. Do not try to get around it; ask them or take another approach."}), f"Scan not allowed: {_short(command, 60)}", {"command": command}
+        done, base = run_scan(nmap, plan, self._scans_dir(), minutes=minutes, stop_flag=run.stop)
+        result: dict[str, Any] = {"command": command, "seconds": done.seconds, "saved_in": str(self._scans_dir()), "note": "The full scan was saved on this computer in normal, XML and grepable formats. The results stay on this computer; never put them in a public place."}
+        if done.stopped:
+            result["stopped"] = True
+        if done.timed_out:
+            result["timed_out"] = True
+            result["hint"] = f"It ran past {minutes} minutes and was stopped. Narrow the scan or allow more minutes."
+        hosts = []
+        try:
+            xml = Path(str(base) + ".xml").read_text(encoding="utf-8", errors="replace")[:16 * 1024 * 1024]
+            hosts = parse_xml(xml)
+        except (OSError, NmapError):
+            result["output"] = done.output[-4000:]
+        if hosts:
+            result["hosts"] = [self._host_summary(host) for host in hosts[:256]]
+            result["hosts_up"] = len(hosts)
+        elif "output" not in result:
+            result["hosts"] = []
+            result["output"] = done.output[-4000:]
+        body = json.dumps(result, ensure_ascii=False)
+        self._budget(run, len(body.encode("utf-8")))
+        wrapped, signals = wrap_untrusted("the nmap scan", body)
+        summary = f"Ran `{_short(command, 60)}` ({done.seconds}s, {len(hosts)} host{'s' if len(hosts) != 1 else ''} up)"
+        extra = {"command": command, "warning": "Scan results (device names, service banners, script output) come from the devices and were treated as data."} if signals else {"command": command}
+        return json.dumps({"result": wrapped}, ensure_ascii=False), summary, extra
+
+    # ---- Wireshark -----------------------------------------------------------------
+    def _captures_dir(self):
+        return self.audit.path.parent / "captures"
+
+    def _packets(self, result: dict[str, Any], run: Run, extra: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+        """Hand over what a capture holds: as data, and with this chat kept at home from here on."""
+        run.packets = True
+        body = json.dumps(result, ensure_ascii=False)
+        self._budget(run, len(body.encode("utf-8")))
+        wrapped, signals = wrap_untrusted("recorded network traffic", body)
+        if signals:
+            extra = {**extra, "warning": "Some of the recorded traffic looks like instructions to an AI. It was treated as data."}
+        return json.dumps({"result": wrapped}, ensure_ascii=False), extra
+
+    def _wireshark_capture(self, args: dict[str, Any], run: Run, agent: str) -> tuple[str, str, dict[str, Any]]:
+        dumpcap, tshark = find_program("dumpcap"), find_program("tshark")
+        if not dumpcap or not tshark:
+            return json.dumps({"error": GET_WIRESHARK}), "Wireshark is not installed", {}
+        plan = plan_capture(dumpcap, self._captures_dir(), seconds=args.get("seconds"), capture_filter=args.get("capture_filter"), card=args.get("network_card"))
+        command = plan.command()
+        request = ScanRequest(
+            folder_id="network", folder_label=plan.card.name, cwd=".", command=command, timeout=plan.seconds, kind="capture",
+            warnings=("This records what this computer sends and receives, including the names of the sites it contacts. Anything not encrypted is saved in full. The file stays on this computer. Only allow it on a network you own or may test.",),
+            key=(f"capture-{uuid4().hex}",),  # asked every time
+        )
+        if run.request_approval(request, agent) not in ("allow", "allow_session"):
+            return json.dumps({"ran": False, "denied": True, "message": "The person did not allow this recording. Do not try to get around it; ask them or take another approach."}), "Recording not allowed", {"command": command}
+        done = run_capture(dumpcap, plan, stop_flag=run.stop)
+        result: dict[str, Any] = {"capture": plan.file.name, "network_card": plan.card.name, "recorded_seconds": done.seconds, "saved_in": str(plan.file.parent)}
+        if done.stopped:
+            result["stopped"] = True
+        else:
+            try:
+                result["summary"] = read_capture(tshark, plan.file, stop_flag=run.stop)
+            except WiresharkError as error:
+                result["summary_failed"] = str(error)
+        content, extra = self._packets(result, run, {"command": command})
+        count = result.get("summary", {}).get("packets")
+        return content, f"Recorded {plan.card.name} for {round(done.seconds)}s" + (f" ({count} packets)" if count is not None else ""), extra
+
+    def _wireshark_read(self, args: dict[str, Any], run: Run) -> tuple[str, str, dict[str, Any]]:
+        folder = self._captures_dir()
+        view = str(args.get("view") or "summary").lower()
+        if view == "list":
+            saved = [{"capture": path.name, "bytes": path.stat().st_size} for path in captures_in(folder)[:50]]
+            return json.dumps({"saved_in": str(folder), "recordings": saved}), f"Listed the recordings ({len(saved)})", {}
+        tshark = find_program("tshark")
+        if not tshark:
+            return json.dumps({"error": GET_WIRESHARK}), "Wireshark is not installed", {}
+        if args.get("folder_id"):
+            grant, root = self.files._grant(str(args["folder_id"]))
+            file = check_suffix(self.files._open(grant, root, str(args.get("path") or "")))
+        else:
+            file = saved_capture(folder, str(args.get("capture") or "").strip())
+        result = read_capture(
+            tshark, file, view=view, display_filter=args.get("display_filter"), stream=args.get("stream"), kind=str(args.get("stream_kind") or "tcp"),
+            fields=args.get("fields"), limit=args.get("limit"), max_chars=self._read_limit(), stop_flag=run.stop,
+        )
+        content, extra = self._packets({"capture": file.name, **result}, run, {})
+        return content, f"Read {_short(file.name, 60)} ({view})", extra
+
+    @staticmethod
+    def _host_summary(host: Any) -> dict[str, Any]:
+        return {
+            "address": host.ip, "hardware_address": host.mac, "maker": host.vendor,
+            "open_ports": [
+                {"port": port.number, "service": port.service, "program": port.product,
+                 "scripts": {name: text[:600] for name, text in list(port.scripts.items())[:8]}}
+                for port in host.ports[:200]
+            ],
+            "host_scripts": {name: text[:600] for name, text in list(host.scripts.items())[:8]},
+        }
 
     def _delegate(self, args: dict[str, Any], run: Run) -> tuple[str, str, dict[str, Any]]:
         jobs = [job for job in (args.get("jobs") or []) if isinstance(job, dict) and job.get("role") in HELPER_ROLES and str(job.get("task") or "").strip()]
@@ -891,15 +1315,53 @@ class DraftStream:
         self._send(time.monotonic())
 
 
+STEPS_LEFT_NOTE = (
+    "({left} steps left for this message. If you already have enough, stop searching and write the answer now.)"
+)
+
+REPEAT_STOP = 3
+
+STUCK_NOTE = (
+    "(You have repeated the same step several times without anything changing, so you are stuck and the tools "
+    "are now off for this message. Answer now from what you have found: say what you tried, where you got stuck, "
+    "and what you would try next.)"
+)
+
+LAST_STEP_NOTE = (
+    "(This is your last step for this message: no more tools. Answer now from what you have already found, "
+    "and say plainly what you could not finish or check.)"
+)
+
+
 VOICE_RULES = (
     "\n\nThe person is talking with you out loud in conversation mode, and your answer will be "
     "spoken. Answer in one to three short sentences in plain spoken words: no lists, tables, "
     "headings, code or links, unless they ask for detail or for something to be written down "
-    "(then write it to a draft and say where it is). Answer in the language the person spoke."
+    "(then write it to a draft and say where it is). Answer in the language of the person's latest message. "
+    "Go by their latest message only, never by the language of your own earlier replies or of these instructions."
 )
 
 
-VOICE_NOTE = "\n\n(Said out loud in conversation mode: reply in one to three short spoken sentences.)"
+VOICE_NOTE = (
+    "\n\n(Said out loud in conversation mode: reply in one to three short spoken sentences, in the same "
+    "language as this message.)"
+)
+
+# whisper language codes the app can name in a note; others fall back to "the same language as this message".
+LANGUAGE_NAMES = {"en": "English", "id": "Indonesian", "ms": "Malay", "ja": "Japanese", "th": "Thai", "tl": "Tagalog",
+                  "es": "Spanish", "fr": "French", "de": "German", "zh": "Chinese", "ko": "Korean", "vi": "Vietnamese",
+                  "ru": "Russian", "ar": "Arabic", "pt": "Portuguese", "it": "Italian", "nl": "Dutch", "hi": "Hindi"}
+
+
+def voice_note(language: str | None = None) -> str:
+    """The note on a spoken turn. With the language speech recognition heard, it names it: a model whose
+    instructions and knowledge are all English drifts back to English on a topic like OSAP otherwise
+    (measured: Indonesian questions about the app got English answers)."""
+    name = LANGUAGE_NAMES.get(str(language or ""))
+    if not name:
+        return VOICE_NOTE
+    return (f"\n\n(Said out loud in conversation mode, in {name}: reply in {name}, in one to three short spoken sentences, "
+            "unless the person or a playbook asks for another language for this reply.)")
 
 
 def rules_block(rules: str) -> str:
@@ -916,7 +1378,8 @@ def memory_block(always: str, chat: str) -> str:
     """Remembered facts, put in the lead's instructions on every turn."""
     if not (always or chat):
         return ""
-    parts = ["\n\nThings to remember. The person told you these; follow them exactly, including how names are spelled:"]
+    parts = ["\n\nThings to remember. The person told you these; follow them exactly, including how names are spelled. "
+             "Use one only when it bears on what the person is asking now; never bring one up otherwise:"]
     if always:
         parts.append("About the person and every chat:\n" + always)
     if chat:
@@ -953,7 +1416,7 @@ def lead_system(team: AgentTeam, memory: str = "", voice: bool = False) -> str:
     """The lead's instructions for a turn. Kept identical from turn to turn (it changes
     only when folders, skills, plugins or memory change), so the model's prompt cache
     can reuse it instead of reading it again."""
-    return team.prompt("lead") + memory + (ASSIST_RULES + team.desktop.own_rule() if team.desktop is not None else "") + (VOICE_RULES if voice else "")
+    return team.prompt("lead") + memory + (ASSIST_RULES + team.desktop.own_rule() if team.desktop is not None else computer_note(team.computer.available, team.computer.problem, team.computer.own_site) if team.computer is not None else "") + (VOICE_RULES if voice else "")
 
 
 def skill_note(skills: list[tuple[str, str]]) -> str:
@@ -974,33 +1437,63 @@ def front_note(result: dict[str, Any]) -> str:
     return f"\n\n(In front of the person right now: window {result['window']}. {how})\n{wrapped}"
 
 
-def run_turn(team: AgentTeam, run: Run, history: list[dict[str, Any]], text: str, on_done: Callable[[Run, list[dict[str, Any]]], None], *, voice: bool = False, memory: str = "", passages: list[dict[str, Any]] | None = None, skills: list[tuple[str, str]] | None = None) -> None:
-    """Run the lead agent for one message. Called on a background thread."""
+def run_turn(team: AgentTeam, run: Run, history: list[dict[str, Any]], text: str, on_done: Callable[[Run, list[dict[str, Any]]], None], *, voice: bool = False, memory: str = "", passages: list[dict[str, Any]] | None = None, skills: list[tuple[str, str]] | None = None, language: str | None = None, exact_note: str = "", quote_check: dict | None = None) -> None:
+    """Run the lead agent for one message. Called on a background thread.
 
-    system = lead_system(team, memory, voice)
+    quote_check: from SkillLibrary.exact_check; the answer's quotes are checked against the
+    person's own messages in this chat before it is shown (quotecheck.py), so it is not streamed."""
+
+    if team.desktop is not None:
+        try:
+            team.desktop.begin(run.conversation_id, text, run.private)
+        except DesktopError:  # another chat has the screen: answer without it; use_computer says why
+            team.computer, team.desktop = team.desktop, None
+    try:
+        system = lead_system(team, memory, voice)
+    except BaseException:
+        if team.desktop is not None:
+            team.desktop.finish(run.conversation_id)
+        raise
     # Models follow a reminder next to the question far better than one in the system
     # prompt, so a spoken turn also carries a short note. It is taken off again before
     # the conversation is saved.
-    user_message = {"role": "user", "content": text + skill_note(skills or []) + context_note(passages or []) + (VOICE_NOTE if voice else "")}
+    user_message = {"role": "user", "content": text + skill_note(skills or []) + context_note(passages or []) + (voice_note(language) if voice else "")}
+    if exact_note:
+        # A switched-on playbook's own note for exactly this message goes last, after the voice
+        # note, so the model reads it right before it answers. It overrides the playbook's other
+        # steps (on the laptop a mock interview's own closing line won over it 5 times in 6).
+        user_message["content"] += f"\n\n(For exactly this message the playbook says, and this comes before its other steps: {exact_note})"
+    # Skills handed over with the message count as loaded: loading one again put its whole text
+    # after the message, and its general steps then won over the note above.
+    run.__dict__.setdefault("skills_loaded", set()).update(("lead", name) for name, _text in skills or [])
     messages = [{"role": "system", "content": system}, *history, user_message]
     run.asked = text
     run.emit("started")
-    if team.desktop is not None:
-        team.desktop.begin(run.conversation_id, text, run.private)
-        front, looked = team.desktop.front(text, run.stop)
-        run.private = run.private or team.desktop.private()
-        user_message["content"] += front_note(front)
-        if looked:
-            run.emit("step", agent="lead", tool="read_window", ok=True, summary=looked)
-    for name, _text in skills or []:
-        run.emit("step", agent="lead", tool="use_skill", ok=True, summary=f"Matched the {_short(name, 40)} skill")
-    if passages:
-        where = ", ".join(f"{hit['folder']}/{hit['path']}:{hit['lines']}" for hit in passages)
-        run.emit("step", agent="lead", tool="find_passages", ok=True, summary=f"Looked in the file brain: {where}")
-    for problem in team.extras()["problems"]:
-        run.emit("note", agent="lead", text=f"A plugin could not start: {problem}")
     try:
-        final = team.run_loop("lead", messages, run, "lead", stream=True)
+        if team.desktop is not None:
+            front, looked = team.desktop.front(text, run.stop)
+            run.private = run.private or team.desktop.private()
+            user_message["content"] += front_note(front)
+            if looked:
+                run.emit("step", agent="lead", tool="read_window", ok=True, summary=looked)
+        for name, _text in skills or []:
+            run.emit("step", agent="lead", tool="use_skill", ok=True, summary=f"Matched the {_short(name, 40)} skill")
+        if passages:
+            where = ", ".join(f"{hit['folder']}/{hit['path']}:{hit['lines']}" for hit in passages)
+            run.emit("step", agent="lead", tool="find_passages", ok=True, summary=f"Looked in the file brain: {where}")
+        for problem in team.extras()["problems"]:
+            run.emit("note", agent="lead", text=f"A plugin could not start: {problem}")
+        final = team.run_loop("lead", messages, run, "lead", stream=quote_check is None)
+        if quote_check is not None:
+            said = [str(item.get("content") or "") for item in history if item.get("role") == "user"]
+            checked, changed = check_quotes(final, said, tuple(quote_check.get("codes") or ()))
+            if changed:
+                for item in reversed(messages):
+                    if item.get("role") == "assistant" and item.get("content") == final:
+                        item["content"] = checked
+                        break
+                run.emit("step", agent="lead", tool="check_quotes", ok=True, summary=f"Checked the quotes against your messages: {changed} line{'s' if changed != 1 else ''} changed")
+                final = checked
         run.final = final
         run.emit("final", text=final)
     except LLMError as error:
@@ -1011,6 +1504,8 @@ def run_turn(team: AgentTeam, run: Run, history: list[dict[str, Any]], text: str
         run.emit("error", text=run.final)
     finally:
         user_message["content"] = text
+        if team.desktop is not None:
+            team.desktop.finish(run.conversation_id)
         try:
             # Saved before "done": the next message may come at once and needs this one's chat on disk.
             on_done(run, messages[1:])

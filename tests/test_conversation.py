@@ -62,7 +62,7 @@ def test_streamed_text_arrives_in_pieces(model_server):
     pieces: list[str] = []
     reply = ChatClient(model_server).chat([{"role": "user", "content": "hi"}], on_text=pieces.append)
     assert pieces == ["Hello. ", "It is sunny."]
-    assert reply == {"content": "Hello. It is sunny.", "tool_calls": [], "usage": {"completion_tokens": 6}}
+    assert reply == {"content": "Hello. It is sunny.", "tool_calls": [], "usage": {"completion_tokens": 6}, "timings": {}}
     assert StreamingModel.seen[0]["stream"] is True
 
 
@@ -212,6 +212,7 @@ def test_voice_flag_reaches_the_turn_through_the_api(app):  # noqa: F811
     for _ in range(50):
         if json.loads(request(server, "GET", f"/api/runs/{run_id}/events?after=0&wait=1")[1])["done"]:
             break
+        time.sleep(0.05)
     assert holder["client"].calls[0]["messages"][0]["content"].endswith(VOICE_RULES)
     # Only the true boolean turns it on.
     holder["client"] = ScriptedClient([answer("Hi.")])
@@ -228,7 +229,7 @@ def test_warm_loads_her_voice_too(app, monkeypatch):  # noqa: F811
     loaded = threading.Event()
     monkeypatch.setattr(services.stt, "ensure_started", lambda settings: None)
     monkeypatch.setattr(services.stt, "transcribe", lambda *args, **kwargs: {"text": "", "seconds": 0.6})
-    monkeypatch.setattr(services.tts, "synthesize", lambda text, settings: loaded.set() or b"")
+    monkeypatch.setattr(services.tts, "synthesize", lambda text, settings, language=None: loaded.set() or b"")
     services.settings.update({"voice_tts": "kokoro"})
     assert request(server, "POST", "/api/voice/warm", {})[0] == 200
     assert loaded.wait(5)
@@ -276,7 +277,25 @@ const clicks = [];
 const keep = (r) => { if (r) clicks.push(r.event); };
 for (let i = 0; i < 3; i++) keep(d2.push(frame(0.2), rate));   // a short click
 for (let i = 0; i < 30; i++) keep(d2.push(frame(0.003), rate));
-out.click = clicks;
+out.click = clicks.slice();
+for (let i = 0; i < 7; i++) keep(d2.push(frame(0.2), rate));   // a quick "ya"
+for (let i = 0; i < 30; i++) keep(d2.push(frame(0.003), rate));
+out.quick = clicks.slice(1);
+// A fan starts up (even sound), then one sentence over it, words with short dips between them.
+const fan = new SpeechDetector({ pauseMs: 800 });
+const heard = [];
+const over = (amp, count) => { for (let i = 0; i < count; i++) { const r = fan.push(frame(amp), rate); if (r) heard.push([r.event, r.frames ? r.frames.length : 0]); } };
+over(0.003, 25);
+over(0.04, 100);           // 4 s of fan alone
+out.fanAlone = heard.slice();
+for (let i = 0; i < 6; i++) { over(0.2, 8); over(0.04, 3); }
+over(0.04, 40);
+out.fanThenTalk = heard.slice(out.fanAlone.length);
+// A long sentence in a quiet room is still talk: it dips between words.
+const long = new SpeechDetector({ pauseMs: 800 }), longEvents = [];
+for (let w = 0; w < 20; w++) for (let i = 0; i < 11; i++) { const r = long.push(frame(i < 8 ? 0.2 : 0.004), rate); if (r) longEvents.push(r.event); }
+out.long = [longEvents, long.speaking];
+out.overHer = [0.004, 0.03].map((floor) => Math.round(SpeechDetector.overHer(floor) * 1000));
 out.noise = [likelyNoise("Thank you.", 900), likelyNoise("Thank you.", 2500), likelyNoise("", 3000), likelyNoise("What's the weather?", 900)];
 out.stop = [isStopPhrase("Stop listening."), isStopPhrase("Please stop listening to the radio")];
 out.sentences = takeSentences("It rained. Then it stopped! And then");
@@ -297,6 +316,13 @@ def test_speech_detector_hears_start_and_end(tmp_path):
     # Lead-in + speech + a little of the pause, not the whole second of quiet.
     assert 1.3 <= out["seconds"] <= 1.8
     assert out["click"] == ["start"]  # too short to send: no "end"
+    # The fan starts a stretch, is taken for what it is, and the sentence over it still ends.
+    assert out["fanAlone"] == [["start", 0]]
+    assert [event for event, _ in out["fanThenTalk"]] == ["start", "end"]
+    assert 1.8 <= out["fanThenTalk"][1][1] * 0.04 <= 3.2
+    assert out["long"] == [["start"], True]
+    assert out["overHer"] == [50, 100]
+    assert out["quick"] == ["start", "end"]
     assert out["noise"] == [True, False, True, False]
     assert out["stop"] == [True, False]
     assert out["sentences"] == [["It rained.", "Then it stopped!"], " And then"]
@@ -317,3 +343,84 @@ def test_chat_is_saved_before_the_turn_says_done(parts):
         run_turn(make_team(parts, client), run, [], "hi", save)
     assert seen and seen[0][0] is False and "done" not in seen[0][1]
     assert run.done and run.events[-1]["type"] == "done"
+
+
+def test_spoken_turns_follow_the_language_of_the_latest_message():
+    # Language slips across turns: the latest message decides, never her own earlier replies.
+    assert "same language as this message" in VOICE_NOTE
+    assert "latest message only" in VOICE_RULES and "earlier replies" in VOICE_RULES
+
+
+def test_a_playbook_note_for_an_exact_message_comes_last_and_is_not_saved(parts):
+    saved = {}
+    client = ScriptedClient([answer("Your strongest answer was the beach story.")])
+    run_turn(make_team(parts, client), Run("c000000000001"), [], "tes selesai", lambda finished, history: saved.update(history=history), voice=True, language="id", exact_note="The test is over. Give the feedback in English now.")
+    sent = client.calls[0]["messages"][-1]["content"]
+    assert sent.startswith("tes selesai") and sent.endswith("this comes before its other steps: The test is over. Give the feedback in English now.)")
+    assert saved["history"][0] == {"role": "user", "content": "tes selesai"}
+
+
+TURN_CHECK = r"""
+const assert = require("assert");
+const { SpeechDetector, TurnWatch, soundsUnfinished } = require(process.argv[2]);
+const rate = 16000, n = 640;  // 40 ms frames
+const frame = (amp) => { const f = new Float32Array(n); for (let i = 0; i < n; i++) f[i] = amp * Math.sin(i / 3); return f; };
+const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
+
+for (const text of ["The total is 4,512.", "It is forty five.", "38 Sierra Mike Bravo", "Totalnya dua ratus.", "Nomornya nol delapan satu", "Sam.", "I want to go and", "Saya mau pergi karena", "First,", "So...", "", "Can you find the report about?", "Let me think.", "Okay, let me see.", "Kalau begitu.", "Tolong carikan laporan tentang."]) assert(soundsUnfinished(text), text);
+for (const text of ["What's the weather in Tokyo?", "Open the report please.", "Selamat pagi, apa kabar?", "Let me think about it tomorrow", "There were 12 people in the room"]) assert(!soundsUnfinished(text), text);
+
+// Talks, pauses, and lets the test say what the model and the speech engine answer.
+async function scene({ done = true, text = "Open the report please.", pauses, live = () => true, judge, slow }) {
+  const detector = new SpeechDetector({ pauseMs: 800, checkMs: 300 });
+  const log = { early: [], ends: 0, reused: 0, judged: 0, heard: 0 };
+  let release; const gate = slow ? new Promise((resolve) => { release = resolve; }) : null;
+  const watch = new TurnWatch({ detector, live,
+    judge: judge || (async () => { log.judged++; return { done }; }),
+    hear: async () => { log.heard++; if (gate) await gate; return text; },
+    finished: (words) => log.early.push(words) });
+  const feed = async (amp, count) => {
+    for (let i = 0; i < count; i++) {
+      const r = detector.push(frame(amp), rate);
+      if (r && r.event === "pause") { watch.paused(r); await settle(); }
+      if (r && r.event === "end") { log.ends++; if (watch.words(r.pauseId)) log.reused++; }
+    }
+  };
+  await feed(0.003, 25);
+  for (const quiet of pauses) { await feed(0.2, 30); await feed(0.003, quiet); }
+  if (release) { release(); await settle(); }
+  return log;
+}
+(async () => {
+  let log = await scene({ pauses: [10] });  // 0.4 s of quiet is enough when it is clearly the end
+  assert.deepEqual([log.early.length, log.ends], [1, 0]);
+  log = await scene({ pauses: [25] });      // sent once, not again by the ordinary pause
+  assert.deepEqual([log.early.length, log.ends], [1, 0]);
+  log = await scene({ done: false, pauses: [10, 25] });  // a pause for thought, then the real end
+  assert.deepEqual([log.early.length, log.ends, log.judged, log.heard], [0, 1, 2, 0]);
+  log = await scene({ text: "The number is four five two", pauses: [10] });  // a figure is never cut off early
+  assert.deepEqual([log.early.length, log.ends], [0, 0]);
+  log = await scene({ text: "The number is four five two", pauses: [25] });  // and is worked out only once
+  assert.deepEqual([log.early.length, log.ends, log.reused, log.heard], [0, 1, 1, 1]);
+  log = await scene({ slow: true, pauses: [10, 0] });    // talking again before the words are in cancels it
+  assert.deepEqual([log.early.length, log.ends], [0, 0]);
+  log = await scene({ judge: async () => { throw new Error("no model"); }, pauses: [25] });
+  assert.deepEqual([log.early.length, log.ends, log.reused], [0, 1, 0]);
+  log = await scene({ live: () => false, pauses: [10] });  // conversation ended or muted
+  assert.equal(log.early.length, 0);
+  const plain = new SpeechDetector({ pauseMs: 800 });      // off: no short pauses are reported
+  const seen = [];
+  for (const [amp, count] of [[0.003, 25], [0.2, 30], [0.003, 12], [0.2, 10], [0.003, 25]]) for (let i = 0; i < count; i++) { const r = plain.push(frame(amp), rate); if (r) seen.push(r.event); }
+  assert.deepEqual(seen, ["start", "end"]);
+})().catch((error) => { console.error(error); process.exit(1); });
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node is not installed")
+def test_smart_turn_ends_early_only_when_it_is_safe(tmp_path):
+    script = tmp_path / "check.js"
+    script.write_text(TURN_CHECK, encoding="utf-8")
+    vad = tmp_path / "vad.js"
+    vad.write_bytes(resources.files("axiom_ai_engine").joinpath("ui", "vad.js").read_bytes())
+    result = subprocess.run(["node", str(script), str(vad)], capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stderr

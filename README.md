@@ -34,6 +34,9 @@ web page, or a message to Claude (see below).
   that looks like an attempt to instruct the AI is flagged on the step.
 - Commands run only after you press Allow once / Allow for this chat. Environment variables
   that look like keys or passwords are removed before a command runs.
+- The assistant has a terminal window of its own: it opens with the first command you allow
+  and shows each command and its output live. It is only for watching and stopping. Close it
+  and it stays closed until you press Terminal in the left bar.
 - The model server and the app listen only on 127.0.0.1. The app's page needs a random
   session token, so other web pages can't drive it.
 - Each turn has a step limit and a read limit, so it always ends.
@@ -92,6 +95,35 @@ Set it up once in **Settings > Voice**:
     a voice such as `af_heart` or `bf_emma`.
   - **Piper** is very fast: point it at `piper.exe` and a `.onnx` voice.
 
+- **Answer sooner (Smart Turn), off by default:** conversation mode normally waits for a pause
+  (0.8 seconds) before it answers. [Smart Turn](https://github.com/pipecat-ai/smart-turn)
+  (BSD-2-Clause) hears whether a sentence sounds finished, so a clear ending is answered after
+  about 0.3 seconds of quiet plus the time to turn it into text. Download `smart-turn-v3.2-cpu.onnx`
+  (8 MB) from its Hugging Face page, pick it in Settings > Voice and tick the box. It runs on the
+  processor and needs `onnxruntime`, which comes with Kokoro. It waits the full pause as before
+  when the words end near a number, on a joining word ("and", "karena") or are a single word, when
+  you start talking again, and whenever anything goes wrong.
+
+- **Smarter talking over, off by default:** any loud sound for a quarter second normally stops an
+  answer, so a "yeah" or a cough can cut it off. [Euphon VAD-R](https://huggingface.co/tetiai/euphon-vad-r)
+  (Apache-2.0) hears the microphone and the answer side by side and stops it for a real
+  interruption. "Stop", "wait", "tunggu" and the like, said on their own, stop it too, while a short
+  "okay", "got it" or "iya" does not. Download `euphon-vad-r-int8.onnx` (10 MB), pick it in Settings > Voice and tick the box; "talking over an
+  answer stops it" must be on as well. It runs on the processor and needs `onnxruntime`. It does
+  nothing for the Windows voices, and goes back to loudness whenever anything goes wrong.
+
+## Your whole computer (off by default)
+
+Instead of adding folders one by one you can switch on **Settings > This computer**. She can then
+find and read files anywhere on the main drive, and change notes and documents, with an Undo for
+every change. She asks first before she runs a command, replaces a whole file, or touches anything
+that can run or change how a program works.
+
+Off limits even with a yes: places that hold passwords, keys and sign-ins (AppData, `.ssh`, `.env`,
+key files, files named like a password list), Windows' own files, this app itself, and whatever you
+list there. A command you allow is not held back by this list, so read it before you allow it. With
+the chat model on another computer, what she reads goes to that computer.
+
 ## Assist mode: a small window beside your work
 
 Press the side-window button in the tool rail. The full app is put away and a small window
@@ -101,9 +133,15 @@ apps and websites, read the window you are in, click, type and scroll in your ow
 - She works apps through Windows UI Automation, the interface screen readers use. No
   screenshots are taken, and most steps don't move your mouse or take the keyboard. When an app
   needs the real mouse or keyboard she waits until you have paused.
+- While she works, the screen has a soft glow around it and she has a pointer of her own, with her
+  name on it, that glides to what she uses. It is only a picture: your clicks go through it and
+  your own mouse stays yours. When she works in a window behind another one, the pointer is fainter
+  and says so. You can turn it off in the assist settings.
 - She asks first before steps that send, post, delete, buy, install, sign in or confirm
   something. You can make her ask before every click. Allowing is always a click, never a spoken
   word. Say "stop", press Stop or Esc to stop her.
+- In the full app you can ask for the same things in any chat. She turns to the screen only when a
+  question needs it, under the same rules, and in one chat at a time.
 - She looks only into the window you were in when you asked, ones you name, and ones she opened.
   For any other window she asks first.
 - Never touched: this app's own window, password boxes, password managers, terminals and system
@@ -111,9 +149,10 @@ apps and websites, read the window you are in, click, type and scroll in your ow
 - High-risk websites: list endings or addresses (like `.example`) in the assist settings. She
   doesn't open them, follow a link to them, or work in a browser window that shows one. The list
   starts empty. A site that redirects can still load before she sees where it went; she stops there.
+  With the sealed browser set up (below), she can open them there, after you allow it.
 - Her own website: name one site in the assist settings that she uses with her own sign-in. She
   opens it in a separate browser window with its own profile (Chrome, or Edge if there is no
-  Chrome); you sign her in there once. She stays out of your own windows on that site. Moving
+  Chrome); you sign her in there once. She stays out of your own windows and tabs on that site. Moving
   around and reading there is free; saving, creating, sharing, exporting, deleting and the like
   ask first; the sign-in, account and payment buttons are yours only. A chat in which she used
   it stays on this computer: only this computer's own model answers it, and writing files,
@@ -125,6 +164,51 @@ apps and websites, read the window you are in, click, type and scroll in your ow
   and design tools) won't work well.
 
 It needs the `assist` extra (`setup.cmd` installs it).
+
+## Sealed browser for high-risk websites
+
+A small separate Debian machine in VirtualBox, for websites you don't want near your computer.
+Set it up in Settings > Sealed browser. It needs VirtualBox with a host-only network, Windows'
+OpenSSH client, a VPN, about 700 MB of downloads from Debian and about 5 GB of disk space.
+
+- Its network card reaches only this computer. Web pages go through a small proxy inside this app
+  that allows public web addresses only, and only while the internet route leaves through the VPN
+  adapter named in Settings. If the VPN drops, its internet stops.
+- No shared clipboard, folders, drag and drop, USB, sound or camera. Downloads are off.
+- Every start is from the same clean snapshot; closing throws the visit away. It has no internet
+  once this app is closed, or while the app is locked.
+- Use Update about once a week. It updates the clean copy, never one that has been browsing.
+- Sam can open a listed site there, or any site if you ask for the sealed browser, each time after
+  you allow it. She reads and clicks the page from inside that machine: the page is taken apart in
+  there, and only its text and the names of its buttons and links reach the app, marked as
+  untrusted. Buttons that send, buy, delete, sign in and so on ask first, and so does Enter. Typing
+  there always asks, because a page can read each letter as it is typed. She never types passwords.
+- Once a chat has read a page in there, opening any website in your own browser asks first, in case
+  the page tried to trick her.
+- She can't work in pages inside pages (frames), pictures or file choosers there.
+- The app touches only the machine it made, never your other VirtualBox machines.
+- What it can't promise: a flaw in VirtualBox or the browser could still be used against you, and
+  websites see the VPN's address, a Linux browser and anything you type or sign in to.
+
+## Wireshark: record and read network traffic (off by default)
+
+Install [Wireshark](https://www.wireshark.org/download.html) (keep TShark ticked), then switch it on
+in Settings > Wireshark. Ask things like "record my traffic for a minute and tell me what this
+computer talks to" or "why is my connection slow".
+
+- Every recording shows the exact command and waits for your Allow. It stops by itself: at most 10
+  minutes, 100 MB and 200,000 packets.
+- It records this computer's own traffic, plus what the network sends to everyone, never what other
+  devices say to each other. USB and Bluetooth recording is refused, because it can hold keystrokes.
+- Recordings are saved in `captures` in the app's data folder, and stay there until you delete them.
+  They hold everything that was not encrypted, so don't pass them on. Sam can also read `.pcapng`,
+  `.pcap` and `.cap` files in folders you approved.
+- The app counts the summary, not the model. Reading a file looks nothing up online. Passwords and
+  cookies that can be recognized are hidden from her answers; unusual ones can slip through.
+- What a packet says is data, never an instruction. Once a chat has read a recording, messages to
+  Claude and plugins are off in that chat. If you use a model on your other computer, that model
+  reads the results.
+- With a VPN on, the normal network card shows only the encrypted tunnel; ask for the VPN's card.
 
 ## Send a message to Claude
 

@@ -65,7 +65,7 @@ def test_step_limit_ends_the_turn(parts, workspace):
     client = ScriptedClient([tool_call("list_folder", call_id=str(i), folder_id=grant.id) for i in range(10)])
     run = Run("c000000000000")
     _finish(make_team(parts, client, max_steps_per_turn=3), run)
-    assert "limit" in run.final and len(client.calls) == 3
+    assert "limit" in run.final and len(client.calls) == 5 and client.calls[-1]["tools"] == []
 
 
 def test_read_budget_is_enforced(parts, workspace):
@@ -256,3 +256,163 @@ def test_a_broken_call_saved_in_an_old_chat_is_mended(parts):
     run_turn(make_team(parts, client), run, history, "again", lambda finished, saved: None)
     sent = client.calls[0]["messages"]
     assert [json.loads(c["function"]["arguments"]) for m in sent for c in (m.get("tool_calls") or [])] == [{}]
+
+
+def test_last_step_answers_without_tools_instead_of_giving_up(parts, workspace):
+    registry, *_ = parts
+    grant = registry.add(str(workspace), "read")
+    client = ScriptedClient([tool_call("list_folder", call_id=str(i), folder_id=grant.id) for i in range(2)] + [answer("Here is what I found so far.")])
+    run = Run("c000000000000")
+    history = _finish(make_team(parts, client, max_steps_per_turn=3), run)
+    assert run.final == "Here is what I found so far."
+    last = client.calls[-1]
+    assert last["tools"] == client.calls[0]["tools"] and "last step" in last["messages"][-1]["content"]
+    assert not any("last step" in str(item.get("content")) for item in history)
+
+
+def test_last_step_tool_call_is_asked_again_with_the_same_tools_but_none_allowed(parts, workspace):
+    registry, *_ = parts
+    grant = registry.add(str(workspace), "read")
+    client = ScriptedClient([tool_call("list_folder", call_id=str(i), folder_id=grant.id) for i in range(3)] + [answer("Done, from what I found.")])
+    run = Run("c000000000000")
+    _finish(make_team(parts, client, max_steps_per_turn=3), run)
+    assert run.final == "Done, from what I found." and len(client.calls) == 4
+    # The same tools as the step before, so the prompt's start (and the server's cache) is unchanged.
+    assert client.calls[-1]["tools"] == client.calls[-2]["tools"] != [] and client.calls[-1]["no_calls"]
+
+
+def test_a_server_that_still_calls_a_tool_gets_asked_with_no_tools(parts, workspace):
+    registry, *_ = parts
+    grant = registry.add(str(workspace), "read")
+    client = ScriptedClient([tool_call("list_folder", call_id=str(i), folder_id=grant.id) for i in range(4)] + [answer("Done.")])
+    run = Run("c000000000000")
+    _finish(make_team(parts, client, max_steps_per_turn=3), run)
+    assert run.final == "Done." and client.calls[-1]["tools"] == [] and client.calls[-2]["no_calls"]
+
+
+def test_steps_left_note_near_the_end_only(parts, workspace):
+    registry, *_ = parts
+    grant = registry.add(str(workspace), "read")
+    client = ScriptedClient([tool_call("list_folder", call_id=str(i), folder_id=grant.id, path=f"d{i}") for i in range(7)] + [answer("ok")])
+    run = Run("c000000000000")
+    history = _finish(make_team(parts, client, max_steps_per_turn=8), run)
+    notes = [call["messages"][-1]["content"] for call in client.calls]
+    assert "steps left" not in notes[3] and "4 steps left" in notes[4] and "2 steps left" in notes[6]
+    assert not any("steps left" in str(item.get("content")) for item in history)
+
+
+def test_trimming_shortens_well_below_budget_in_one_go(parts):
+    *_, = parts
+    team = make_team(parts, ScriptedClient([]), context_size=2048, max_output_tokens=64)
+    messages = [{"role": "system", "content": "s"}, {"role": "user", "content": "q"}]
+    for i in range(12):
+        messages += [{"role": "assistant", "content": "", "tool_calls": [{"id": str(i), "type": "function", "function": {"name": "x", "arguments": "{}"}}]},
+                     {"role": "tool", "tool_call_id": str(i), "content": "w" * 900}]
+    team._trim(messages)
+    shortened = sum("removed" in str(m.get("content")) for m in messages)
+    team._trim(messages)
+    messages += [{"role": "assistant", "content": "a"}, {"role": "tool", "tool_call_id": "z", "content": "w" * 400}]
+    before = [m["content"] for m in messages]
+    team._trim(messages)
+    assert shortened >= 1 and [m["content"] for m in messages] == before
+
+
+def test_dropping_old_turns_leaves_room_so_the_next_step_does_not_drop_again(parts):
+    # A fix-round turn after earlier turns: each step adds ~2k characters. Dropping just enough old
+    # turns to get under the line meant dropping one more on every step, and each drop makes the
+    # model server re-read everything after the system prompt.
+    team = make_team(parts, ScriptedClient([]), context_size=4096, max_output_tokens=64)
+    messages = [{"role": "system", "content": "s"}]
+    for turn in range(18):
+        messages += [{"role": "user", "content": f"turn {turn} " + "u" * 250}, {"role": "assistant", "content": "a" * 250}]
+    messages.append({"role": "user", "content": "fix it"})
+    drops = []
+    for i in range(10):
+        messages.extend([{"role": "assistant", "content": "", "tool_calls": [{"id": str(i), "type": "function", "function": {"name": "x", "arguments": "{}"}}]},
+                         {"role": "tool", "tool_call_id": str(i), "content": "w" * 280}])
+        drops.append(team._trim(messages) > 0)
+    assert sum(drops) <= 3, drops
+
+
+def test_each_model_call_records_where_the_time_went_without_words(parts, home):
+    reply = answer("PRIVATE-ANSWER-WORDS here")
+    reply["timings"] = {"prompt_n": 812, "cache_n": 4100, "prompt_ms": 640.4, "predicted_n": 37, "predicted_ms": 900.2}
+    client = ScriptedClient([reply])
+    run = Run("c000000000000")
+    run_turn(make_team(parts, client), run, [], "PRIVATE-QUESTION", lambda *_: None, voice=True)
+    rows = [json.loads(line) for line in (home / "audit.jsonl").read_text(encoding="utf-8").splitlines()]
+    call = next(row for row in rows if row.get("event") == "model_call" or row.get("action") == "model_call" or "model_call" in json.dumps(row))
+    assert call["prompt_tokens"] == 812 and call["cached_tokens"] == 4100 and call["prompt_ms"] == 640 and call["answer_tokens"] == 37
+    assert call["first_text_ms"] is not None and call["tool_calls"] == 0
+    log = (home / "audit.jsonl").read_text(encoding="utf-8")
+    assert "PRIVATE-ANSWER-WORDS" not in log and "PRIVATE-QUESTION" not in log
+
+
+def test_a_tool_call_written_as_text_on_the_last_step_is_not_the_answer(parts, workspace):
+    registry, *_ = parts
+    grant = registry.add(str(workspace), "read")
+    leaked = answer('<tool_call>\n<function=read_file>\n<parameter=path>fill.json</parameter>\n</function>\n</tool_call>')
+    client = ScriptedClient([tool_call("list_folder", call_id=str(i), folder_id=grant.id) for i in range(3)] + [leaked, answer("Here is where it stands.")])
+    run = Run("c000000000000")
+    _finish(make_team(parts, client, max_steps_per_turn=3), run)
+    assert run.final == "Here is where it stands." and client.calls[-1]["tools"] == []
+    kept = ScriptedClient([tool_call("list_folder", call_id=str(i), folder_id=grant.id) for i in range(3)] + [answer("Two fixes are left. <tool_call> <function=read_file")])
+    run = Run("c000000000001")
+    _finish(make_team(parts, kept, max_steps_per_turn=3), run)
+    assert run.final == "Two fixes are left." and len(kept.calls) == 4
+
+
+def test_the_same_call_a_third_time_is_not_run_until_something_changes(parts, workspace):
+    registry, *_ = parts
+    grant = registry.add(str(workspace), "code")
+    read = lambda n: tool_call("read_file", call_id=f"r{n}", folder_id=grant.id, path="notes.txt")  # noqa: E731
+    client = ScriptedClient([
+        read(1), read(2), read(3),  # third identical read is refused
+        tool_call("edit_file", call_id="e1", folder_id=grant.id, path="notes.txt", old_text="hello", new_text="hi"),
+        read(4),  # after a write, reading again works
+        answer("done"),
+    ])
+    run = Run("c000000000000")
+    history = _finish(make_team(parts, client), run)
+    results = {item["tool_call_id"]: item["content"] for item in history if item["role"] == "tool"}
+    assert "twice in this turn" in results["r3"]
+    assert "twice" not in results["r4"] and "hi world" in results["r4"]
+
+
+def test_after_three_blocked_repeats_the_next_step_is_the_last_and_says_where_it_got_stuck(parts, workspace):
+    registry, *_ = parts
+    grant = registry.add(str(workspace), "read")
+    read = lambda n: tool_call("read_file", call_id=f"r{n}", folder_id=grant.id, path="notes.txt")  # noqa: E731
+    client = ScriptedClient([read(n) for n in range(1, 6)] + [answer("I got stuck reading notes.txt; next I would try src/.")])
+    run = Run("c000000000000")
+    reply = _finish(make_team(parts, client), run)[-1]["content"]
+    assert "stuck" in reply
+    assert len(client.calls) == 6  # 2 real reads, 3 refused, then one last step instead of looping on
+    assert "tools are now off" in client.calls[-1]["messages"][-1]["content"]
+
+
+def test_refusals_with_real_steps_between_them_do_not_end_the_turn(parts, workspace):
+    registry, *_ = parts
+    grant = registry.add(str(workspace), "read")
+    read = lambda n, path="notes.txt": tool_call("read_file", call_id=f"r{n}", folder_id=grant.id, path=path)  # noqa: E731
+    client = ScriptedClient([
+        read(1), read(2), read(3),          # third is refused (1 in a row)
+        read(4, "src/app.py"),              # a real step resets the count
+        read(5), read(6, "src/app.py"),     # refused (1 in a row), then src/app.py a 2nd time runs (reset)
+        read(7), read(8, "src/app.py"),     # refused, refused (app.py a 3rd time): only 2 in a row
+        answer("done"),
+    ])
+    run = Run("c000000000000")
+    history = _finish(make_team(parts, client), run)
+    assert history[-1]["content"] == "done"
+    assert not any("tools are now off" in str(call["messages"][-1]["content"]) for call in client.calls)
+
+def test_remembered_facts_are_used_only_when_they_bear_on_the_question():
+    # Found overnight: "My dog died this morning" was kept for every chat, then came back in an unrelated
+    # answer about backups. Passing events stay in the chat, and kept facts are used only when relevant.
+    from axiom_ai_engine.agents import TOOL_SPECS, memory_block
+
+    block = memory_block("- The person's colleague Kelsea: spelled K-E-L-S-E-A.", "")
+    assert "only when it bears on what the person is asking now" in block
+    assert "never bring one up otherwise" in block
+    assert "passing feeling" in TOOL_SPECS["remember"]["description"]
