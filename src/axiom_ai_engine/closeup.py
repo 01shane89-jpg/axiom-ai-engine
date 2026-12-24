@@ -13,12 +13,15 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import struct
+import subprocess
 import threading
 import time
 from pathlib import Path
 from typing import Any, Callable
 
+from . import face_live
 from .face_live import FPS, FaceError, LiveFace
 
 LINE = ("Here is how I would go about it, one step after another, so that nothing important gets lost along the way "
@@ -26,6 +29,8 @@ LINE = ("Here is how I would go about it, one step after another, so that nothin
 LONGEST = 12 * FPS
 MAX_BYTES = 12 * 1024 * 1024  # the phone takes the whole loop before it plays
 FILES = {"closeup-still": ("still.jpg", "image/jpeg"), "closeup-idle": ("idle.bin", "application/octet-stream"), "closeup-talk": ("talk.bin", "application/octet-stream")}
+WIDEST = 720  # of the whole picture: sharp on a phone, a fraction of the window's size
+SHRINK = Path(__file__).with_name("face_shrink.py")
 LOOK_AGAIN = 5.0
 TRIES = 3
 
@@ -33,6 +38,15 @@ TRIES = 3
 def pack(frames: list[bytes]) -> bytes:
     """Frames as u32 length + jpeg each."""
     return b"".join(struct.pack("<I", len(frame)) + frame for frame in frames)
+
+
+def unpack(data: bytes) -> list[bytes]:
+    frames, at = [], 0
+    while at < len(data):
+        length = struct.unpack_from("<I", data, at)[0]
+        frames.append(data[at + 4:at + 4 + length])
+        at += 4 + length
+    return frames
 
 
 class Closeup:
@@ -86,7 +100,7 @@ class Closeup:
                 self._record("closeup_kept", frames=len(frames))
                 return
         except Exception as error:  # noqa: BLE001  - the phone then shows what it had
-            self._record("closeup_failed", kind=type(error).__name__)
+            self._record("closeup_failed", kind=type(error).__name__, **({"why": str(error)} if type(error) is ValueError else {}))
         finally:
             self._lock.release()
 
@@ -94,15 +108,18 @@ class Closeup:
         """Copy the still and the quiet loop when they changed. True when they can't be used."""
         with self.face.lock:
             still, idle, box, size = self.face.still, list(self.face.idle), list(self.face.box), list(self.face.size)
-        packed = pack(idle)
-        if not still or not idle or len(packed) > MAX_BYTES or len(still) > MAX_BYTES:
+        if not still or not idle:
             return True
-        look = hashlib.sha256(still + packed[:200_000]).hexdigest()
+        look = hashlib.sha256(still + pack(idle[:2])).hexdigest()
         try:
             same = json.loads((self.folder / "closeup.json").read_text(encoding="utf-8")).get("look") == look and self.info() is not None
         except (OSError, ValueError, AttributeError):
             same = False
         if not same:
+            still, *idle = self._small([still, *idle], size)
+            packed = pack(idle)
+            if len(packed) > MAX_BYTES or len(still) > MAX_BYTES:
+                raise ValueError("too big for a phone")
             self.folder.mkdir(parents=True, exist_ok=True)
             for name in ("closeup.json", "talk.bin"):  # of the old look
                 (self.folder / name).unlink(missing_ok=True)
@@ -110,6 +127,19 @@ class Closeup:
             self._write("idle.bin", packed)
             self._write("closeup.json", json.dumps({"box": box, "size": size, "look": look}).encode("utf-8"))
         return False
+
+    def _small(self, pictures: list[bytes], size: list[int]) -> list[bytes]:
+        """The pictures at phone size. The page draws them at the size and place of the big ones."""
+        share = WIDEST / max(size)
+        if share >= 1:
+            return pictures
+        done = subprocess.run(
+            [str(face_live.runtime_python(Path(self.face.folder))), "-I", "-B", str(SHRINK), str(share)], input=pack(pictures), capture_output=True, timeout=180,
+            creationflags=0x08000000 | 0x00004000 if os.name == "nt" else 0)  # no window, and out of the way of everything else
+        small = unpack(done.stdout) if done.returncode == 0 else []
+        if len(small) != len(pictures):
+            raise ValueError("the pictures could not be made smaller")
+        return small
 
     def _write(self, name: str, data: bytes) -> None:
         fresh = self.folder / f"{name}.new"
@@ -144,7 +174,7 @@ class Closeup:
         if self.face.session is None or self.face.session.id != session:
             raise FaceError("In use.")
         # Without the mouth opening at the start and closing at the end.
-        kept = [frames[index] for index in sorted(frames)][FPS // 4:-FPS][:LONGEST]
+        kept = self._small([frames[index] for index in sorted(frames)][FPS // 4:-FPS][:LONGEST], self.face.size)
         while kept and sum(map(len, kept)) > MAX_BYTES - 4 * len(kept):
             kept.pop()
         if len(kept) < 2 * FPS:
