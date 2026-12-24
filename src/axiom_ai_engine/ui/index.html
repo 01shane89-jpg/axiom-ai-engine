@@ -6,6 +6,7 @@
 <meta name="axiom-token" content="__AXIOM_TOKEN__">
 <title>Axiom AI Engine</title>
 <link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/room.css">
 <link rel="icon" href="data:,">
 </head>
 <body>
@@ -16,6 +17,7 @@
     <button class="tool" type="button" data-view="folders" aria-pressed="false" aria-label="Folders the AI may use" data-tip="Folders the AI may use"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 7h7l2 2h9v10H3z"/></svg></button>
     <button class="tool" type="button" data-view="jobs" aria-pressed="false" aria-label="Jobs" data-tip="Jobs (pictures, renders)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 6h16M4 12h10M4 18h7"/></svg><span id="rail-jobs" class="dot busy" hidden></span></button>
     <button class="tool" type="button" data-view="courses" aria-pressed="false" aria-label="Courses" data-tip="Courses Sam teaches"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M2 9l10-5 10 5-10 5zM6 11v5c3 3 9 3 12 0v-5M22 9v6"/></svg></button>
+    <button class="tool" type="button" id="open-room" aria-label="Room with Claude and ChatGPT" data-tip="Room with Claude and ChatGPT"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 4h12v8H8l-3 3v-3H3zM18 9h3v8h-2v3l-3-3h-6v-2"/></svg></button>
     <button class="tool" type="button" id="open-memory" aria-label="Memory and vault" data-tip="Memory and vault"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 4a6 6 0 0 0-6 6c0 3 2 4 2 7h8c0-3 2-4 2-7a6 6 0 0 0-6-6zM9 21h6"/></svg></button>
     <button class="tool" type="button" id="open-extensions" aria-label="Skills and plugins" data-tip="Skills and plugins"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M5 4h14v16H5zM9 8h6M9 12h6M9 16h3"/></svg></button>
     <button class="tool" type="button" id="open-voices" aria-label="Voices" data-tip="Voices"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 3v12M8 7v5M16 7v5M4 10v2M20 10v2M9 21h6M12 15v6"/></svg></button>
@@ -501,6 +503,45 @@
   </form>
 </dialog>
 
+<dialog id="room-dialog" class="room-dialog" aria-labelledby="room-title">
+  <div class="room">
+    <aside class="room-side" aria-label="Rooms">
+      <button id="room-new" class="primary wide" type="button">+ New room</button>
+      <ul id="room-list" class="side-list"></ul>
+    </aside>
+    <section class="room-main" aria-label="Conversation">
+      <header class="room-head">
+        <h2 id="room-title">Room</h2>
+        <button id="room-copy" class="ghost" type="button">Copy all</button>
+        <button id="room-delete" class="ghost" type="button">Delete</button>
+        <button id="room-close" class="ghost" type="button">Close</button>
+      </header>
+      <p id="room-leaves" class="room-leaves"></p>
+      <div id="room-messages" class="room-messages" aria-live="polite"></div>
+      <form id="room-form" class="room-form">
+        <label for="room-input" class="sr-only">Message to the room</label>
+        <textarea id="room-input" rows="3" maxlength="8000" placeholder="What should they work out? Enter sends, Shift+Enter for a new line."></textarea>
+        <div class="room-send">
+          <fieldset id="room-who" class="room-who"><legend class="sr-only">Who answers</legend></fieldset>
+          <label class="room-rounds">Rounds <select id="room-rounds"><option value="1">1, each answers once</option><option value="2">2, they reply to each other</option><option value="3">3, then they stop</option></select></label>
+          <button id="room-stop" class="danger" type="button" hidden>Stop</button>
+          <button id="room-go" class="primary" type="submit">Send</button>
+        </div>
+        <p id="room-error" class="error" role="alert"></p>
+      </form>
+    </section>
+    <aside class="room-side" aria-label="Who is here and what they can read">
+      <h3 class="side-heading">Who is here</h3>
+      <div id="room-seats"></div>
+      <h3 class="side-heading">Shared in this room</h3>
+      <ul id="room-shared" class="room-shared"></ul>
+      <label class="room-pick">Add notes, scores or Sam's code<select id="room-share-pick"></select></label>
+      <button id="room-share" class="ghost wide" type="button">Share in this room</button>
+      <p class="hint">Your chats, memory, vault and files stay out. Notes to share go in the room-notes folder beside Sam's data.</p>
+    </aside>
+  </div>
+</dialog>
+
 <dialog id="activity-dialog" aria-labelledby="activity-title" class="wide-dialog">
   <form method="dialog">
     <h2 id="activity-title">Activity log</h2>
@@ -517,5 +558,6 @@
 <script src="/sealed.js"></script>
 <script src="/courses.js"></script>
 <script src="/people.js"></script>
+<script src="/room.js"></script>
 </body>
 </html>

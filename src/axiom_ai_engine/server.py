@@ -42,6 +42,7 @@ from .claude_line import ClaudeLine
 from .guard import Guard, GuardError, safe_reply
 from .people import People
 from .remote import FallbackClient, ModelKey, RemoteModel
+from .room import Room
 from .other_computer import OtherComputer, PairingCode
 from .prefsync import PrefSync
 from .gpustat import local_gpus, remote_gpus, report_url
@@ -72,6 +73,8 @@ STATIC_FILES = {
     "/courses.js": ("courses.js", "text/javascript; charset=utf-8"),
     "/sealed.js": ("sealed.js", "text/javascript; charset=utf-8"),
     "/people.js": ("people.js", "text/javascript; charset=utf-8"),
+    "/room.js": ("room.js", "text/javascript; charset=utf-8"),
+    "/room.css": ("room.css", "text/css; charset=utf-8"),
     "/sam.js": ("sam.js", "text/javascript; charset=utf-8"),
     "/assist.html": ("assist.html", "text/html; charset=utf-8"),
     "/assist.js": ("assist.js", "text/javascript; charset=utf-8"),
@@ -104,7 +107,7 @@ class RawResponse:
 
 # The page asks for these by itself, so they must not count as the owner being there:
 # otherwise safe mode would never lock again on its own.
-BACKGROUND_ROUTES = {"/api/claude-line/messages"}
+BACKGROUND_ROUTES = {"/api/claude-line/messages", "/api/room/progress"}
 
 RAW_UPLOAD_ROUTES = {"/api/voice/transcribe": ("audio/wav", MAX_AUDIO_BYTES), "/api/voice/turn": ("audio/wav", MAX_TURN_BYTES), "/api/voice/talkover": ("application/octet-stream", MAX_TALK_BYTES)}
 
@@ -179,6 +182,13 @@ class Services:
         self.desktop = open_desktop(locked=self.guard.locked, settings=self.settings.load, own_profile=str((home / "own-browser").resolve()), sealed=self.sealed)
         self.desktop.guard_own()
         self.claude = ClaudeLine(home, self.guard.locked)
+        self.room = Room(
+            home, locked=self.guard.locked, record=self.audit.record, sam_ready=self.chat_ready,
+            sam_name=lambda: self.settings.load().get("assistant_name") or "the assistant",
+            ask_sam=lambda messages: self.model_client(self.settings.load()).chat(messages).get("content") or "",
+            # About 3 characters to a token for code and JSON, less the room her answer needs.
+            sam_chars=lambda: max(4000, (self.settings.load()["context_size"] - self.settings.load()["max_output_tokens"] - 1000) * 3),
+            tests=lambda: load_tests(self.tests_folder())[0], scores=lambda: self.evals.results())
         self.projects = ProjectStore(home)
         self.memory = MemoryStore(home, vault)
         self.brain = FileIndex(home, self.folders, vault)
@@ -236,6 +246,7 @@ class Services:
         carries on with no window and no Stop button."""
         for run in list(self.runs.values()):
             run.stop.set()
+        self.room.stop()
         self.door.close()
         self.commands.terminal.close()
         until = time.monotonic() + wait
@@ -303,7 +314,7 @@ class Services:
         return False
 
     def answering(self) -> bool:
-        return any(not run.done for run in list(self.runs.values())) or self.door.answering()
+        return any(not run.done for run in list(self.runs.values())) or self.door.answering() or self.room.busy()
 
     def _unused(self) -> bool:
         """Nobody is using the assistant, here or from a phone, and no job has the graphics card."""
@@ -1323,6 +1334,48 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
     @route("GET", "/api/claude-line/messages")
     def claude_line_messages(body: dict, query: dict) -> Any:
         return {"ready": services.claude.ready(), "messages": services.claude.messages()}
+
+    # The room with outside models (room.py). Not in LOCKED_ROUTES, and the door has no such
+    # routes: only the owner, in their own window, while it is unlocked.
+    @route("GET", "/api/room")
+    def room_status(body: dict, query: dict) -> Any:
+        return {**services.room.status(check=True), "rooms": services.room.list(), "shareable": services.room.shareable()}
+
+    @route("GET", "/api/room/progress")
+    def room_progress(body: dict, query: dict) -> Any:
+        return {**services.room.status(), "room": services.room.get((query.get("id") or [""])[0])}
+
+    @route("POST", "/api/room/seat")
+    def room_seat(body: dict, query: dict) -> Any:
+        services.room.switch(str(body.get("seat") or ""), body.get("on") is True)
+        return services.room.status()
+
+    @route("POST", "/api/room/stop")
+    def room_stop(body: dict, query: dict) -> Any:
+        services.room.stop()
+        return services.room.status()
+
+    @route("POST", "/api/room/new")
+    def room_new(body: dict, query: dict) -> Any:
+        return services.room.create()
+
+    @route("DELETE", "/api/room/(?P<room_id>m[0-9a-f]{12})")
+    def room_delete(body: dict, query: dict, room_id: str) -> Any:
+        services.room.delete(room_id)
+        return {"rooms": services.room.list()}
+
+    @route("POST", "/api/room/(?P<room_id>m[0-9a-f]{12})/share")
+    def room_share(body: dict, query: dict, room_id: str) -> Any:
+        name = str(body.get("name") or "")
+        return services.room.unshare(room_id, name) if body.get("remove") is True else services.room.share(room_id, name)
+
+    @route("POST", "/api/room/(?P<room_id>m[0-9a-f]{12})/messages")
+    def room_send(body: dict, query: dict, room_id: str) -> Any:
+        seats, rounds = body.get("seats"), body.get("rounds", 1)
+        if not isinstance(seats, list) or not isinstance(rounds, int) or isinstance(rounds, bool):
+            raise ApiError(400, "Pick who should answer, and how many rounds.")
+        services.last_activity = time.monotonic()
+        return services.room.send(room_id, str(body.get("text") or ""), [str(seat) for seat in seats], rounds)
 
     # Phones and other people (door.py). Not in LOCKED_ROUTES, and the door has no such routes:
     # the list changes only here, in the owner's own window, while it is unlocked.
