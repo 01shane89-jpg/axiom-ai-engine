@@ -40,6 +40,20 @@ def _replace(source: Path, target: Path, attempts: int = 20) -> None:
             time.sleep(0.025 * (attempt + 1))
 
 
+def read_text(path: Path, attempts: int = 20) -> str:
+    """Path.read_text, retried briefly on Windows: while another thread replaces the file (a chat
+    turn being saved), opening it is refused (Errno 13) for a moment. Seen once on the Windows
+    tests as a dropped request; waiting a moment lets the save finish."""
+    for attempt in range(attempts):
+        try:
+            return path.read_text(encoding="utf-8")
+        except PermissionError:
+            if attempt == attempts - 1:
+                raise
+            time.sleep(0.025 * (attempt + 1))
+    raise AssertionError("unreachable")
+
+
 def atomic_write_json(path: Path, value: Any) -> None:
     atomic_write_bytes(path, json.dumps(value, indent=2, ensure_ascii=False).encode("utf-8"))
 
