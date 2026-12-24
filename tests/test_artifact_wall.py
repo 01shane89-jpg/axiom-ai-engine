@@ -24,10 +24,24 @@ from axiom_ai_engine.artifacts import ArtifactServer, page_html
 WINDOWS = [Path(os.environ.get(root, "C:/none")) / tail for tail in ("Microsoft/Edge/Application/msedge.exe", "Google/Chrome/Application/chrome.exe") for root in ("PROGRAMFILES(X86)", "PROGRAMFILES")]
 BROWSER = next((str(path) for path in [Path("/opt/pw-browsers/chromium"), *(WINDOWS if sys.platform == "win32" else [])] if path.is_file()), None) or next(filter(None, map(shutil.which, ("google-chrome", "chromium", "chromium-browser", "microsoft-edge"))), None)
 
-RTC = "const p=new RTCPeerConnection({iceServers:[{urls:'stun:127.0.0.1:%d'}]});p.createDataChannel('x');p.createOffer().then(o=>p.setLocalDescription(o));"
+RTC = "const p=new RTCPeerConnection({iceServers:[{urls:%s}]});p.createDataChannel('x');p.createOffer().then(o=>p.setLocalDescription(o));"
+WHY = "p.onicecandidateerror=e=>tell('rtc-'+e.url.replace(/[^0-9.]+/g,'-'),e.errorCode+' '+e.errorText);p.onicegatheringstatechange=()=>tell('rtc-state',p.iceGatheringState);"
 
 
-def pages(web: int, stun: int, app: int) -> dict[str, str]:
+def own_addresses() -> list[str]:
+    """This computer's loopback and network addresses: on Windows a browser's WebRTC may send
+    from the network card, which cannot reach 127.0.0.1. Asking for the route sends nothing."""
+    found = ["127.0.0.1"]
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        try:
+            probe.connect(("192.0.2.1", 9))
+            found.append(probe.getsockname()[0])
+        except OSError:
+            pass  # no network: loopback is all there is
+    return list(dict.fromkeys(found))
+
+
+def pages(web: int, stun: str, app: int) -> dict[str, str]:
     out = f"http://127.0.0.1:{web}/"
     say = lambda name, value: f"parent.postMessage({{name:'{name}',value:String({value})}},'*');"  # noqa: E731
     child = json.dumps("<script>" + RTC % stun + "</script>").replace("</", "<\\/")
@@ -53,11 +67,14 @@ def pages(web: int, stun: int, app: int) -> dict[str, str]:
 def test_nothing_gets_out(tmp_path):
     reached: list[str] = []
     heard: dict[str, str] = {}
-    stuns = {}
-    for name in ("inside", "outside"):
-        stuns[name] = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        stuns[name].bind(("127.0.0.1", 0))
-        stuns[name].setblocking(False)
+    stuns: dict[str, list[socket.socket]] = {"inside": [], "outside": []}
+    for listeners in stuns.values():
+        for address in own_addresses():
+            listener = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            listener.bind((address, 0))
+            listener.setblocking(False)
+            listeners.append(listener)
+    stun = {name: json.dumps(["stun:%s:%d" % listener.getsockname() for listener in listeners]) for name, listeners in stuns.items()}
 
     class Quiet(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -91,12 +108,12 @@ def test_nothing_gets_out(tmp_path):
     internet, app = Internets(("127.0.0.1", 0), Internet), ThreadingHTTPServer(("127.0.0.1", 0), App)
     port = app.server_address[1]
     artifacts = ArtifactServer(port, lambda: False)
-    made = pages(internet.server_address[1], stuns["inside"].getsockname()[1], port)
+    made = pages(internet.server_address[1], stun["inside"], port)
     host = """<title>app</title><script>const tell=(n,v)=>fetch('/heard/'+n+'/'+encodeURIComponent(v));
       addEventListener('message',e=>{const d=e.data;if(d.name)tell(d.name,d.value);if(d.artifactProblem)tell('problem-'+(d.artifactProblem.includes('notThere')?'notThere':'other'),d.artifactProblem);if(d.name==='loop')setTimeout(()=>tell('alive','yes'),1500)});
       %s
       addEventListener('load',()=>{for(const src of %s){const f=document.createElement('iframe');f.sandbox='allow-scripts allow-forms';f.allow='';f.src=src;document.body.append(f)}})</script><body>""" % (
-        RTC % stuns["outside"].getsockname()[1], json.dumps([artifacts.view(page_html(page)) for page in made.values()]))
+        RTC % stun["outside"] + WHY, json.dumps([artifacts.view(page_html(page)) for page in made.values()]))
     artifacts.start()
     for server in (internet, app):
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -109,7 +126,7 @@ def test_nothing_gets_out(tmp_path):
         settled = None
         while time.monotonic() < deadline and (settled is None or time.monotonic() < settled + 2):
             time.sleep(0.1)
-            for name, listener in stuns.items():
+            for name, listener in [(name, listener) for name, listeners in stuns.items() for listener in listeners]:
                 try:
                     listener.recvfrom(2048)
                     leaks[name] += 1
@@ -124,7 +141,7 @@ def test_nothing_gets_out(tmp_path):
         for server in (internet, app):
             server.shutdown()
             server.server_close()
-        for listener in stuns.values():
+        for listener in stuns["inside"] + stuns["outside"]:
             listener.close()
     assert leaks["outside"], f"the listener never heard the plain page, so this proves nothing ({heard})"
     assert settled is not None, f"some pages never ran: {heard}"  # "alive" missing = a stuck page froze the app
