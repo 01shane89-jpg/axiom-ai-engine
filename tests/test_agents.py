@@ -301,6 +301,29 @@ def test_steps_left_note_near_the_end_only(parts, workspace):
     assert not any("steps left" in str(item.get("content")) for item in history)
 
 
+def test_a_long_run_of_reads_is_told_to_act_on_what_it_read(parts, workspace):
+    registry, *_ = parts
+    grant = registry.add(str(workspace), "code")
+    client = ScriptedClient([tool_call("list_folder", call_id=str(i), folder_id=grant.id, path=f"d{i}") for i in range(26)] + [answer("ok")])
+    run = Run("c000000000000")
+    history = _finish(make_team(parts, client, max_steps_per_turn=40), run)
+    told = [i for i, call in enumerate(client.calls) if "times in a row without changing anything" in str(call["messages"][-1]["content"])]
+    assert told == [15, 25]  # after 15 reads in a row, then every 10 more
+    assert not any("in a row without changing" in str(item.get("content")) for item in history)
+
+
+def test_an_edit_or_command_ends_the_run_of_reads(parts, workspace):
+    registry, *_ = parts
+    grant = registry.add(str(workspace), "code")
+    (workspace / "a.txt").write_text("x\n", encoding="utf-8")
+    calls = [tool_call("list_folder", call_id=str(i), folder_id=grant.id, path=f"d{i}") for i in range(10)]
+    calls += [tool_call("edit_file", call_id="e", folder_id=grant.id, path="a.txt", old_text="x", new_text="y")]
+    calls += [tool_call("list_folder", call_id=f"b{i}", folder_id=grant.id, path=f"e{i}") for i in range(10)]
+    client = ScriptedClient(calls + [answer("ok")])
+    _finish(make_team(parts, client, max_steps_per_turn=40), Run("c000000000000"))
+    assert not any("in a row without changing" in str(call["messages"][-1]["content"]) for call in client.calls)
+
+
 def test_trimming_shortens_well_below_budget_in_one_go(parts):
     *_, = parts
     team = make_team(parts, ScriptedClient([]), context_size=2048, max_output_tokens=64)

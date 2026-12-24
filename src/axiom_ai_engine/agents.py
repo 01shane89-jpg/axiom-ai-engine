@@ -812,6 +812,13 @@ class AgentTeam:
             stuck = run.__dict__.get("repeat_blocks", {}).get(agent, 0) >= REPEAT_STOP
             last = (limit > 1 and left == 1) or stuck
             note = STUCK_NOTE if stuck else LAST_STEP_NOTE if last else (STEPS_LEFT_NOTE.format(left=left) if limit >= 8 and left <= 4 else "")
+            streak = _read_streak(run, agent)
+            if role == "lead" and not last and streak >= READ_STREAK and (streak - READ_STREAK) % READ_STREAK_EVERY == 0 \
+                    and any(spec["function"]["name"] == "edit_file" for spec in tools):
+                # On the bench two coding tasks read the right file about 45 times in every run and never
+                # tried a change or ran the test. After a long run of reads alone it is told so, for this call only.
+                note = READ_STREAK_NOTE.format(count=streak) + ("\n\n" + note if note else "")
+                run.emit("note", agent=agent, text=f"{streak} reads in a row with no change: asked to act on what it has read.")
             took_steps = any(event.get("type") == "step" and event.get("agent") == agent for event in run.events)
             if role == "lead" and took_steps and (_removed_results(messages) or run.__dict__.get("trims")):
                 # Something was taken out of its memory: put the protected part back, at the end, for this call only.
@@ -1461,6 +1468,26 @@ STEPS_LEFT_NOTE = (
 )
 
 REPEAT_STOP = 3
+
+READ_STREAK = 15
+READ_STREAK_EVERY = 10
+READ_STREAK_NOTE = (
+    "(You have read or searched {count} times in a row without changing anything or running anything. "
+    "Don't read again what you have already read. If you know what to change, change it now with edit_file "
+    "and run the test. If one fact is still missing, say which, and read only that part. "
+    "If you already have the answer, give it.)"
+)
+
+
+def _read_streak(run: Run, agent: str) -> int:
+    count = 0
+    for event in reversed(run.events):
+        if event.get("type") != "step" or event.get("agent") != agent:
+            continue
+        if event.get("tool") not in READ_TOOLS:
+            break
+        count += 1
+    return count
 
 WORK_NOTE = (
     "(Older tool results were removed to fit the model's memory. What you must not lose:\n"
