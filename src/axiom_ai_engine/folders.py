@@ -596,6 +596,11 @@ class FileTools:
         if count == 0:
             repaired = _repair_copy(text, old_text, new_text)
             if repaired is None:
+                if envelope_lines(old_text) and not _drop_envelope(old_text).strip():
+                    # Bench run 6: six tries in a row with only the closing frame line as old_text,
+                    # meant as "the end of the file". It never is: the frame is not in the file.
+                    raise FolderError("Your old_text is only the <<<BEGIN/END UNTRUSTED FILE CONTENT>>> frame line, which read_file adds around files and which is not in the file. "
+                                      "To add text at the end, use the file's real last line as old_text and put that line followed by the new text in new_text.")
                 raise FolderError("old_text was not found in the file." + _near_miss(text, old_text) + " Copy the text exactly as read_file shows it.")
             old_text, new_text, note = repaired
             count = text.count(old_text)

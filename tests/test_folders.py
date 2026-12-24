@@ -306,3 +306,13 @@ def test_a_missed_edit_names_a_swapped_quote_mark(parts, workspace):
         files.edit_file(grant.id, "lib.mjs", "const label = \"Area: ' + name + ' (' + code + ')';", "x")
     message = str(caught.value)
     assert "closest line is 2" in message and "has '\"' where the file has \"'\", at character 15" in message
+
+
+def test_an_edit_anchored_on_the_frame_line_says_how_to_add_at_the_end(parts, workspace):
+    registry, files, *_ = parts
+    (workspace / "lib.mjs").write_text("const a = 1;\nexport const b = 2;\n", encoding="utf-8")
+    grant = registry.add(str(workspace), "code")
+    with pytest.raises(FolderError) as caught:
+        files.edit_file(grant.id, "lib.mjs", "<<<END UNTRUSTED FILE CONTENT>>>", "export const c = 3;\n<<<END UNTRUSTED FILE CONTENT>>>")
+    assert "frame line" in str(caught.value) and "real last line" in str(caught.value)
+    assert (workspace / "lib.mjs").read_text(encoding="utf-8") == "const a = 1;\nexport const b = 2;\n"
