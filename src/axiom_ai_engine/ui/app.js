@@ -2353,6 +2353,14 @@ loadAvatarPicture();
 async function loadBodyPicture() {
   try { const result = await api("GET", "/api/avatar/fullbody"); AxiomSam.setFigure(result.picture); } catch (error) { /* shoulders up only */ }
   await loadBodyClips();
+  await loadSitting();
+}
+// Her sitting pictures: when she sits, she is drawn live from them instead of a clip.
+async function loadSitting() {
+  try {
+    const [direct, working] = await Promise.all(["sitting", "sitting-work"].map((slot) => api("GET", `/api/avatar/${slot}`)));
+    await AxiomSam.setSeat(direct.picture, working.picture);
+  } catch (error) { /* the sitting clip or still stays */ }
 }
 const CLIP_NAMES = { idle: "standing", shift: "standing shift", work: "working", work2: "working 2", work3: "working 3", work4: "working 4", sit: "sitting", "sit-shift": "sitting shift", talk: "talking", explain: "explaining", emphasis: "stressing", question: "asking", concern: "worried", warm: "greeting", count: "listing" };
 async function loadBodyClips(names) {
@@ -2387,6 +2395,16 @@ $("avatar-body-use").addEventListener("click", async () => {
 $("avatar-body-remove").addEventListener("click", async () => {
   $("avatar-error").textContent = "";
   try { await api("DELETE", "/api/avatar/fullbody"); AxiomSam.setFigure(null); } catch (error) { $("avatar-error").textContent = error.message; }
+});
+
+$("avatar-sit-use").addEventListener("click", async () => {
+  $("avatar-error").textContent = "";
+  try { await api("POST", `/api/avatar/${$("avatar-sit-slot").value}`, { path: $("avatar-sit-path").value }); $("avatar-sit-path").value = ""; await loadSitting(); }
+  catch (error) { $("avatar-error").textContent = error.message; }
+});
+$("avatar-sit-remove").addEventListener("click", async () => {
+  $("avatar-error").textContent = "";
+  try { await api("DELETE", `/api/avatar/${$("avatar-sit-slot").value}`); await loadSitting(); } catch (error) { $("avatar-error").textContent = error.message; }
 });
 
 // ---- Sam: the live face panel and the conversation stage ---------------------------

@@ -86,6 +86,31 @@ def test_avatar_fullbody_picture_is_its_own_slot(app, tmp_path):  # noqa: F811
     assert call(server, "DELETE", "/api/avatar/fullbody")[1]["picture"] is None
 
 
+def test_avatar_sitting_pictures_are_their_own_slots(app, tmp_path):  # noqa: F811
+    server, *_ = app
+    sit = tmp_path / "sit.png"
+    sit.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\3" * 64)
+    down = tmp_path / "down.webp"
+    down.write_bytes(b"RIFF\0\0\0\0WEBP" + b"\4" * 64)
+    body = tmp_path / "body.jpg"
+    body.write_bytes(b"\xff\xd8\xff" + b"\2" * 64)
+    assert call(server, "POST", "/api/avatar/fullbody", {"path": str(body)})[0] == 200
+    for slot in ("sitting", "sitting-work"):
+        assert call(server, "GET", f"/api/avatar/{slot}")[1]["picture"] is None
+    assert call(server, "POST", "/api/avatar/sitting", {"path": str(sit)})[1]["picture"].startswith("data:image/png")
+    assert call(server, "POST", "/api/avatar/sitting-work", {"path": str(down)})[1]["picture"].startswith("data:image/webp")
+    # None of the pictures replace each other.
+    assert call(server, "GET", "/api/avatar/fullbody")[1]["picture"].startswith("data:image/jpeg")
+    assert call(server, "DELETE", "/api/avatar/sitting-work")[1]["picture"] is None
+    assert call(server, "GET", "/api/avatar/sitting")[1]["picture"].startswith("data:image/png")
+    # Checked by its bytes, only with the app's token, and no other slot names.
+    fake = tmp_path / "evil.png"
+    fake.write_text("<svg onload=alert(1)>")
+    assert call(server, "POST", "/api/avatar/sitting", {"path": str(fake)})[0] == 400
+    assert request(server, "POST", "/api/avatar/sitting", {"path": str(sit)}, token=False)[0] in (401, 403)
+    assert call(server, "POST", "/api/avatar/sitting-other", {"path": str(sit)})[0] == 404
+
+
 def test_avatar_store_refuses_unknown_slot(tmp_path):
     import pytest
     from axiom_ai_engine.avatar import AvatarStore
