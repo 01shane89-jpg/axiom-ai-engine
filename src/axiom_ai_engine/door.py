@@ -44,6 +44,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 from urllib.parse import parse_qs, urlsplit
 
+from .mathtext import plain_maths
 from .agents import VOICE_RULES, DraftStream, Run, voice_note
 from .avatar import CLIPS, SLOTS
 from .courses import CourseDesk, courses_line, shown_with
@@ -301,7 +302,7 @@ class MemberDesk:
         try:
             if lesson.ask is not None:
                 said = self._explain(run, lesson.ask) or lesson.fallback
-            run.final = "\n\n".join(part for part in (said, lesson.text) if part)
+            run.final = plain_maths("\n\n".join(part for part in (said, lesson.text) if part))
             for event in shown:
                 run.emit(event["type"], **{key: value for key, value in event.items() if key != "type"})
             run.emit("final", text=run.final)
@@ -395,7 +396,7 @@ class MemberDesk:
 
         failed = False
         try:
-            run.final = str(client.chat(self._messages(settings, history, text, spoken), on_text=on_text).get("content") or "").strip()
+            run.final = plain_maths(str(client.chat(self._messages(settings, history, text, spoken), on_text=on_text).get("content") or "").strip())
         except Stopped:
             run.final = ("".join(said).strip() + "\n\n(Stopped.)").strip()
         except LLMError as error:

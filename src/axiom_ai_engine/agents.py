@@ -33,6 +33,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable
 from uuid import uuid4
 
+from .mathtext import CalcError, calculate, plain_maths
 from .audit import AuditLog
 from .brain import FileIndex
 from .commands import CommandRequest, CommandRunner
@@ -55,7 +56,7 @@ READ_TOOLS = ["find_passages", "list_folder", "read_file", "search_files", "file
 NETWORK_TOOLS = ["network_safety_check", "nmap_scan"]
 WIRESHARK_TOOLS = ["wireshark_capture", "wireshark_read"]
 ROLE_TOOLS: dict[str, list[str]] = {
-    "lead": READ_TOOLS + ["write_draft", "write_file", "edit_file", "run_command", "remember", "update_tasks", "delegate"],
+    "lead": READ_TOOLS + ["write_draft", "write_file", "edit_file", "run_command", "remember", "update_tasks", "calculate", "delegate"],
     "explorer": READ_TOOLS,
     "coder": READ_TOOLS + ["write_draft", "write_file", "edit_file", "run_command"],
     "reviewer": READ_TOOLS + ["run_command"],
@@ -66,7 +67,7 @@ WRITE_TOOLS = CODE_TOOLS | {"write_draft"}
 FOLDER_TOOLS = set(READ_TOOLS) | {"write_draft"} | CODE_TOOLS
 # What still works in a chat that holds something from her own website (desktop.own_site).
 # Everything else could carry it off this computer or into another chat.
-PRIVATE_TOOLS = set(READ_TOOLS) | DESKTOP_TOOLS | {"use_computer", "update_tasks", "delegate", "use_skill", "system_status"}
+PRIVATE_TOOLS = set(READ_TOOLS) | DESKTOP_TOOLS | {"use_computer", "update_tasks", "calculate", "delegate", "use_skill", "system_status"}
 PRIVATE_REFUSAL = "This chat holds things from your own website, which stay on this computer, so {} is off in this chat. Give the answer here instead; for anything else the person can start a new chat."
 # A chat that has looked inside recorded traffic: packets show who this computer talks to, and
 # anyone can put words in one, so nothing in that chat goes to Claude or an outside service.
@@ -118,6 +119,14 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
     "run_command": {
         "description": "Run a command (tests, build, git, a script) in a code folder. The person must allow it first; if they deny it, do not retry it.",
         "parameters": {"type": "object", "properties": {"folder_id": _FOLDER, "command": {"type": "string"}, "path": _PATH, "timeout_seconds": {"type": "integer", "description": "Default 120, max 900."}}, "required": ["folder_id", "command"]},
+    },
+    "calculate": {
+        "description": (
+            "Work out an arithmetic sum exactly: + - * / ** % and brackets, on numbers only. Use it for any multiplication or "
+            "division of big numbers, percentages and totals, instead of working them out in your head. When a sum has an "
+            "unknown (a letter), calculate the part made of numbers and give the answer in terms of the letter."
+        ),
+        "parameters": {"type": "object", "properties": {"expression": {"type": "string", "description": "Numbers only, e.g. 12352123 * 2348"}}, "required": ["expression"]},
     },
     "update_tasks": {
         "description": "Replace the task list the person sees. Use it for any job with more than two steps. Keep exactly one task in_progress while working.",
@@ -454,6 +463,8 @@ class Run:
         self._lock = threading.Lock()
 
     def emit(self, kind: str, **data: Any) -> dict[str, Any]:
+        if kind in ("draft", "final") and isinstance(data.get("text"), str):
+            data["text"] = plain_maths(data["text"])  # both pages and the voice read this text
         with self._cond:
             event = {"seq": len(self.events) + 1, "type": kind, "time": _now(), **data}
             self.events.append(event)
@@ -1089,6 +1100,12 @@ class AgentTeam:
             report = there.call("system_status", {"view": view, "filter": str(args.get("filter") or "")}) if there else self.system(view, str(args.get("filter") or ""))
             found = next((f"{report[key]} {key.split('_')[0]}" for key in ("programs_found", "services_found", "ports_found") if key in report), "")
             return json.dumps(report, ensure_ascii=False), f"Checked {there.label if there else 'this computer'} ({view}{', ' + found if found else ''})", {}
+        if name == "calculate":
+            try:
+                answer = calculate(str(args.get("expression") or ""))
+            except CalcError as error:
+                return json.dumps({"error": str(error)}), f"calculate: {error}", {}
+            return json.dumps({"expression": _short(str(args.get("expression")), 300), "result": answer}), f"Calculated {_short(str(args.get('expression')), 60)} = {_short(answer, 60)}", {}
         if name == "update_tasks":
             tasks = []
             for item in (args.get("tasks") or [])[:30]:
@@ -1581,8 +1598,8 @@ def run_turn(team: AgentTeam, run: Run, history: list[dict[str, Any]], text: str
                         break
                 run.emit("step", agent="lead", tool="check_quotes", ok=True, summary=f"Checked the quotes against your messages: {changed} line{'s' if changed != 1 else ''} changed")
                 final = checked
-        run.final = final
-        run.emit("final", text=final)
+        run.final = plain_maths(final)
+        run.emit("final", text=run.final)
     except LLMError as error:
         run.final = f"I couldn't reach the model: {error}"
         run.emit("error", text=run.final)
