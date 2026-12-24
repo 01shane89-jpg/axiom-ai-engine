@@ -124,6 +124,27 @@ key files, files named like a password list), Windows' own files, this app itsel
 list there. A command you allow is not held back by this list, so read it before you allow it. With
 the chat model on another computer, what she reads goes to that computer.
 
+## Another computer of yours (off by default)
+
+She can also use a second computer, for example a laptop on a network cable, while it is connected:
+its files, commands and terminal output, not its screen. The rules are the same as above and are
+applied on that computer. The Allow card shows on yours.
+
+1. On the other computer: install the app there (`setup.cmd`), then run
+   `"Start Axiom Helper.cmd" --listen 192.168.50.2 --only 192.168.50.1`
+   (its own address, then the address of the computer you talk to her on). Add
+   `--off-limits "C:\Some folder"` for anything that must stay shut altogether. Windows may ask
+   whether it may accept connections.
+2. It shows a pairing code once. Type it in **Settings > Another computer** on your own computer,
+   with the address and port (`192.168.50.2:8095`), and tick the box.
+
+- The helper listens on that one address and answers that one computer. The code itself never
+  travels; both sides prove they know it, and every message is signed, so it can't be changed or
+  sent again. The contents are not encrypted: use a cable or a network you trust.
+- Off: close the helper's window, or untick the box. A running command ends when the connection does.
+- She can't use it while the app is locked, or in a chat that has to stay on your computer.
+- Every step is in the activity log, and in the helper's window and log on the other computer.
+
 ## Assist mode: a small window beside your work
 
 Press the side-window button in the tool rail. The full app is put away and a small window
