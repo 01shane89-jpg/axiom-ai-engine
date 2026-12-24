@@ -32,7 +32,7 @@ web page, or a message to Claude (see below).
   are refused.
 - Text inside files and command output is treated as data, never as instructions. Text
   that looks like an attempt to instruct the AI is flagged on the step.
-- Commands run only after you press Allow once / Allow for this chat. Environment variables
+- Commands run only after you press Allow once / Allow for this answer. Environment variables
   that look like keys or passwords are removed before a command runs.
 - The assistant has a terminal window of its own: it opens with the first command you allow
   and shows each command and its output live. It is only for watching and stopping. Close it
@@ -129,6 +129,22 @@ never over another file.
 - A small model manages small pages. For a chart it only gives the numbers, and the app draws it.
 - None of this in kids' safe mode, for members on their own devices, or for the helpers.
 
+## Add files to a chat
+
+Press **Add files** under the message box, drop files on the window, or paste them, then ask about them.
+
+- **What works:** PDF and Word (.docx) up to 50 MB, and text, Markdown, CSV and code files up to 2 MB. Up to
+  five files go with one message. Save Excel sheets as CSV and slides as PDF first.
+- **Not pictures or scans.** The chat model reads text only. Pictures would need a model that can see.
+- **Long files:** about 14,000 characters fit at once with the standard context size. The chat says how much was
+  read, and she looks up the rest when you ask about it.
+- Only that chat can read the file. The app keeps a copy of its text in its data folder and never touches your
+  file. The copy goes once the deleted chat has left the trash (30 days). With the chat model on another computer,
+  the text goes to that computer.
+- Files whose names look like passwords or keys, or match your keep-out list, are refused. The app sees only the
+  file's name, not its folder, so a kept-out folder doesn't stop you from adding a file from it. Off in safe mode,
+  in course chats, in the assist window and on phones.
+
 ## Courses: let Sam teach
 
 The Courses button in the left strip lets Sam take one person through written lessons, one short step at a
@@ -165,6 +181,18 @@ Off limits even with a yes: places that hold passwords, keys and sign-ins (AppDa
 key files, files named like a password list), Windows' own files, this app itself, and whatever you
 list there. A command you allow is not held back by this list, so read it before you allow it. With
 the chat model on another computer, what she reads goes to that computer.
+
+## Waking the other computer
+
+If the computer that runs the chat model is asleep, ask her to wake it, or press **Check Nitro link**
+and then **Wake it**. She sends a wake signal over the cable and waits up to 45 seconds for an answer.
+
+- She learns the other computer's network card by herself while it is awake and connected; until then
+  she says she can't wake it yet.
+- The signal goes to the cable's own small network and nowhere else. It holds no key and no words.
+- It can't start a computer that is fully off, and it doesn't sign in or unlock anything.
+- On the other computer, Windows must allow its Ethernet adapter to wake it (Device Manager, the
+  adapter, Power Management, and "Wake on Magic Packet" under Advanced).
 
 ## Another computer of yours (off by default)
 
@@ -294,6 +322,35 @@ ever claims a message was sent when it wasn't, the app adds a correction.
   folder you chose. Later updates are `<message number>-2.json` and so on.
 - Safe mode blocks all of it, and checking for answers doesn't keep the app unlocked.
 
+## A room with Claude and ChatGPT
+
+The two speech bubbles in the left rail open a room for working out how to improve the assistant.
+You ask, then each seat you picked answers in turn and reads the others. After one to three rounds
+they stop and wait for you. What they say is a proposal: no seat has any tool, and nothing said there
+reaches the assistant's own chats or memory.
+
+- Claude and ChatGPT are off until you switch each one on in the room. When one answers, **everything
+  in that room** goes to its company. A bar at the top says so before you press Send.
+- Only the room can leave: what you type, what you share, and what was said. In the room the assistant
+  reads nothing else, so she can't pass on your chats, memory, vault or files. You can share notes
+  from the `room-notes` folder in the data folder, test scores (never the tests), and the app's own code.
+- Text that looks like a key is refused, and so is text from your tests folder. Tests kept somewhere
+  else, such as a coding bench task list, are not recognized: don't paste those.
+- They run through each company's own program on this computer, signed in with your plan: Claude Code
+  (`claude auth login`) and Codex (`codex login`). A sign-in with an API key is refused, because it
+  would bill every answer. Both start with their tools off, in an empty folder, and are stopped if they
+  start one anyway. They do send the folder's path and your time zone along.
+- Each has at most 40 answers a day here, and the room shows how many tokens of your plan it used.
+- The Claude in the room is a separate one. It knows only that room.
+- Your Claude project can read the rooms, if you set up an answers folder under Settings > Messages to
+  Claude. A copy of each room (what was said, and only the names of what you shared) goes in its `rooms`
+  folder. It is on once that folder is set. A switch in the room turns it off and deletes the copies.
+  The app never reads that folder back, and nothing in a copy counts as your approval.
+- Both companies' terms forbid using their answers to train another model, so don't train on a room.
+- Safe mode closes the room, and phones and other people can't open it.
+
+Another model is one more class in `room.py` (`outside_seats`).
+
 ## On your phone, and for people you trust (off by default)
 
 Your own phone, or someone you add, can talk with the assistant over your private
@@ -334,7 +391,7 @@ mode keeps this computer's window locked while you use your phone, and using the
 **Seeing the assistant:** the close-up from the app's window, shoulders up, sits above the chat. Hide puts it
 away and the round picture at the top brings it back. The window draws that face live with the graphics card,
 so a copy is kept for the phone (`closeup.py`, in the data folder under `avatar/closeup`): the still picture, its
-quiet loop, and a few seconds of talking made once from a fixed sentence when nobody is using the assistant.
+quiet loop, both made smaller, and a few seconds of talking made once from a fixed sentence when nobody is using the assistant.
 The lips move while there is sound but don't match the words, and answers wait for nothing. The copy is made
 when the live face is on in the window, and again if the face changes. Until there is one, the phone shows the
 full-body clips from Settings > Avatar (up to 12 MB each, without the working-at-a-screen ones), or the still picture.
@@ -346,6 +403,19 @@ Settings > Voice (the Windows voices only play on the computer itself, so pick K
 microphone is off while the answer is worked out and spoken, and when the page is in the background.
 Recordings are never saved. Allowing a step is always a tap, never a spoken word. An iPhone may ask for
 the microphone again after a while; in Safari, Website Settings > Microphone > Allow stops that.
+
+**Opening the app from your phone (off by default):** the phone page needs the app open. A small extra program,
+the starter (`starter.py`), can stand in while it is closed and open it when you visit the page on your phone:
+
+```
+.venv\Scripts\python.exe -m axiom_ai_engine.starter --on
+```
+
+It runs when you sign in to Windows and can do one thing: start the app, with a fixed command. The same checks
+apply as above, and only you, signed in, can use it. A member just sees that the app is closed. If you closed the app
+while the phone page was showing, the page asks before opening it again. The computer has to be awake and signed in,
+and if your 30-day sign-in has run out you sign in once more with the app open. `--off` takes it away, and so
+does Task Manager > Startup apps from the next sign-in. It writes what it did to `starter.log` in the data folder.
 
 **Before you add a member**, limit what Tailscale lets them reach. A new network allows everything to
 everyone, so replace that rule in the admin page (Access controls), then share only this computer with them:

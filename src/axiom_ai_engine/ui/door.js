@@ -13,6 +13,7 @@ async function api(method, path, body) {
   try { response = await fetch(path, options); }
   catch (error) { throw Object.assign(new Error(`Can't reach ${name()}. Check that Tailscale is on and that the computer is awake.`), { away: true }); }
   const data = await response.json().catch(() => ({}));
+  if (data.closed) { location.replace("/?closed"); throw new Error(data.error); }  // the starter's page (starter.py)
   if (response.status === 401) { start(); throw new Error("Sign in again."); }
   if (!response.ok) throw Object.assign(new Error(data.error || `${name()} isn't answering (${response.status}). Is the app open on the computer?`), { away: response.status >= 502 });
   return data;
