@@ -2225,7 +2225,10 @@ async function runSpeech(token) {
         await AxiomSam.ready(faceStart);
         if (!live()) return;
         played = playBlob(blob, faceStart);
-        AxiomSam.gesture(gesture);
+        // Each gesture starts just before the word it goes with (nothing at first: she stops working).
+        AxiomSam.gesture("");
+        const sound = voice.audio;
+        SamMoves.follow(gesture, () => (voice.audio === sound && !sound.ended ? sound.currentTime : null), AxiomSam.gesture);
         await played;
       } finally {
         playbackOver();

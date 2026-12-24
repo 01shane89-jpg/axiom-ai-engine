@@ -600,7 +600,7 @@ const AxiomSam = (() => {
   // short gesture (picked by the server from its words), played once, then back to rest;
   // most sentences get none. Without clips the still picture stays.
   const SHIFT_AFTER = [14000, 28000];  // ms of rest before a posture shift, at random
-  const GESTURE_GAP = 2500;            // ms of rest after a gesture before another
+  const GESTURE_GAP = 1800;            // ms of rest after a gesture before another (see APART in gesture_plan.py)
   let clipEpoch = 0, loadEpoch = 0;
   function stillFigure() {
     clipEpoch++;
@@ -691,7 +691,7 @@ const AxiomSam = (() => {
     if (view.clip !== restName() && (restName() === "work" || view.clips[restName()] || view.clip)) { scheduleShift(); show(restName(), true); }
 
   }
-  // One gesture for the piece that just started playing ("" = none: she keeps still).
+  // One gesture, called when its words are about to be said (moves.js); "" = an answer has started.
   function gesture(name) {
     if (view.body && view.clip === "work") pickClip();  // the answer has started: stop working
     if (!view.body || view.pose !== "stand" || view.once || !name) return;

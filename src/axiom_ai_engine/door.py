@@ -48,7 +48,7 @@ from .avatar import CLIPS, SLOTS
 from .closeup import FILES as CLOSEUP
 from .courses import CourseDesk, courses_line, shown_with
 from .doorstep import COOKIE, DOOR_PORT, HEADERS, DoorError, DoorServer, caller, let_go, one, own_page, session_token
-from .face_live import gesture_for
+from .gesture_plan import gesture_header
 from .llm import LLMError
 from .people import SESSION_SECONDS, People, PeopleError
 from .store import ConversationStore
@@ -71,6 +71,7 @@ FILES = {
     "/door_talk.js": ("door_talk.js", "text/javascript; charset=utf-8"),
     "/door_face.js": ("door_face.js", "text/javascript; charset=utf-8"),
     "/door_look.js": ("door_look.js", "text/javascript; charset=utf-8"),
+    "/moves.js": ("moves.js", "text/javascript; charset=utf-8"),
     "/assist_core.js": ("assist_core.js", "text/javascript; charset=utf-8"),
     "/logo.png": ("logo.png", "image/png"),
     "/plex-sans.woff2": ("plex-sans.woff2", "font/woff2"),
@@ -642,7 +643,7 @@ def make_door_handler(door: Door) -> type[BaseHTTPRequestHandler]:
                     self._json({"text": desk.hear(chat_id, sound)})
                     return
                 audio = desk.speak(chat_id, text)
-                self._send(HTTPStatus.OK if audio else HTTPStatus.NO_CONTENT, audio, "audio/wav", more={"X-Move": gesture_for(text)})
+                self._send(HTTPStatus.OK if audio else HTTPStatus.NO_CONTENT, audio, "audio/wav", more={"X-Move": gesture_header(text, audio) if audio else ""})
             except VoiceError as error:  # its words can name files on the computer
                 audit.record("door_speech_failed", person=person["id"], what=name, kind=type(error).__name__)
                 raise DoorError(503, "Speech isn't working on the computer right now. Look at Settings > Voice there." if person["role"] == "owner" else "Speech isn't working right now. You can still type.") from error
