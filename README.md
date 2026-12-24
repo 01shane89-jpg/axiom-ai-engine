@@ -125,7 +125,12 @@ time. Say "start onboarding with Dana", or pick the course and the name there.
   skipped and what was asked. You press Sign off in the Courses list. Ask "how is Dana doing with onboarding"
   to hear it.
 - **Outlines aren't taught.** A lesson marked as not written is named and skipped.
-- There is no sign-in between learners: anyone at this computer can continue anyone's course, and the
+- **People who sign in from their own device** ([below](#on-your-phone-and-for-people-you-trust-off-by-default))
+  can take a course there too, once you tick "People who sign in from their own device can take this
+  course" in the Courses pane. It is off for every course until you do. They take it as themselves: Sam
+  shows them only their own part, they can't open another person's record or pictures, and you see their
+  progress and sign it off in the same Courses list.
+- At this computer there is no sign-in between learners: anyone here can continue anyone's course, and the
   Courses list shows everyone's answers.
 
 A course is one `.json` file in the `courses` folder of your data folder, with its pictures beside it in
@@ -274,12 +279,13 @@ to be on with the app open. Nothing is put on the open internet.
 | | You, on your phone | A member | Anyone else |
 |---|---|---|---|
 | Chats | yours, except ones that must stay on the computer | only their own | none |
+| Courses | all of them | the ones you opened to people who sign in, as themselves | none |
 | Your files, memory, vault, playbooks, plugins | yes, as in any chat | no | no |
 | Commands and other risky steps | she asks, you allow each one on the phone | no | no |
 | Your screen, network scans, recordings | no, only at the computer | no | no |
 | Settings, folders, models, who is on the list | no, only at the computer | no | no |
 
-The phone page is a separate, small web server (`door.py`) with eight routes of its own. The app
+The phone page is a separate, small web server (`door.py`) with nine routes of its own. The app
 window's server can't be reached through it. A member's chats go to the model with no tools at all.
 Everyone's chats are stored on this computer, so its owner could open a member's files there.
 

@@ -65,6 +65,7 @@
         <label>Course<select id="course-pick"></select></label>
         <label>Learner's first name<input id="course-learner" type="text" list="course-names" maxlength="40" autocomplete="off" required><datalist id="course-names"></datalist></label>
         <button class="primary wide" type="submit">Start or continue</button>
+        <label class="check" id="course-share-row" hidden><input id="course-share" type="checkbox"> People who sign in from their own device can take this course</label>
       </form>
       <p id="courses-error" class="error" role="alert"></p>
       <p id="courses-empty" class="hint" hidden>No courses yet. Put course files in <span id="courses-folder"></span></p>

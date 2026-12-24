@@ -30,10 +30,15 @@ live in <data home>/courses/<course id>.pictures/. A step only some people shoul
 "for": ["Dana"], and "for": "others" is for everyone the lesson doesn't name; nobody is shown,
 or told about, a step that is for somebody else. Learners' records live in
 <data home>/courses/progress/, one file each; the model never sees them.
+
+A person who signs in from their own device (door.py) gets a desk of their own (for_person):
+only the courses the owner opened to them, only their own part of each, and a record kept in
+their own folder. The owner's desk can see and sign off everyone's.
 """
 
 from __future__ import annotations
 
+import copy
 import difflib
 import hashlib
 import json
@@ -42,7 +47,7 @@ import threading
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from .brain import query_terms
 from .fileio import atomic_write_json
@@ -50,6 +55,7 @@ from .fileio import atomic_write_json
 SCHEMA = "sam-course/1"
 MAX_COURSE_BYTES = 4 * 1024 * 1024
 MAX_PICTURE_BYTES = 8 * 1024 * 1024
+SHARED_FILE = "course_members.json"  # the ids of the courses people who sign in may take
 MAX_KEPT = 200  # questions and written answers kept per learner and course
 CONTEXT_CHARS = 7000
 HISTORY_MESSAGES = 6
@@ -195,6 +201,19 @@ def parse_course(data: Any) -> dict[str, Any]:
     return {"id": course_id, "title": title, "names": names or [said(title)], "lead": str(data.get("lead") or "").strip()[:60], "unit": str(data.get("unit") or "Lesson").strip()[:20], "lessons": lessons}
 
 
+def shown_with(reply: "Reply") -> list[dict[str, Any]]:
+    """What goes under a step's text on screen: links that may be pressed, a picture, buttons."""
+    events: list[dict[str, Any]] = []
+    links = sorted(set(COURSE_LINK.findall(reply.text)))
+    if links:  # the course file's own; a link in the model's answer stays plain text
+        events.append({"type": "links", "urls": links})
+    if reply.picture:
+        events.append({"type": "picture", **reply.picture})
+    if reply.choices:
+        events.append({"type": "choices", "choices": reply.choices})
+    return events
+
+
 def learner_key(name: str) -> str:
     plain = re.sub(r"[^a-z0-9]+", "-", name.casefold()).strip("-")[:40]
     return plain if plain and name.isascii() else f"{plain or 'learner'}-{hashlib.sha256(name.casefold().encode()).hexdigest()[:8]}"
@@ -261,11 +280,47 @@ class Reply:
 
 class CourseDesk:
     def __init__(self, home: Path) -> None:
+        self.home = home
         self.folder = home / "courses"
         self.progress = self.folder / "progress"
         self.progress.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
         self._cache: dict[str, tuple[tuple[float, int], dict[str, Any] | str]] = {}
+        self.person: dict[str, str] | None = None  # whose desk this is; None is the owner's
+        self.members: Callable[[], list[dict[str, Any]]] = list  # the people who sign in from their own device
+        self._desks: dict[str, CourseDesk] = {}
+
+    # ---- people who sign in from their own device -------------------------------------
+    def for_person(self, person: dict[str, Any]) -> "CourseDesk":
+        with self._lock:
+            desk = self._desks.get(person["id"])
+            if desk is None:
+                desk = copy.copy(self)  # the same files, cache and lock
+                desk.progress = self.home / "people" / person["id"] / "courses"
+                desk.members, desk._desks = list, {}
+                self._desks[person["id"]] = desk
+            desk.person = {"id": person["id"], "name": person["name"]}
+            return desk
+
+    def shared(self) -> set[str]:
+        """The courses people who sign in may take. A missing or damaged file means none."""
+        try:
+            data = json.loads((self.home / SHARED_FILE).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return set()
+        return {item for item in data if isinstance(item, str)} if isinstance(data, list) else set()
+
+    def share(self, course_id: str, on: bool) -> None:
+        self.course(course_id)
+        with self._lock:
+            atomic_write_json(self.home / SHARED_FILE, sorted(self.shared() | {course_id} if on else self.shared() - {course_id}))
+
+    def _everyone(self) -> list[tuple["CourseDesk", dict[str, Any]]]:
+        found = [(self, learner) for learner in self.learners()]
+        for person in self.members():
+            desk = self.for_person(person)
+            found += [(desk, learner) for learner in desk.learners()]
+        return found
 
     # ---- course files -----------------------------------------------------------------
     def load(self) -> tuple[list[dict[str, Any]], list[str]]:
@@ -293,6 +348,9 @@ class CourseDesk:
                 problems.append(f"{path.name}: another file already has the course id {cached[1]['id']}.")
             else:
                 courses.append(cached[1])
+        if self.person is not None:
+            shared = self.shared()
+            return [_course_for(course, self.person) for course in courses if course["id"] in shared], []
         return courses, problems
 
     def course(self, course_id: str) -> dict[str, Any]:
@@ -302,8 +360,10 @@ class CourseDesk:
         raise CourseError("That course isn't on this computer.")
 
     def picture(self, course_id: str, name: str) -> tuple[bytes, str]:
-        self.course(course_id)
+        course = self.course(course_id)
         path = self.folder / f"{course_id}.pictures" / name
+        if self.person is not None and not any((step.get("picture") or {}).get("file") == name for lesson in course["lessons"] for step in lesson["steps"]):
+            raise CourseError("That picture isn't there.")
         if not PICTURE_RE.match(name) or path.is_symlink() or not path.is_file() or path.stat().st_size > MAX_PICTURE_BYTES:
             raise CourseError("That picture isn't there.")
         return path.read_bytes(), "image/png" if name.endswith(".png") else "image/jpeg"
@@ -330,7 +390,14 @@ class CourseDesk:
         atomic_write_json(self.progress / f"{learner['key']}.json", {key: value for key, value in learner.items() if key != "key"})
 
     def add_learner(self, name: str) -> dict[str, Any]:
-        """The learner with this name, made when new."""
+        """The learner with this name, made when new. On someone's own desk that is always them."""
+        if self.person is not None:
+            with self._lock:
+                learner = next((item for item in self.learners() if item["key"] == self.person["id"]), None) or {"key": self.person["id"], "courses": {}}
+                learner["name"] = self.person["name"]
+                self.progress.mkdir(parents=True, exist_ok=True)
+                self._save(learner)
+                return learner
         name = clean_learner(name)
         if not name:
             raise CourseError("Give the learner's name, for example Dana.")
@@ -356,12 +423,14 @@ class CourseDesk:
         """The owner confirms a finished lesson. Only the app's page calls this, never the model."""
         course = self.course(course_id)
         with self._lock:
-            learner = self._learner(learner_id)
+            desk, learner = next(((desk, learner) for desk, learner in self._everyone() if learner["key"] == learner_id), (None, None))
+            if desk is None:
+                raise CourseError("I don't have that learner.")
             record = (learner["courses"].get(course_id) or {}).get("lessons", {}).get(lesson_id)
             if not record or not record.get("finished"):
                 raise CourseError(f"{learner['name']} hasn't finished {self._label(course, lesson_id)} yet.")
             record["signed_off"] = {"at": _now(), "note": " ".join(str(note or "").split())[:300]}
-            self._save(learner)
+            desk._save(learner)
         return record
 
     # ---- finding places ---------------------------------------------------------------
@@ -492,7 +561,7 @@ class CourseDesk:
             return None
         size, course = max(named, key=lambda item: item[0])
         words = f" {plain} ".replace(f" {next(name for name in course['names'] if len(name) == size and f' {name} ' in f' {plain} ')} ", " ", 1)
-        people = [learner for learner in self.learners() if f" {said(learner['name'])} " in words]
+        people = [learner for _desk, learner in self._everyone() if f" {said(learner['name'])} " in words]
         for learner in people:
             words = words.replace(f" {said(learner['name'])} ", " ")
         if set(words.split()) & REPORT_WORDS and set(words.split()) <= AROUND_REPORT:
@@ -502,6 +571,8 @@ class CourseDesk:
         rest = set(_LESSON.sub(" ", words).split()) - set(said(name).split())
         if not rest & START_WORDS or not rest <= AROUND_START or re.match(r"do (we|you|i|they)\b", plain):
             return None
+        if self.person is not None:  # their own sign-in says who they are
+            return self._open(course, self.add_learner(self.person["name"]), lesson)
         session = {"course": course["id"], "lesson": lesson}
         if name:
             return self._who(course, {**session, "need": "name"}, name)
@@ -706,7 +777,7 @@ class CourseDesk:
         """Everything the Courses pane shows."""
         courses, problems = self.load()
         people = []
-        for learner in self.learners():
+        for desk, learner in self._everyone():
             for whole in courses:
                 if whole["id"] not in learner["courses"]:
                     continue
@@ -718,10 +789,11 @@ class CourseDesk:
                     if kept:
                         lessons.append({"id": lesson["id"], "label": self._label(course, lesson["id"]), "title": lesson["title"], "finished": kept.get("finished"), "signed_off": kept.get("signed_off"), **self._score(course, record, lesson)})
                 here = self._lesson(course, record["lesson"])
-                people.append({"learner": learner["key"], "name": learner["name"], "course": course["id"], "at": f"{self._label(course, here['id'])}, step {record['step'] + 1} of {len(here['steps'])}", "lessons": lessons,
+                people.append({"learner": learner["key"], "name": learner["name"], "signs_in": desk is not self, "course": course["id"], "at": f"{self._label(course, here['id'])}, step {record['step'] + 1} of {len(here['steps'])}", "lessons": lessons,
                                "questions": record["questions"][-20:], "written": record["written"][-20:], "updated": record.get("updated") or record["started"]})
-        return {"folder": str(self.folder), "problems": problems, "learners": people,
-                "courses": [{"id": course["id"], "title": course["title"], "lessons": [{"id": item["id"], "label": self._label(course, item["id"]), "title": item["title"], "written": item["written"]} for item in course["lessons"]]} for course in courses]}
+        shared = self.shared()
+        return {"folder": str(self.folder), "problems": problems, "learners": people, "members": len(self.members()),
+                "courses": [{"id": course["id"], "title": course["title"], "shared": course["id"] in shared, "lessons": [{"id": item["id"], "label": self._label(course, item["id"]), "title": item["title"], "written": item["written"]} for item in course["lessons"]]} for course in courses]}
 
     def report(self, course: dict[str, Any], people: list[dict[str, Any]] | None = None) -> str:
         """"How is Dana doing with onboarding": facts from the record, no opinion."""
