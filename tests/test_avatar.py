@@ -109,6 +109,9 @@ def test_avatar_sitting_pictures_are_their_own_slots(app, tmp_path):  # noqa: F8
     assert call(server, "POST", "/api/avatar/sitting", {"path": str(fake)})[0] == 400
     assert request(server, "POST", "/api/avatar/sitting", {"path": str(sit)}, token=False)[0] in (401, 403)
     assert call(server, "POST", "/api/avatar/sitting-other", {"path": str(sit)})[0] == 404
+    # Each sitting picture has its own lip colour match, blended as she looks down at her hands.
+    script = request(server, "GET", "/sam.js", token=False)[1].decode()
+    assert "SEAT_GAIN_DOWN = [" in script and "(SEAT_GAIN_DOWN[i]-g)*seated.at[5]" in script
 
 
 def test_avatar_store_refuses_unknown_slot(tmp_path):
