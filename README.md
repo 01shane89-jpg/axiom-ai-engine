@@ -138,8 +138,8 @@ Press **Add files** under the message box, drop files on the window, or paste th
 - **What works:** PDF and Word (.docx) up to 50 MB, and text, Markdown, CSV and code files up to 2 MB. Up to
   five files go with one message. Save Excel sheets as CSV and slides as PDF first.
 - **Not pictures or scans.** The chat model reads text only. Pictures would need a model that can see.
-- **Long files:** about 14,000 characters fit at once with the standard context size. The chat says how much was
-  read, and she looks up the rest when you ask about it.
+- **Long files:** about 11,000 characters fit at once with the standard context size. The chat says how much was
+  read. The rest is searched for the words of your question, and she can look further herself.
 - Only that chat can read the file. The app keeps a copy of its text in its data folder and never touches your
   file. The copy goes once the deleted chat has left the trash (30 days). With the chat model on another computer,
   the text goes to that computer.
