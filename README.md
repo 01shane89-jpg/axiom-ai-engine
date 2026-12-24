@@ -319,11 +319,13 @@ mode keeps this computer's window locked while you use your phone, and using the
 4. On the phone, turn on Tailscale, open `https://<that name>:8444`, enter the code and choose a password.
    In Safari, Share > Add to Home Screen gives it an icon.
 
-**Seeing the assistant:** the full-body clips you chose in Settings > Avatar play above the chat: resting, a
-posture shift now and then, and a gesture with some spoken sentences. Hide puts them away and the round
-picture at the top brings them back. The lips don't follow the words on the phone, because that is drawn live
-by this computer's graphics card for its own window. The working-at-a-screen clips stay in the window too,
-and so does any clip over 12 MB. Without clips you see the still picture.
+**Seeing the assistant:** the close-up from the app's window, shoulders up, sits above the chat. Hide puts it
+away and the round picture at the top brings it back. The window draws that face live with the graphics card,
+so a copy is kept for the phone (`closeup.py`, in the data folder under `avatar/closeup`): the still picture, its
+quiet loop, and a few seconds of talking made once from a fixed sentence when nobody is using the assistant.
+The lips move while there is sound but don't match the words, and answers wait for nothing. The copy is made
+when the live face is on in the window, and again if the face changes. Until there is one, the phone shows the
+full-body clips from Settings > Avatar (up to 12 MB each, without the working-at-a-screen ones), or the still picture.
 
 **Talking:** press the microphone once and just talk. When you pause, your words go to this computer,
 the answer is spoken, and it listens again until you press End or say "goodbye". Cut in stops an answer.

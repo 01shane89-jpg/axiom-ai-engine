@@ -1,16 +1,16 @@
 "use strict";
-// How the assistant looks on the phone page (door.js): the full-body clips made on the computer,
-// or the still picture. The clips are finished films, so the lips don't follow the words here; the
+// How the assistant looks on the phone page (door.js): from the shoulders up when the computer has
+// that (door_face.js), else the full-body clips made there, or the still picture. The clips are finished films, so the lips don't follow the words here; the
 // computer's own window does that with its graphics card.
 
 const DoorLook = (() => {
   const SHIFT_AFTER = [14000, 28000];  // ms of rest before a posture shift, at random
   const MOVE_GAP = 2500;               // ms of rest between two gestures
-  const state = { can: { clips: [], still: "" }, on: false, urls: {}, clip: "", once: "", ended: 0, shiftAt: 0, turn: 0 };
+  const state = { can: { clips: [], still: "", closeup: null }, on: false, urls: {}, clip: "", once: "", ended: 0, shiftAt: 0, turn: 0 };
   const calm = window.matchMedia("(prefers-reduced-motion: reduce)");
 
   const rest = () => state.can.clips[0] || "";  // the server names the resting clip first
-  const any = () => Boolean(state.can.clips.length || state.can.still);
+  const any = () => Boolean(state.can.closeup || state.can.clips.length || state.can.still);
   const keep = (on) => { try { localStorage.setItem("look", on ? "" : "off"); } catch (error) { /* private window */ } };
 
   function still(shown) {
@@ -52,6 +52,10 @@ const DoorLook = (() => {
   // The resting clip first, then the others one at a time, so the picture is there soon on a slow line.
   async function load() {
     const turn = state.turn;
+    if (state.can.closeup) {
+      if (await DoorFace.show(state.can.closeup, calm.matches) || turn !== state.turn) return;
+      state.can.closeup = null;
+    }
     if (calm.matches || !rest()) { still(true); return; }
     for (const name of state.can.clips) {
       if (!state.urls[name]) {
@@ -78,6 +82,7 @@ const DoorLook = (() => {
     $("see").setAttribute("aria-pressed", String(state.on));
     if (state.on) load();
     else {
+      DoorFace.hide();
       state.clip = state.once = "";
       for (const video of $("stage").querySelectorAll("video")) { video.pause(); video.classList.remove("on"); }
     }
@@ -98,7 +103,7 @@ const DoorLook = (() => {
     },
     // look: what the server says there is to show this person.
     offer(look, who) {
-      state.can = { clips: look?.clips || [], still: look?.still || "" };
+      state.can = { clips: look?.clips || [], still: look?.still || "", closeup: look?.closeup || null };
       $("see").disabled = !any();
       $("see").setAttribute("aria-label", any() ? `Show ${who}` : who);
       $("stage").setAttribute("aria-label", who);
@@ -117,7 +122,8 @@ const DoorLook = (() => {
       show(false);
       for (const url of Object.values(state.urls)) URL.revokeObjectURL(url);
       state.urls = {};
-      state.can = { clips: [], still: "" };
+      DoorFace.forget();
+      state.can = { clips: [], still: "", closeup: null };
       for (const video of $("stage").querySelectorAll("video")) video.removeAttribute("src");
       $("stage-still").removeAttribute("src");
     },

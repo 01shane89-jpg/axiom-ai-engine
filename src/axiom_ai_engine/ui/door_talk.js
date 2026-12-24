@@ -11,7 +11,7 @@ const DoorTalk = (() => {
   const LONGEST_MS = 60000;  // the server takes about a minute and a half
   const PAUSE_MS = 1000;
   const PIECE = 380;
-  const state = { on: false, phase: "off", can: { hear: false, speak: false }, aloud: false, token: 0, turn: 0, talk: null, stream: null, mic: null, detector: null, out: null, source: null, done: null, sounding: false, lock: null };
+  const state = { on: false, phase: "off", can: { hear: false, speak: false }, aloud: false, token: 0, turn: 0, talk: null, stream: null, mic: null, detector: null, out: null, source: null, meter: null, done: null, sounding: false, lock: null };
 
   const says = { opening: "Starting the microphone…", listening: "Listening. Just talk.", hearing: "I hear you…", thinking: "Thinking…", speaking: "Speaking" };
 
@@ -154,7 +154,9 @@ const DoorTalk = (() => {
     await new Promise((resolve) => {
       const source = out.createBufferSource();
       source.buffer = buffer;
-      source.connect(out.destination);
+      state.meter ||= Object.assign(out.createAnalyser(), { fftSize: 1024 });
+      source.connect(state.meter);
+      state.meter.connect(out.destination);
       source.onended = resolve;
       state.source = source; state.done = resolve;
       source.start();
@@ -162,6 +164,16 @@ const DoorTalk = (() => {
       state.sounding = true;
     });
     state.source = state.done = null;
+  }
+
+  // How loud the voice is right now, 0 when nothing is being said.
+  const wave = new Uint8Array(1024);
+  function loudness() {
+    if (!state.source || !state.meter) return 0;
+    state.meter.getByteTimeDomainData(wave);
+    let sum = 0;
+    for (const value of wave) sum += (value - 128) ** 2;
+    return Math.sqrt(sum / wave.length) / 128;
   }
 
   // Code is for reading, not for hearing. The part before it stays the same as more is written.
@@ -264,6 +276,6 @@ const DoorTalk = (() => {
       phase("off");
     },
     mode() { return state.sounding ? "speaking" : ["listening", "hearing"].includes(state.phase) ? "listening" : ""; },
-    voice, quiet, again, end,
+    voice, quiet, again, end, loudness,
   };
 })();
