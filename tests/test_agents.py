@@ -503,3 +503,30 @@ def test_the_same_read_three_times_with_nothing_trimmed_is_still_refused(parts, 
     run = Run("c000000000000")
     _finish(make_team(parts, client, context_size=16384), run)
     assert "not run" in str([event for event in run.events if event.get("type") == "step"][-1].get("summary"))
+
+
+def test_after_trimming_the_model_still_sees_the_request_and_the_steps_it_took(parts, workspace):
+    # Step 4 (task state): file contents may go, the request and the steps taken stay.
+    registry, *_ = parts
+    for name in ("lib", "b", "c", "d", "e", "f"):
+        (workspace / f"{name}.js").write_text("const a = 1;\n" * 300, encoding="utf-8")
+    grant = registry.add(str(workspace), "read")
+    reads = [tool_call("read_file", call_id=str(i), folder_id=grant.id, path=f"{name}.js") for i, name in enumerate(["lib", "b", "c", "d", "e", "f"])]
+    client = ScriptedClient(reads + [answer("done")])
+    run = Run("c000000000000")
+    run.asked = "Fix the totals bug in lib.js"
+    _finish(make_team(parts, client, context_size=4096, max_output_tokens=256), run, "Fix the totals bug in lib.js")
+    last = client.calls[-1]["messages"][-1]
+    assert last["role"] == "user" and "Older tool results were removed" in last["content"]
+    assert "Fix the totals bug in lib.js" in last["content"] and "lib.js" in last["content"].split("Steps you have already taken")[1]
+    # the note goes to that call only, never into the kept history
+    assert not any("Older tool results were removed" in str(item.get("content")) for item in client.calls[-1]["messages"][:-1])
+
+
+def test_a_short_turn_gets_no_task_note(parts, workspace):
+    registry, *_ = parts
+    grant = registry.add(str(workspace), "read")
+    client = ScriptedClient([tool_call("read_file", folder_id=grant.id, path="notes.txt"), answer("done")])
+    run = Run("c000000000000")
+    _finish(make_team(parts, client, context_size=16384), run)
+    assert not any("Older tool results were removed" in json.dumps(call["messages"]) for call in client.calls)
