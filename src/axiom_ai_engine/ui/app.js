@@ -1266,7 +1266,12 @@ async function savePairing(code) {
 $("pairing-save").addEventListener("click", async () => {
   const code = $("pairing-code").value;
   if (!(await saveSettings())) return;
-  if (await savePairing(code || null)) flashSaved();
+  if (!code.trim() && !state.data.other_computer?.code_set) {
+    $("settings-error").textContent = "Type the pairing code first. The helper's window on the other computer shows it.";
+    $("pairing-code").focus();
+    return;
+  }
+  if (await savePairing(code.trim() || null)) flashSaved();
 });
 $("pairing-clear").addEventListener("click", () => savePairing(""));
 $("external-model-load").addEventListener("click", async () => {
@@ -1346,13 +1351,24 @@ $("settings-form").addEventListener("keydown", async (event) => {
   if (field.id === "model-key" || field.id === "remote_model_url" || field.id === "remote_model_name") { $("model-key-save").click(); return; }
   if (await saveSettings()) flashSaved();
 });
+// The main Save takes a typed key or code too. It used to close the window and lose them without a word.
+async function saveTypedCodes() {
+  try {
+    if ($("model-key").value) await api("POST", "/api/model-key", { key: $("model-key").value });
+    $("model-key").value = "";
+    if ($("pairing-code").value.trim()) await api("POST", "/api/pairing-code", { code: $("pairing-code").value });
+    $("pairing-code").value = "";
+    await refresh();
+    return true;
+  } catch (error) { $("settings-error").textContent = error.message; return false; }
+}
 function flashSaved() {
   $("settings-saved").textContent = "Saved.";
   setTimeout(() => { $("settings-saved").textContent = ""; }, 2500);
 }
 $("settings-save").addEventListener("click", async (event) => {
   event.preventDefault();
-  if (await saveSettings()) $("settings-dialog").close();
+  if (await saveSettings() && await saveTypedCodes()) $("settings-dialog").close();
 });
 
 // ---- self-check (see selfcheck.py) ----------------------------------------------------

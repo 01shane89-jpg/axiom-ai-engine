@@ -39,3 +39,10 @@ def test_the_link_check_has_its_own_place_for_the_answer(app):  # noqa: F811
     assert 'id="link-result"' in page and 'id="link-summary"' in page
     # Not the line by the message box: every refresh wipes it and a conversation hides it.
     assert 'checkRemoteNow($("composer-hint")' not in script
+
+
+def test_the_main_save_keeps_a_typed_code(app):  # noqa: F811
+    """It closed Settings and dropped a typed pairing code without a word (24 Dec)."""
+    server, *_ = app
+    script = request(server, "GET", "/app.js")[1].decode()
+    assert 'if (await saveSettings() && await saveTypedCodes()) $("settings-dialog").close();' in script
