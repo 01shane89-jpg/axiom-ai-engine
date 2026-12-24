@@ -84,6 +84,10 @@ button:disabled { opacity: .5; cursor: default; }
 .project-list .side-list .hint { padding: 4px 8px; }
 .engine { display: flex; gap: 8px; align-items: center; flex-shrink: 0; }
 .engine button, .engine .pill { white-space: nowrap; }
+.link-result { position: absolute; top: 100%; right: 12px; z-index: 30; width: min(440px, calc(100% - 24px)); margin-top: 6px; padding: 12px 14px; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 8px 28px rgb(0 0 0 / .28); }
+.link-result p { margin: 0 0 8px; }
+.link-result ul { margin: 0 0 10px; padding-left: 18px; }
+.link-result li { margin: 4px 0; overflow-wrap: anywhere; }
 .pill { font-size: var(--fs-2); padding: 3px 10px; border-radius: 999px; background: var(--panel-2); border: 1px solid var(--line); }
 .pill.ready::before { content: "● "; color: var(--ok); }
 .pill.starting::before { content: "◌ "; color: var(--warn); }

@@ -95,7 +95,12 @@
         <span id="safe-pill" class="pill safe" hidden title="Sam is in kids' safe mode">Safe mode</span>
         <button id="guard-toggle" class="ghost" type="button" hidden>Unlock</button>
         <span id="engine-status" class="pill" role="status">Engine stopped</span>
-        <button id="remote-check" class="ghost" type="button" hidden title="Check the other computer now: cable, model server, model and key">Check Nitro link</button>
+        <button id="remote-check" class="ghost" type="button" hidden title="Check the other computer now: cable, model server, model and key" aria-controls="link-result">Check Nitro link</button>
+        <div id="link-result" class="link-result" role="status" hidden>
+          <p id="link-summary"></p>
+          <ul id="link-steps"></ul>
+          <button id="link-close" class="ghost" type="button">Close</button>
+        </div>
         <button id="engine-toggle" class="primary" type="button">Start engine</button>
       </div>
     </header>

@@ -1096,20 +1096,28 @@ function renderShareStatus() {
   }
   $("share-status").textContent = text;
 }
-async function checkRemoteNow(where) {
+async function checkRemoteNow(where, list) {
   where.textContent = "Checking the other computer…";
+  list.hidden = true;
   try {
     const result = await api("POST", "/api/remote-model/check");
-    where.textContent = result.summary;
-    const list = $("remote-steps");
     list.replaceChildren(...(result.steps || []).map((step) => { const item = document.createElement("li"); item.textContent = `${step.ok ? "OK" : "Problem"}: ${step.detail}`; return item; }));
     list.hidden = !(result.steps || []).length;
     await refresh();
     where.textContent = result.summary;
   } catch (error) { where.textContent = error.message; }
 }
-$("remote-check").addEventListener("click", () => checkRemoteNow($("composer-hint")));
-$("remote-check-settings").addEventListener("click", () => checkRemoteNow($("remote-status")));
+// The answer has its own box under the button: the line by the message box is wiped at every
+// refresh and hidden during a conversation, so there it looked as if nothing happened.
+$("remote-check").addEventListener("click", async (event) => {
+  const button = event.currentTarget;
+  $("link-result").hidden = false;
+  button.disabled = true;
+  try { await checkRemoteNow($("link-summary"), $("link-steps")); } finally { button.disabled = false; }
+});
+$("link-close").addEventListener("click", () => { $("link-result").hidden = true; $("remote-check").focus(); });
+$("link-result").addEventListener("keydown", (event) => { if (event.key === "Escape") $("link-close").click(); });
+$("remote-check-settings").addEventListener("click", () => checkRemoteNow($("remote-status"), $("remote-steps")));
 
 function renderRemoteStatus() {
   const remote = state.data.remote_model || {};
