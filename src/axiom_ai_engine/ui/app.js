@@ -31,33 +31,6 @@ function el(tag, props = {}, ...children) {
   return node;
 }
 
-// Plain text with ``` code blocks shown as code. Nothing is parsed as HTML. "links" holds the
-// addresses that may be pressed: only a course file's own, never one an AI wrote.
-function renderText(text, links) {
-  const box = el("div", { class: "final" });
-  const parts = String(text || "").split(/```[a-zA-Z0-9_+-]*\n?/);
-  parts.forEach((part, index) => {
-    if (!part.trim()) return;
-    if (index % 2 === 1) box.append(el("pre", { text: part.replace(/\n$/, "") }));
-    else part.split(/\n{2,}/).forEach((para) => para.trim() && box.append(inline(para.trim(), links)));
-  });
-  return box;
-}
-
-// **bold** and `code` inside a paragraph, built as elements (never HTML).
-function inline(text, links) {
-  const p = el("p");
-  for (const piece of text.split(/(\*\*[^*]+\*\*|`[^`]+`|\[[^\]\n]+\]\(https:\/\/[^)\s]+\))/)) {
-    if (!piece) continue;
-    const link = links?.size && /^\[([^\]]+)\]\((https:\/\/[^)\s]+)\)$/.exec(piece);
-    if (link && links.has(link[2])) { p.append(el("a", { href: link[2], target: "_blank", rel: "noopener noreferrer", text: link[1] })); continue; }
-    if (piece.startsWith("**") && piece.endsWith("**") && piece.length > 4) p.append(el("strong", { text: piece.slice(2, -2) }));
-    else if (piece.startsWith("`") && piece.endsWith("`") && piece.length > 2) p.append(el("code", { text: piece.slice(1, -1) }));
-    else p.append(document.createTextNode(piece));
-  }
-  return p;
-}
-
 // ---- sidebar ---------------------------------------------------------------------
 async function refresh() {
   state.data = await api("GET", "/api/state");
@@ -154,7 +127,7 @@ function renderSidebar() {
   renderChatHead();
   const folders = $("folder-list");
   folders.replaceChildren();
-  if (!state.data.folders.length) folders.append(el("li", { class: "hint", text: "No folders yet. The AI can only work in folders you add." }));
+  if (!state.data.folders.length) folders.append(el("li", { class: "hint", text: "No folders yet. Press + Add to pick one." }));
   for (const folder of state.data.folders) {
     const indexed = state.data.brain?.folders?.[folder.id];
     const brainText = !state.data.brain?.available ? "" : !indexed || indexed.state === "indexing"
@@ -652,6 +625,20 @@ function aboutLine() {
   return name && full ? `${name} stands for ${full}, the analyst that runs entirely on this computer. ` : "";
 }
 
+// Starts on the empty screen. Each only fills the message box; nothing is sent.
+const STARTERS = [
+  ["Summarize a document", "Summarize this document: "],
+  ["Write a one-page brief", "Write a one-page brief on "],
+  ["Search my notes", "Search my notes for "],
+  ["Find and fix a bug", "Find and fix this bug: "],
+];
+function startWith(words) {
+  const box = $("input");
+  if (!box.value.trim()) { box.value = words; box.dispatchEvent(new Event("input", { bubbles: true })); }
+  box.focus();
+  box.setSelectionRange(box.value.length, box.value.length);
+}
+
 function renderConversation(conversation) {
   const box = $("messages");
   box.replaceChildren();
@@ -659,7 +646,10 @@ function renderConversation(conversation) {
   if (!conversation || !conversation.turns.length) {
     box.append(el("div", { class: "empty" },
       el("h2", { text: assistantName() ? `Hi, I'm ${assistantName()}. What should we work on?` : "What should we work on?" }),
-      el("p", { text: `${aboutLine()}Add a folder on the left, then ask a question, ask for a document, or ask the team to write code. ${assistantName() || "A lead agent"} plans the work and hands jobs to explorer, coder and reviewer helpers. Commands only run after you allow them.` })));
+      ...(state.data?.guard?.locked ? [] : [
+        el("p", { text: `${aboutLine()}Pick a start, or type below. Commands only run after you allow them.` }),
+        el("div", { class: "starters" }, ...STARTERS.map(([label, words]) => el("button", { type: "button", text: label, onclick: () => startWith(words) }))),
+      ])));
     return;
   }
   for (const turn of conversation.turns) {
@@ -755,13 +745,13 @@ class TurnView {
         if (!replay && !$("convo-stage").hidden) showStage(false);
         break;
       case "approval_auto":
-        this.step(el("li", {}, this.agentTag(event.agent), el("span", { text: `Allowed for this chat: ${event.command}` })));
+        this.step(el("li", {}, this.agentTag(event.agent), el("span", { text: `Allowed for this answer: ${event.command}` })));
         break;
       case "approval_answered": {
         const card = this.approvals.querySelector(`[data-approval="${event.approval_id}"]`);
         if (card) {
           card.classList.add("answered");
-          const words = { allow: "Allowed once", allow_session: "Allowed for this chat", deny: "Denied" };
+          const words = { allow: "Allowed once", allow_session: "Allowed for this answer", deny: "Denied" };
           card.querySelector(".actions").replaceChildren(el("span", { text: words[event.decision] || event.decision }));
         }
         break;
@@ -787,7 +777,7 @@ class TurnView {
       case "draft":
         if (replay) break;
         this.live.hidden = false;
-        this.live.textContent = event.text;
+        this.live.replaceChildren(...renderText(event.text).childNodes);
         break;
       case "draft_cleared":
         this.live.hidden = true;
@@ -810,15 +800,15 @@ class TurnView {
     const claude = event.request_kind === "claude";
     const capture = event.request_kind === "capture";
     const warnings = Array.isArray(event.warnings) ? event.warnings : [];
-    // Risky scans (those that carry a strong warning) aren't offered "allow for this chat":
+    // Risky scans (those that carry a strong warning) aren't offered "allow for this answer":
     // the person is asked fresh each time. A message to Claude is never carried over either.
     const risky = warnings.some((text) => /CAN KNOCK|password|lock accounts|probe for weaknesses|internet/i.test(text));
     const primaryText = claude ? "Send to Claude" : scan ? "Allow this scan" : capture ? "Allow this recording" : "Allow once";
     const buttons = [el("button", { class: "primary", type: "button", text: primaryText, onclick: () => decide("allow") })];
-    if (!claude && !(scan && risky) && !["desktop", "file", "capture"].includes(event.request_kind)) buttons.push(el("button", { type: "button", text: "Allow for this chat", onclick: () => decide("allow_session") }));
+    if (!claude && !(scan && risky) && !["desktop", "file", "capture"].includes(event.request_kind)) buttons.push(el("button", { type: "button", text: "Allow for this answer", title: "The same command runs again without asking until this answer is done", onclick: () => decide("allow_session") }));
     buttons.push(el("button", { class: "danger", type: "button", text: claude ? "Don't send" : "Deny", onclick: () => decide("deny") }));
     const actions = replay ? el("div", { class: "actions" }, el("span", { text: "Expired" })) : el("div", { class: "actions" }, ...buttons);
-    const name = `${event.agent.charAt(0).toUpperCase()}${event.agent.slice(1)}`;
+    const name = event.agent === "lead" && assistantName() ? assistantName() : `${event.agent.charAt(0).toUpperCase()}${event.agent.slice(1)}`;
     let heading;
     if (claude) heading = `${assistantName() || "The assistant"} wants to send this to Claude, exactly as written`;
     else if (event.request_kind === "desktop") heading = `OK to do this in ${event.folder}?`;
@@ -839,7 +829,7 @@ class TurnView {
   async finish(text, replay = false) {
     this.thinking.remove();
     this.live.remove();
-    if (text) this.root.append(renderText(text, this.links));
+    if (text) this.root.append(renderText(text, this.links), el("div", { class: "answer-tools" }, copyButton(() => text, "Copy this answer")));
     this.root.append(this.after);
     if (this.after.childElementCount) showStep(this);
     if (!this.runId) return;
@@ -889,6 +879,12 @@ async function follow(runId) {
     setTimeout(revealAnswers, 30000);  // never hide an answer for long
   }
   $("messages").append(view.root);
+  // Keep the newest words in view, but not while you have scrolled up to read something.
+  const list = $("messages");
+  const toEnd = () => { list.scrollTop = list.scrollHeight; };
+  const atEnd = () => list.scrollHeight - list.scrollTop - list.clientHeight < 80;
+  let following = true;
+  toEnd();
   setBusy(true);
   let final = "";
   // When the answer is to be spoken (conversation mode, or voice replies on for typed
@@ -912,6 +908,7 @@ async function follow(runId) {
   try {
     for (;;) {
       const result = await api("GET", `/api/runs/${runId}/events?after=${state.after}&wait=20`);
+      following = atEnd();
       for (const event of result.events) {
         state.after = event.seq;
         if (event.type === "final") final = event.text;
@@ -920,14 +917,16 @@ async function follow(runId) {
         if (event.type === "draft_cleared") { draft = ""; said = 0; }
         view.add(event);
       }
-      $("messages").scrollTop = $("messages").scrollHeight;
+      if (following) toEnd();
       if (result.done && !result.events.some((event) => event.type !== "done")) break;
       if (result.done) continue;
     }
   } catch (error) {
     view.add({ type: "error", text: error.message });
   }
+  following = atEnd();
   await view.finish(final);
+  if (following && !view.after.childElementCount) toEnd();
   if (final) AxiomAvatar.react("pleased");
   setBusy(false);
   state.runId = null;
@@ -1037,6 +1036,20 @@ async function pollJobs() {
 
 // ---- settings ------------------------------------------------------------------
 const NUMBER_FIELDS = ["context_size", "gpu_layers", "cpu_moe_layers", "parallel_agents", "max_steps_per_turn", "temperature", "max_output_tokens"];
+
+// Settings shows one group of cards at a time; each card names its group in data-tab. Save
+// still saves every group. A card without a group shows under "Other" rather than nowhere.
+const SETTINGS_TABS = ["Assistant", "Chat model", "Voice", "Avatar", "Computer and network", "People", "Rules and checks", "Other"];
+const settingsCards = [...document.querySelectorAll("#settings-panes > .card")];
+const cardTab = (card) => (SETTINGS_TABS.includes(card.dataset.tab) ? card.dataset.tab : "Other");
+function showSettingsTab(name) {
+  for (const card of settingsCards) card.classList.toggle("off", cardTab(card) !== name);
+  for (const button of $("settings-nav").children) button.setAttribute("aria-pressed", String(button.textContent === name));
+  $("settings-panes").scrollTop = 0;
+}
+$("settings-nav").append(...SETTINGS_TABS.filter((name) => settingsCards.some((card) => cardTab(card) === name))
+  .map((name) => el("button", { type: "button", text: name, onclick: () => showSettingsTab(name) })));
+showSettingsTab("Assistant");
 
 function fillSettings() {
   const settings = state.data.settings;
@@ -1572,6 +1585,7 @@ $("open-activity").addEventListener("click", async () => {
   const { entries } = await api("GET", "/api/audit");
   const list = $("activity-list");
   list.replaceChildren();
+  if (!entries.length) list.append(el("li", { class: "hint", text: "Nothing yet. Steps show here as the work happens." }));
   for (const entry of entries.reverse()) {
     const bits = [entry.time.slice(0, 19).replace("T", " "), entry.event, entry.agent, entry.tool, entry.path, entry.command, entry.decision, entry.ok === false ? "FAILED" : ""];
     list.append(el("li", { text: bits.filter(Boolean).join(" · ") }));
@@ -2492,7 +2506,7 @@ try { setListClosed(localStorage.getItem("axiom-list-closed") === "1"); } catch 
 $("rail-sam").addEventListener("click", () => {
   if (document.body.classList.contains("sam-on")) $("sam-hide").click();
   else if (!$("sam-show").hidden) $("sam-show").click();
-  else showToast("Sam's live face is off. Turn it on in Settings, under Avatar.", "Open Settings", () => $("open-settings").click());
+  else showToast("Sam's live face is off. Turn it on in Settings, under Avatar.", "Open Settings", () => { showSettingsTab("Avatar"); $("open-settings").click(); });
 });
 
 // Search finds chats by title, including archived ones, and shows them in one list.

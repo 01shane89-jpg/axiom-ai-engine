@@ -1,7 +1,7 @@
 """Run commands in a code-mode folder, only after the person allows each one.
 
 The app never runs a command on its own say-so. The agent asks; the person sees the
-exact command and the folder, and picks Allow once, Allow for this chat (same exact
+exact command and the folder, and picks Allow once, Allow for this answer (same exact
 command), or Deny. No answer within the wait time counts as Deny.
 """
 

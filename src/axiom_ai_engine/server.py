@@ -67,6 +67,7 @@ MAX_BODY_BYTES = 2 * 1024 * 1024
 STATIC_FILES = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/richtext.js": ("richtext.js", "text/javascript; charset=utf-8"),
     "/vad.js": ("vad.js", "text/javascript; charset=utf-8"),
     "/avatar.js": ("avatar.js", "text/javascript; charset=utf-8"),
     "/claude.js": ("claude.js", "text/javascript; charset=utf-8"),
