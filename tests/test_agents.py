@@ -16,7 +16,7 @@ def _finish(team, run, text="go"):
 def test_no_folders_means_no_file_tools(parts):
     registry, *_ = parts
     names = [tool["function"]["name"] for tool in tools_for("lead", registry.list())]
-    assert names == ["remember", "update_tasks"]
+    assert names == ["remember", "update_tasks", "calculate"]
 
 
 def test_tools_follow_folder_modes(parts, workspace):
