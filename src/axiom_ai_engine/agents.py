@@ -505,6 +505,40 @@ def _token_chars(text: str) -> int:
     return len(text) + int(other * 2.5)
 
 
+def _why(summary: str) -> str:
+    """A failed step's reason, short and without quoted file text: what was in quotes or code marks is dropped."""
+    text = re.sub(r"(\"[^\"]*\"|'[^']*'|`[^`]*`|“[^”]*”)", "…", str(summary))
+    text = text.split(". ")[0]
+    return text[:120]
+
+
+def turn_record(run: "Run", max_steps: int) -> dict[str, Any]:
+    """Sam's flight record for one turn: what she did and how it ended, never what anything said.
+
+    Tool names, counts, failed steps' reasons (quoted text dropped), memory trims and outcome. The
+    model's own counts and timings are in the model_call records with the same run_id."""
+    steps = [event for event in run.events if event.get("type") == "step"]
+    tools: dict[str, int] = {}
+    for event in steps:
+        tools[str(event.get("tool"))] = tools.get(str(event.get("tool")), 0) + 1
+    failed = [{"tool": event.get("tool"), "why": _why(event.get("summary", ""))} for event in steps if event.get("ok") is False]
+    final = run.final or ""
+    if run.stop.is_set():
+        outcome = "stopped"
+    elif final.startswith("I couldn't reach the model"):
+        outcome = "model_error"
+    elif run.__dict__.get("repeat_blocks") and max(run.__dict__["repeat_blocks"].values()) >= REPEAT_STOP:
+        outcome = "stuck"
+    elif len(steps) >= max_steps:
+        outcome = "step_limit"
+    else:
+        outcome = "answered"
+    started = next((event.get("time") for event in run.events), None)
+    return {"run_id": run.id, "outcome": outcome, "steps": len(steps), "tools": tools, "failed_steps": failed[:20],
+            "first_failure": failed[0] if failed else None, "trims": run.__dict__.get("trims", 0),
+            "overflow_retries": run.__dict__.get("overflow_retries", 0), "started": started}
+
+
 def _leaves_home(tool: str) -> bool:
     return tool == "message_claude" or tool.startswith(TOOL_PREFIX)
 
@@ -762,7 +796,10 @@ class AgentTeam:
         while (_step := _step + 1) < limit:
             if run.stop.is_set():
                 return "Stopped by the person."
-            if self._trim(messages) and agent == "lead" and not run.__dict__.get("history_note"):
+            dropped = self._trim(messages)
+            if dropped:
+                run.__dict__["trims"] = run.__dict__.get("trims", 0) + 1
+            if dropped and agent == "lead" and not run.__dict__.get("history_note"):
                 run.__dict__["history_note"] = True
                 run.emit("note", agent=agent, text="The start of this chat no longer fits in the model's memory, so the oldest messages were left out. Remembered facts are always kept.")
             run.emit("thinking", agent=agent)
