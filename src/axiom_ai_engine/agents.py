@@ -501,6 +501,26 @@ def _removed_results(messages: list[dict[str, Any]]) -> int:
     return sum(1 for item in messages if item.get("role") == "tool" and item.get("content") == REMOVED_RESULT)
 
 
+WORK_NOTE_CHARS = 4000  # room kept for the task note below, once results start being removed
+
+
+def work_note(run: "Run", agent: str) -> str:
+    """The part of the task that must survive trimming, rebuilt from what happened, not from memory.
+
+    Once old tool results are removed, the model forgets what it already read, changed and tested,
+    and starts again (on the bench: up to 49 reads of the same files). This note keeps the person's
+    request word for word and a line per step taken this turn (its own summary, failed ones marked),
+    so the disposable part (file contents, old results) can go while the protected part stays."""
+    steps = [event for event in run.events if event.get("type") == "step" and event.get("agent") == agent]
+    lines = [("FAILED: " if event.get("ok") is False else "") + _short(str(event.get("summary") or event.get("tool")), 160) for event in steps]
+    shown = lines[-30:]
+    body = "\n".join(f"- {line}" for line in shown)
+    if len(lines) > len(shown):
+        body = f"- ({len(lines) - len(shown)} earlier steps not listed)\n" + body
+    note = WORK_NOTE.format(asked=_short(run.asked or "", 1200), steps=body or "- (none yet)")
+    return note[:WORK_NOTE_CHARS]
+
+
 def _leaves_home(tool: str) -> bool:
     return tool == "message_claude" or tool.startswith(TOOL_PREFIX)
 
@@ -767,7 +787,10 @@ class AgentTeam:
             if run.stop.is_set():
                 return "Stopped by the person."
             removed = _removed_results(messages)
-            dropped = self._trim(messages, tool_chars, run.__dict__.get("token_scale", 1.0))
+            keep_note = bool(removed or run.__dict__.get("trims"))
+            dropped = self._trim(messages, tool_chars + (WORK_NOTE_CHARS if keep_note else 0), run.__dict__.get("token_scale", 1.0))
+            if dropped:
+                run.__dict__["trims"] = run.__dict__.get("trims", 0) + 1
             if dropped or _removed_results(messages) != removed:
                 # Trimming took away results the model had; reading them again is not a loop.
                 # (On the bench, trimming said "run the tool again" and the repeat guard then refused it.)
@@ -789,6 +812,10 @@ class AgentTeam:
             stuck = run.__dict__.get("repeat_blocks", {}).get(agent, 0) >= REPEAT_STOP
             last = (limit > 1 and left == 1) or stuck
             note = STUCK_NOTE if stuck else LAST_STEP_NOTE if last else (STEPS_LEFT_NOTE.format(left=left) if limit >= 8 and left <= 4 else "")
+            took_steps = any(event.get("type") == "step" and event.get("agent") == agent for event in run.events)
+            if role == "lead" and took_steps and (_removed_results(messages) or run.__dict__.get("trims")):
+                # Something was taken out of its memory: put the protected part back, at the end, for this call only.
+                note = (work_note(run, agent) + ("\n\n" + note if note else ""))
             asked = messages + [{"role": "user", "content": note}] if note else messages
 
             def call(step_tools: list[dict[str, Any]], **how: bool) -> dict[str, Any]:
@@ -1385,6 +1412,14 @@ STEPS_LEFT_NOTE = (
 )
 
 REPEAT_STOP = 3
+
+WORK_NOTE = (
+    "(Older tool results were removed to fit the model's memory. What you must not lose:\n"
+    "The person asked: {asked}\n"
+    "Steps you have already taken this message, oldest first:\n{steps}\n"
+    "Don't repeat a step that already worked unless something changed since. Read only the part you still need, "
+    "with start_line. When the request is done and checked, answer.)"
+)
 
 STUCK_NOTE = (
     "(You have repeated the same step several times without anything changing, so you are stuck and the tools "
