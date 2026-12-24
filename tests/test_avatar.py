@@ -221,6 +221,9 @@ def test_working_moves_and_tap_points(app, tmp_path):  # noqa: F811
     assert "pickWork()" in script and "clipTaps(box, ratio)" in script
     # The move with two raised fists stays out of the rotation.
     assert 'const WORK = ["work", "work2", "work4"];' in script
+    # Clips finishing their load start again from rest, even if one is already playing.
+    loaded = script[script.index("async function setClips"):script.index("const WORK = [")]
+    assert loaded.count("stillFigure();") == 2 and loaded.index("await loadMouths()") > loaded.rindex("stillFigure();")
     # Digits behind her are cut out by her outline before the front ones are drawn.
     assert script.index('"destination-out"') < script.index("front.forEach(put)")
     # A clip being replaced stays solid under the new one, so she doesn't dim at the change.
