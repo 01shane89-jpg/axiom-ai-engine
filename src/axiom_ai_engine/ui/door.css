@@ -3,20 +3,20 @@
 @font-face { font-family: "IBM Plex Mono"; font-weight: 400; font-display: swap; src: url(/plex-mono.woff2) format("woff2"); }
 :root {
   --paper: #DEE3E9; --surface: #F1F4F7; --surface2: #E7EBF0; --ink: #141B23; --muted: #56626F; --line: #C5CED8;
-  --accent: #1D5A86; --on-accent: #FFFFFF; --bad: #B3261E; --warn: #8A5A00; --warn-soft: #F6EBD3;
+  --accent: #1D5A86; --on-accent: #FFFFFF; --bad: #B3261E; --warn: #8A5A00; --warn-soft: #F6EBD3; --ok: #2E6B3A;
   color-scheme: light dark;
 }
 @media (prefers-color-scheme: dark) {
   :root {
     --paper: #1A1F26; --surface: #232932; --surface2: #2B323C; --ink: #EEF2F6; --muted: #A8B2BE; --line: #3B444F;
-    --accent: #7CC3EE; --on-accent: #0B1620; --bad: #FF8F78; --warn: #EDB863; --warn-soft: #3A3020;
+    --accent: #7CC3EE; --on-accent: #0B1620; --bad: #FF8F78; --warn: #EDB863; --warn-soft: #3A3020; --ok: #7FCB8E;
   }
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 html, body { margin: 0; height: 100%; }
 body { background: var(--paper); color: var(--ink); font: 16px/1.5 "IBM Plex Sans", system-ui, sans-serif; -webkit-text-size-adjust: 100%; }
-button, input, textarea { font: inherit; color: inherit; }  /* 16px or more, or an iPhone zooms in on every tap */
+button, input, textarea, select { font: inherit; color: inherit; }  /* 16px or more, or an iPhone zooms in on every tap */
 button { min-height: 44px; padding: 8px 16px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface2); cursor: pointer; }
 button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
 button.plain { background: none; border: 0; color: var(--accent); padding: 8px; }
@@ -80,6 +80,46 @@ button:disabled { opacity: .55; cursor: default; }
 .talk-bar { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-top: 1px solid var(--line); background: var(--surface); }
 .talk-bar span { flex: 1; min-width: 0; font-weight: 600; }
 
+/* The room with Claude and ChatGPT (door_room.js), the owner's only. */
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.room-link { display: flex; justify-content: space-between; margin: 0 16px 10px; text-align: left; }
+.room { display: none; flex-direction: column; min-height: 0; min-width: 0; padding-right: env(safe-area-inset-right); }
+body[data-view="room"] .room { display: flex; }
+body[data-view="room"] .chat { display: none; }
+.room select { min-height: 44px; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface2); }
+.room header { display: flex; align-items: center; gap: 6px; padding: calc(8px + env(safe-area-inset-top)) 12px 8px; background: var(--surface); }
+.room header select { flex: 1; min-width: 0; text-overflow: ellipsis; font-weight: 600; }
+.room header button { flex: none; }
+#room-back { display: none; }
+.room-leaves { margin: 0; padding: 7px 14px; font-size: 14px; line-height: 1.4; color: var(--muted); border-bottom: 1px solid var(--line); }
+.room-leaves.out { background: var(--warn-soft); color: var(--ink); }
+.room-msg { border-left: 3px solid var(--line); padding-left: 12px; }
+.room-msg[data-seat="sam"] { border-color: var(--accent); }
+.room-msg[data-seat="claude"] { border-color: var(--warn); }
+.room-msg[data-seat="chatgpt"] { border-color: var(--ok); }
+.room-by { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; margin: 0 0 4px; }
+.room-by span, .room .small { color: var(--muted); font-size: 13px; }
+.room-more { border-top: 1px solid var(--line); background: var(--surface); max-height: 45dvh; overflow-y: auto; }
+.room-more summary { min-height: 44px; padding: 11px 14px; cursor: pointer; font-size: 14px; color: var(--accent); }
+.room-more > button { margin: 0 14px 12px; }
+.room-more ul { list-style: none; margin: 0; padding: 0 14px; }
+.room-more li { display: flex; align-items: center; gap: 8px; padding-bottom: 8px; }
+.room-more li > div { flex: 1; min-width: 0; overflow-wrap: anywhere; line-height: 1.35; }
+.room-more li button { flex: none; }
+.room-model { padding: 0 14px 12px; }
+.room-model > div { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 8px; margin-top: 4px; }
+.room-model select { width: 100%; }
+#room-error { padding: 0 14px 8px; background: var(--surface); }
+#room-error:empty { display: none; }
+#room-form { border-top: 1px solid var(--line); background: var(--surface); padding: 8px 12px max(10px, env(safe-area-inset-bottom)); }
+.room-who { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.room-who fieldset { display: flex; flex: 1; flex-wrap: wrap; gap: 0 14px; border: 0; margin: 0; padding: 0; min-width: 0; }
+.room-who fieldset label { display: flex; align-items: center; gap: 6px; min-height: 44px; }
+.room-who fieldset label:has(:disabled) { color: var(--muted); }
+.room-who input { width: 20px; height: 20px; margin: 0; accent-color: var(--accent); }
+.room-write { display: flex; gap: 8px; align-items: flex-end; }
+#room-text { flex: 1; min-width: 0; min-height: 44px; max-height: 30dvh; resize: none; padding: 9px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--paper); }
+
 /* How she looks: her own clips on their own dark ground, in both light and dark. */
 .see { flex: none; padding: 4px; line-height: 0; border-radius: 50%; }
 .see:disabled { opacity: 1; }
@@ -98,6 +138,6 @@ button:disabled { opacity: .55; cursor: default; }
   body:has(#text:focus) .stage, body:has(.ask .primary) .stage { height: 0; }
   .app { grid-template-columns: minmax(0, 1fr); }
   .list { border-right: 0; }
-  body[data-view="list"] .chat, body[data-view="chat"] .list { display: none; }
-  #back { display: block; }
+  body[data-view="list"] .chat, body[data-view="chat"] .list, body[data-view="room"] .list { display: none; }
+  #back, #room-back { display: block; }
 }
