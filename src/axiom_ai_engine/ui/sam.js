@@ -629,7 +629,7 @@ const AxiomSam = (() => {
     pickClip();
   }
   // While she looks something up or works with a tool (and isn't speaking yet), she works
-  // at a holographic screen of her own ("work" clips), standing; it ends when she speaks.
+  // at a holographic screen of her own ("work" clips), standing; when she speaks, the move she is in is her last.
   // Up to three working moves (work, work2, work4): each plays once and the next is picked
   // at random, not the same one twice in a row when there is a choice. "work3" is left out:
   // her two raised fists look like paws, not like working.
@@ -656,7 +656,7 @@ const AxiomSam = (() => {
     view.clip = name; view.file = file;
     const [a, b] = document.querySelectorAll("video[data-sam-clip]");
     const next = a.classList.contains("on") ? b : a, last = next === a ? b : a;
-    if (working) loop = false;  // one move, then the next (or back to rest once she stops)
+    if (working) loop = false;  // one move, then the next (or back to rest once she stops, when the move is over)
     next.onended = loop ? null : working
       ? () => { if (next.classList.contains("on") && view.clip === "work") { if (restName() === "work") show("work", false); else { scheduleShift(); show(restName(), true); } } }
       : () => { view.once = ""; view.gestureEnded = performance.now(); scheduleShift(); show(restName(), true); };
@@ -683,18 +683,24 @@ const AxiomSam = (() => {
     }).catch(failed);
     return true;
   }
+  // A working move is on screen and not over yet. Fading out of it halfway would show two
+  // sets of arms, so it is left to finish: every clip starts and ends close to her resting pose.
+  function midWork() {
+    const video = view.clip === "work" ? clipShown() : null;
+    return Boolean(video && !video.paused && !video.ended);
+  }
   function pickClip() {
     if(useSeated()){if(view.clip)stillFigure();return;}
     const figure = document.querySelector(".sam-figure");
     if (!view.body) { if (view.clip || figure?.classList.contains("clips")) stillFigure(); return; }
-    if (view.once) return;  // a gesture or shift is playing; it returns to rest itself
+    if (view.once || midWork()) return;  // a gesture, shift or working move is playing; it returns to rest itself
     if (view.clip !== restName() && (restName() === "work" || view.clips[restName()] || view.clip)) { scheduleShift(); show(restName(), true); }
 
   }
   // One gesture, called when its words are about to be said (moves.js); "" = an answer has started.
   function gesture(name) {
-    if (view.body && view.clip === "work") pickClip();  // the answer has started: stop working
-    if (!view.body || view.pose !== "stand" || view.once || !name) return;
+    if (view.body && view.clip === "work") pickClip();  // the answer has started: stop working (after this move)
+    if (!view.body || view.pose !== "stand" || view.once || midWork() || !name) return;
     if (performance.now() - (view.gestureEnded || 0) < GESTURE_GAP) return;
     // Without its own clip, a list is explained with the hands; explaining falls back to talking.
     const wanted = name === "count" && !view.clips.count ? "explain" : name;
@@ -1018,7 +1024,8 @@ function makeSortingScene(image,create,gaze){
   function drawCluster(now) {
     const canvas = document.querySelector("canvas[data-sam-work]");
     if (!canvas) return;
-    const on = view.body && workingNow() && !document.body.classList.contains("sam-speaking") && !document.hidden;
+    // The digits stay until her last working move is over, so her hands never work on nothing.
+    const on = view.body && !document.hidden && (midWork() || (workingNow() && !document.body.classList.contains("sam-speaking")));
     if(drawSeat(now,canvas,on))return;
     clusterAlpha = Math.max(0, Math.min(1, clusterAlpha + (on ? 0.08 : -0.12)));
     if (clusterAlpha === 0) { if (!canvas.hidden) { canvas.hidden = true; canvas.width = canvas.height = 0; ripples = []; cloud.stage = cloud.chin = cloud.spot = null; cloud.pull = 0; } return; }
