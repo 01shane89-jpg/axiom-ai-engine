@@ -37,6 +37,8 @@ class DoorServer(ThreadingHTTPServer):
     daemon_threads = True
     # On Windows "reuse" would let another program take over the same port.
     allow_reuse_address = sys.platform != "win32"
+    # Tailscale passes on all of a page's requests together. Python's own waiting line is 5, and Windows turns the rest away.
+    request_queue_size = 64
 
 
 def one(headers: Message, name: str) -> str:
