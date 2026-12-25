@@ -273,7 +273,7 @@ def test_nothing_from_the_app_window_is_reachable(house):
             path = re.sub(r"\(\?P<\w+>([a-z])?[^)]*\)", lambda match: f"{match[1] or 'x'}000000000000", path).replace("\\\\", "")
             status, _ = phone.call(method, path, {}, **{"X-Axiom-Token": server.token})
             assert status == 404, (method, path)
-    assert len(ROUTES) == 21  # a new route here is a new thing people can reach: think, then change this
+    assert len(ROUTES) == 23  # a new route here is a new thing people can reach: think, then change this
 
 
 def test_member_cannot_answer_an_approval(house, workspace):
@@ -416,7 +416,7 @@ def test_a_member_a_stranger_and_another_page_get_no_room(house, room):
     room_id = owner.call("POST", "/api/rooms")[1]["id"]
     nobody = Phone(services, OWNER)  # the owner's phone, not signed in
     routes = [(method, pattern.pattern.strip("^$").replace("(?P<room>m[0-9a-f]{12})", room_id)) for method, pattern, name in ROUTES if name in OWNER_ONLY]
-    assert len(routes) == 8 and any(room_id in path for _, path in routes)
+    assert len(routes) == 10 and any(room_id in path for _, path in routes)
     for method, path in routes:
         kind = {"Content-Type": "application/octet-stream"} if path.endswith("/documents") else {}
         assert member.call(method, path, {}, **kind) == (404, {"error": "Not found."}), path
@@ -424,6 +424,26 @@ def test_a_member_a_stranger_and_another_page_get_no_room(house, room):
         if method != "GET":
             assert owner.call(method, path, {}, **kind, Origin="https://elsewhere.example")[0] == 403, path
     assert not room.get(room_id)["messages"] and len(room.list()) == 1
+
+
+def test_the_owner_keeps_a_proposal_from_the_phone(house, room):
+    _, services, _, owner, member = house
+    room.plan.start.write_text("# Model\n\n## Tried\n\n- Nothing.\n", encoding="utf-8")
+    room.seats["claude"].say = "Yes.\nPROPOSE: Note the check\nSECTION: Tried\nOLD: - Nothing.\nNEW: - A finish check.\nWHY: build/runs.md, line 2\nEND"
+    path = f"/api/rooms/{owner.call('POST', '/api/rooms')[1]['id']}"
+    owner.call("POST", f"{path}/messages", {"text": "Ideas?", "seats": ["claude"], "rounds": 1})
+    page = until_quiet(owner, path.rsplit("/", 1)[1])
+    item = page["messages"][1]["proposals"][0]
+    assert page["messages"][1]["text"] == "Yes." and item["state"] == "waiting"
+    assert owner.call("POST", f"{path}/proposals", {"proposal": item["id"], "keep": "yes"})[0] == 400
+    assert member.call("POST", f"{path}/proposals", {"proposal": item["id"], "keep": True})[0] == 404
+    assert "Nothing." in owner.call("GET", "/api/rooms/plan")[1]["text"]
+    status, page = owner.call("POST", f"{path}/proposals?after=1", {"proposal": item["id"], "keep": True})
+    assert status == 200 and [message["proposals"][0]["state"] for message in page["messages"]] == ["kept"]
+    assert "- A finish check." in owner.call("GET", "/api/rooms/plan")[1]["text"]
+    services.guard.turn_on("48215739")
+    services.guard.lock()
+    assert owner.call("GET", "/api/rooms/plan")[0] == 423
 
 
 def test_an_outside_seat_is_switched_on_at_the_computer_only(house, room):

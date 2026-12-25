@@ -93,11 +93,24 @@ body[data-view="room"] .chat { display: none; }
 #room-back { display: none; }
 .room-leaves { margin: 0; padding: 7px 14px; font-size: 14px; line-height: 1.4; color: var(--muted); border-bottom: 1px solid var(--line); }
 .room-leaves.out { background: var(--warn-soft); color: var(--ink); }
-.room-msg { border-left: 3px solid var(--line); padding-left: 12px; }
-.room-msg[data-seat="sam"] { border-color: var(--accent); }
-.room-msg[data-seat="claude"] { border-color: var(--warn); }
-.room-msg[data-seat="chatgpt"] { border-color: var(--ok); }
-.room-by { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; margin: 0 0 4px; }
+/* Each speaker has a color, a letter and a name. The name stays in view while a long answer scrolls. */
+.room-msg, .room-busy { --who: var(--muted); }
+.room [data-seat="sam"] { --who: var(--accent); }
+.room [data-seat="claude"] { --who: var(--warn); }
+.room [data-seat="chatgpt"] { --who: var(--ok); }
+.room-msg { --tint: color-mix(in srgb, var(--who) 10%, var(--surface)); background: var(--tint); border: 1px solid var(--line); border-left: 5px solid var(--who); border-radius: 12px; padding: 0 12px 10px; }
+.messages > .room-msg.own { width: fit-content; max-width: 88%; margin-right: 0; border-left-width: 1px; border-right: 5px solid var(--who); }
+.room-by { position: sticky; top: -16px; z-index: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; margin: 0; padding: 8px 0 6px; background: var(--tint); }
+.room-by strong { color: var(--who); font-size: 17px; }
+.room-by .room-badge, .room-busy .room-badge { display: inline-grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; background: var(--who); color: var(--paper); font-size: 16px; font-weight: 600; flex: none; }
+.room-busy { display: flex; align-items: center; gap: 8px; }
+.room-proposal { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin: 10px 0; }
+.room-proposal p { margin: 0 0 6px; }
+.room-proposal pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; margin: 0 0 6px; padding: 6px 10px; border-left: 3px solid var(--ok); background: var(--surface2); }
+.room-proposal pre.old { border-color: var(--bad); }
+.room-proposal input { width: 100%; min-height: 44px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--paper); }
+.room-decide { display: flex; gap: 8px; margin-top: 8px; }
+.room-plan > div { padding: 0 14px 12px; overflow-wrap: anywhere; }
 .room-by span, .room .small { color: var(--muted); font-size: 13px; }
 .room-more { border-top: 1px solid var(--line); background: var(--surface); max-height: 45dvh; overflow-y: auto; }
 .room-more summary { min-height: 44px; padding: 11px 14px; cursor: pointer; font-size: 14px; color: var(--accent); }

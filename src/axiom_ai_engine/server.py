@@ -1533,6 +1533,21 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
         services.room.stop()
         return services.room.status()
 
+    # Keeping or rejecting a proposal is the owner's: only this window and the owner's phone get here.
+    @route("GET", "/api/room/plan")
+    def room_plan(body: dict, query: dict) -> Any:
+        return services.room.view_plan()
+
+    @route("POST", "/api/room/plan")
+    def room_plan_edit(body: dict, query: dict) -> Any:
+        return services.room.edit_plan(str(body.get("text") or ""), str(body.get("version") or ""))
+
+    @route("POST", "/api/room/(?P<room_id>m[0-9a-f]{12})/proposal")
+    def room_proposal(body: dict, query: dict, room_id: str) -> Any:
+        if not isinstance(body.get("keep"), bool):
+            raise ApiError(400, "Keep it or reject it.")
+        return services.room.view(services.room.decide(room_id, str(body.get("proposal") or ""), body["keep"], str(body.get("reason") or "")))
+
     @route("POST", "/api/room/new")
     def room_new(body: dict, query: dict) -> Any:
         return services.room.view(services.room.create())

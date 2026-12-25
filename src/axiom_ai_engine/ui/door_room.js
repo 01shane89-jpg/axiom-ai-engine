@@ -28,6 +28,32 @@ const DoorRoom = (() => {
     return item.sam_reads < 100 ? `${name()} reads only the first ${item.sam_reads}%.` : `${name()} reads all of it.`;
   }
 
+  // Who speaks: a letter, the name and a color, so it never hangs on the color alone.
+  const badge = (who) => el("span", { class: "room-badge", "aria-hidden": "true", text: who === "ChatGPT" ? "G" : who.slice(0, 1).toUpperCase() });
+
+  // A change someone proposed to the development model. Only these two buttons can decide it.
+  function proposal(item, index) {
+    const card = el("section", { class: "room-proposal", "aria-label": `Proposed change: ${item.title}` },
+      el("p", {}, el("strong", { text: `Proposed change: ${item.title}` })), el("p", { class: "small", text: `Section: ${item.section}` }),
+      item.old ? el("pre", { class: "old", text: `Old: ${item.old}` }) : null, el("pre", { text: `${item.old ? "New" : "Add"}: ${item.new}` }), el("p", { text: `Why: ${item.why}` }));
+    if (item.state === "kept" || item.state === "rejected") {
+      card.append(el("p", { class: "small", text: item.state === "kept" ? "You kept this. It is in the development model." : "You rejected this. They can see that you did." }));
+      return card;
+    }
+    const reason = el("input", { type: "text", maxlength: "500", placeholder: "Reason (optional)", "aria-label": "Reason, which they will read" });
+    const id = room.id;
+    const decide = (keep) => act(async () => {
+      const got = await api("POST", `/api/rooms/${id}/proposals?after=${index}`, { proposal: item.id, keep, reason: reason.value });
+      if (room.id !== id) return;
+      take(got);
+      [...$("room-messages").querySelectorAll("[data-message]")].slice(index).forEach((row) => row.remove());
+    });
+    if (item.problem) card.append(el("p", { class: "error", text: `It can't be added as written: ${item.problem}` }));
+    card.append(reason, el("div", { class: "room-decide" }, item.problem ? null : el("button", { type: "button", class: "primary", text: "Keep", onclick: () => decide(true) }),
+      el("button", { type: "button", text: "Reject", onclick: () => decide(false) })));
+    return card;
+  }
+
   function drawMessages(force) {
     const box = $("room-messages");
     const near = force || box.scrollHeight - box.scrollTop - box.clientHeight < 160;
@@ -36,15 +62,20 @@ const DoorRoom = (() => {
     box.dataset.room = room.id;
     box.querySelectorAll(".doing").forEach((old) => old.remove());
     for (const message of room.messages.slice(box.querySelectorAll("[data-message]").length)) {
-      const row = message.seat ? el("article", { class: "room-msg", "data-seat": message.seat },
-        el("p", { class: "room-by" }, el("strong", { text: message.from }), el("span", { text: [when(message.at), message.model].filter(Boolean).join(" · ") })),
+      const who = message.seat ? message.from : "You";
+      const row = el("article", { class: `room-msg${message.seat ? "" : " own"}`, "data-seat": message.seat || "owner" },
+        el("p", { class: "room-by" }, badge(who), el("strong", { text: who }), el("span", { text: [when(message.at), message.model].filter(Boolean).join(" · ") })),
         message.error ? el("p", { class: "error", text: message.text }) : answer(message.text),
+        ...(message.proposals || []).map((item) => proposal(item, room.messages.indexOf(message))),
         message.opened?.length ? el("p", { class: "small", text: `Opened: ${message.opened.join("; ")}` }) : null,
-        message.cut ? el("p", { class: "small", text: `${message.from} could only take in part of the room. The newest messages came first.` }) : null) : mine(message.text);
+        message.cut ? el("p", { class: "small", text: `${message.from} could only take in part of the room. The newest messages came first.` }) : null);
       row.dataset.message = "";
       box.append(row);
     }
-    if (room.working?.room === room.id) box.append(el("p", { class: "doing", role: "status", text: `${room.seats.find((seat) => seat.id === room.working.seat)?.name || "Someone"} is answering…` }));
+    if (room.working?.room === room.id) {
+      const name = room.seats.find((seat) => seat.id === room.working.seat)?.name || "Someone";
+      box.append(el("p", { class: "doing room-busy", role: "status", "data-seat": room.working.seat }, badge(name), `${name} is answering…`));
+    }
     else if (!room.messages.length) box.append(el("p", { class: "doing", text: `Ask how to make ${name()} better. Each one answers in turn and reads the others. What they say is a proposal: nothing here can change ${name()}.` }));
     if (near) box.scrollTop = box.scrollHeight;
   }
@@ -81,7 +112,7 @@ const DoorRoom = (() => {
     const out = picked().filter((seat) => seat.company).map((seat) => seat.company);
     const copy = room.project ? " Your Claude project can read it too." : "";
     $("room-leaves").classList.toggle("out", Boolean(out.length || room.project));
-    $("room-leaves").textContent = out.length ? `Send shares this whole room${room.files ? " and any file they open" : ""} with ${out.join(" and ")}.${copy}` : `Send shares nothing with another company.${copy}`;
+    $("room-leaves").textContent = out.length ? `Send shares this whole room${room.files ? ", the development model and any file they open" : ""} with ${out.join(" and ")}.${copy}` : `Send shares nothing with another company.${copy}`;
     const count = room.shared.length;
     $("room-sum").textContent = room.adding ? `Reading ${room.adding}…` : `${count ? `${count} document${count === 1 ? "" : "s"} shared` : "Add documents"} · Models`;
     $("room-shared").replaceChildren(...room.shared.map((item) => el("li", {}, el("div", { text: file(item) }, el("div", { class: "small", text: `${size(item.chars)}. ${reads(item)}` })),
@@ -201,6 +232,7 @@ const DoorRoom = (() => {
       $("room-text").addEventListener("keydown", (event) => {
         if (event.key === "Enter" && !event.shiftKey && !event.isComposing && window.matchMedia("(pointer: fine)").matches) { event.preventDefault(); $("room-form").requestSubmit(); }
       });
+      $("room-plan").addEventListener("toggle", () => { if ($("room-plan").open) act(async () => { $("room-plan-text").replaceChildren(answer((await api("GET", "/api/rooms/plan")).text || "There is none yet. Write it in the room on the computer.")); }); });
       $("room-stop").addEventListener("click", () => act(() => api("POST", "/api/rooms/stop")));
       $("room-form").addEventListener("submit", (event) => {
         event.preventDefault();

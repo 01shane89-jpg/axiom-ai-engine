@@ -10,7 +10,8 @@ import pytest
 from axiom_ai_engine import room as module
 from axiom_ai_engine.evidence import MAX_LOOKS, Evidence, requests_in
 from axiom_ai_engine.room import DAILY_LIMIT
-from test_room import KEY, made, on, project, say  # noqa: F401  (fixtures)
+from test_room import KEY, made, on, say  # noqa: F401  (fixtures)
+from test_server import app  # noqa: F401  (fixture)
 
 RUNS = "# How the failed runs ended\n11 ran out of steps.\n8 were tested and not fixed.\n"
 
@@ -134,10 +135,10 @@ def test_an_answer_is_not_taken_for_a_request():
 
 
 def test_a_small_model_gets_names_and_pieces_that_fit():
-    files = {**{f"code/file{number}.py": "x = 1\n" * 3000 for number in range(200)}, "build/runs.md": RUNS}
+    files = {"build/runs.md": RUNS, **{f"code/file{number}.py": "x = 1\n" * 3000 for number in range(200)}}
     evidence = Evidence(files, files.get, 12_000)
     index = evidence.index()
-    assert index[0] == "build/runs.md" and "more" in index[-1] and len(json.dumps(index)) <= 2000
+    assert index[0] == "build/runs.md How the failed runs ended" and "more" in index[-1] and len(json.dumps(index)) <= 2000
     evidence.look([("OPEN", "code/file1.py"), ("OPEN", "build/runs.md")])
     assert "stopped at line" in evidence.opened[0]["text"] and "8 were tested" in evidence.opened[1]["text"]
     assert sum(len(item["text"]) for item in evidence.opened) < 4300
@@ -147,3 +148,25 @@ def test_the_new_question_stands_by_itself(built):
     looks(built, "First answer.")
     say(built, "So what do we agree on?", seats=["claude"])
     assert built.claude.heard[-1]["owner_asks_now"] == "So what do we agree on?"
+
+
+def test_earlier_rooms_can_be_read_without_errors_or_what_was_shared_there(built):
+    built.room.add_document(built.id, "report.txt", b"Shared words.")
+    looks(built, "We tried a finish check. It did not help.")
+    built.claude.say = lambda _: (_ for _ in ()).throw(module.RoomError("C:/private/path is missing"))
+    say(built, "And then?", seats=["claude"])
+    old, built.id = built.id, built.room.create()["id"]
+    built.claude.heard.clear()
+    _, heard = looks(built, f"OPEN rooms/{old}\nFIND finish check", "It was tried.")
+    assert any(line.startswith(f"rooms/{old} ") and "How do we make Sam faster?" in line for line in heard[0]["files"])
+    text = heard[1]["opened"][0]["text"]
+    assert "It did not help." in text and "documents/report.txt" in text and "Shared words" not in text and "private/path" not in text
+    assert f"rooms/{old} " in heard[1]["opened"][1]["text"]
+
+
+def test_a_private_chat_with_the_assistant_is_not_on_the_list(app):  # noqa: F811
+    server, services, holder = app
+    chat = services.conversations.create() if hasattr(services.conversations, "create") else None
+    names = services.room._names()
+    assert names and all(name.split("/")[0] in ("code", "plan", "notes", "build", "rooms", "test scores") for name in names)
+    assert chat is None or not any(str(chat.get("id") if isinstance(chat, dict) else chat) in name for name in names)

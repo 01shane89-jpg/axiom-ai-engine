@@ -1,8 +1,8 @@
 """What the seats in the room (room.py) can look up while they answer.
 
 The models get no tool and no folder. A seat writes OPEN or FIND lines, and this app answers
-them from a fixed list of names: the owner's notes and build documents, the test scores and the
-app's own code. A name that isn't on the list opens nothing, so a path can't lead elsewhere.
+them from a fixed list of names: the development model, the owner's notes and build documents, the
+test scores, what was said in the rooms, and the app's own code. A name that isn't on the list opens nothing, so a path can't lead elsewhere.
 ``text`` (room.py) applies the room's checks to the whole file (keys, held-out tests, text that has to stay
 here), and a file that fails them can't be opened or searched.
 
@@ -60,10 +60,8 @@ class Evidence:
     def index(self) -> list[str]:
         """The list, with what each file is if that fits the model, otherwise as many names as fit."""
         if self._index is None:
-            # What was built and measured first: that is what the talk most often lacks.
-            names = sorted(self._names, key=lambda name: name.startswith("code/"))
-            texts = {name: self._text(name) for name in names}
-            names = [name for name in names if texts[name] is not None]
+            texts = {name: self._text(name) for name in self._names}
+            names = [name for name in self._names if texts[name] is not None]
             full = [f"{name} ({len(texts[name].splitlines())} lines) {_about(name, texts[name])}".rstrip() for name in names]
             self._index = full if len(json.dumps(full)) <= self._index_room else self._short(names)
         return self._index
@@ -75,8 +73,14 @@ class Evidence:
         return self._texts[name]
 
     def _short(self, names: list[str]) -> list[str]:
+        """For a small model: what each document is, but only the names of the code, and the newest rooms."""
         kept, left = [], self._index_room - 60
+        rooms = [name for name in names if name.startswith("rooms/")]
         for name in names:
+            if name in rooms[8:]:
+                continue
+            if not name.startswith("code/"):
+                name = f"{name} {_about(name, self._text(name) or '')[:70]}".rstrip()
             left -= len(name) + 4
             if left < 0:
                 return [*kept, f"...and {len(names) - len(kept)} more. FIND searches those too."]
@@ -134,7 +138,7 @@ class Evidence:
         wanted, hits, files, size, cut = what.lower(), [], set(), 0, False
         if len(wanted) < 3:
             return {"text": "Not searched. Give at least 3 characters."}, f'search for "{what}" (too short)'
-        for name in sorted(self._names, key=lambda name: name.startswith("code/")):
+        for name in self._names:
             found = [(number, line) for number, line in enumerate((self._text(name) or "").splitlines(), 1) if wanted in line.lower()]
             cut = cut or len(found) > MAX_HITS_A_FILE
             for number, line in found[:MAX_HITS_A_FILE]:

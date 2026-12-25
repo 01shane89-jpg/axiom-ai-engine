@@ -359,10 +359,17 @@ reaches the assistant's own chats or memory.
   in that room** goes to its company. A bar at the top says so before you press Send.
 - **They can open files** while they answer: your `room-notes` and `build-documents` folders in the data
   folder, the test scores, and this app's own code. A seat asks by name, line range or search word, and
-  the app looks it up in that fixed list, at most twice an answer. Nothing else can be opened: no chats,
+  the app looks it up in that fixed list, at most twice an answer. Nothing else can be opened: no private chats,
   settings, folders or keys. Each answer shows what was opened. What Claude or ChatGPT opens goes to its
   company. The switch is in the room, and it is on until you turn it off. Put write-ups of what was built,
   tested and measured in `build-documents` (`.md` or `.txt`), so they don't propose it again.
+- **They work from one development model.** Everyone gets its current text with each question. They can only
+  propose a change, which shows as a card with **Keep** and **Reject** (on the phone too). Nothing changes
+  until you press Keep, and your reason is there for them to read next time. **Development model** in the
+  room lets you read and edit it. To start from a file, put `room-plan.md` in the data folder before the
+  first change.
+- **They can read their earlier rooms**, so they can check what was already said. Turn "They can open
+  files" off before you ask if they should answer without seeing other rooms.
 - Only the room and those files can leave: what you type, what you share, what was said and what was
   opened. In the room the assistant reads nothing else, so she can't pass on your chats, memory or vault. Notes in the
   `room-notes` folder in the data folder are shared in every new room, and you can remove any of them
