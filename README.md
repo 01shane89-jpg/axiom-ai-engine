@@ -193,7 +193,8 @@ her back once to search. The step shows what she searched for, and the answer li
 
 - She searches on this computer, in a Chrome or Edge window of her own that opens and closes by
   itself: DuckDuckGo first, Bing when that shows no results. It has its own profile folder, apart from
-  your browser and its sign-ins, and that folder keeps its own history. She only reads the results page.
+  your browser and its sign-ins, and that folder keeps its own history. She presses
+  nothing there. A page from the results that won't open the plain way is read in the same window.
   If the site asks her to prove that a person is searching, she doesn't answer and says so.
 - The search site gets the search words and your internet address, like when you search yourself. If
   neither works, the same words go to [Tavily](https://tavily.com), a search service, which can keep them.

@@ -43,7 +43,7 @@ from .folders import COMPUTER_ID, OTHER_ID, OTHER_IDS, VAULT_ID, FileTools, Fold
 from .llm import ChatClient, LLMError
 from .claude_line import NOT_SENT_NOTE, ClaudeLine, ClaudeLineError, ClaudeRequest, UnsureSend, asks_for_claude, claims_sent, clean_message, claims_remembered, NOT_REMEMBERED_NOTE
 from .lookup import ASKED_NOTE, IMPERSONAL_TOOLS, LOOKUP_RULES, PAGE_TOOL, SEARCH_TOOL, UNSURE_NOTE, SearchKey, asks_to_look_up, clean_query, holds_secret, private_words, says_unsure, sources_line
-from .plugin_web import PERIODS
+from .plugin_web import PERIODS, FetchError, check_url
 from .plugins import TOOL_PREFIX, PluginBroker, PluginError
 from .mcp import McpError
 from .nmap import GET_NMAP, MAX_MINUTES, NmapError, find_nmap, parse_xml, plan_scan, run_scan, script_catalog
@@ -79,6 +79,7 @@ PACKETS_REFUSAL = "This chat has read recorded network traffic, which stays on t
 MAX_JOBS_PER_DELEGATION = 4
 SCREEN_STEPS = 30  # working an app takes a look and a check around every click
 MAX_HELPER_REPORT_CHARS = 6000
+THIN_PAGE = 1500  # characters; a page this short is often a shell that a browser fills in
 APPROVAL_WAIT_SECONDS = 600
 
 _FOLDER = {"type": "string", "description": "The id of an approved folder, for example f1a2b3c4."}
@@ -1350,6 +1351,8 @@ class AgentTeam:
                 if decision == "deny":
                     return json.dumps({"error": "The person did not allow this. Don't retry it."}), f"{plugin.name}: {tool} not allowed", {}
             text, is_error = self._search(plugin, tool, args, run) if name == SEARCH_TOOL else self.plugins.call(plugin, tool, args)
+            if name == PAGE_TOOL:
+                text, is_error = self._page_in_browser(str(args.get("url") or "").strip(), text, is_error, run)
             if name == SEARCH_TOOL and not is_error:
                 return self._search_answer(text, args["query"], plugin.name, run)
             if name == PAGE_TOOL and not is_error:
@@ -1412,6 +1415,26 @@ class AgentTeam:
                 return f"{text} {error}", True
             text, is_error = self.plugins.call(plugin, tool, args)
             return (f"{error} The search service didn't work either: {text}", True) if is_error else (text, False)
+
+    def _page_in_browser(self, url: str, text: str, is_error: bool, run: Run) -> tuple[str, bool]:
+        """Many sites refuse a plain request or fill the page in afterwards. A page the search
+        returned is then read in her own browser window; if that fails too, the first answer stands."""
+        screen = self.desktop or self.computer
+        if url not in run.web_found or not (is_error or len(text) < THIN_PAGE) or self.read_only or screen is None or not screen.can_search:
+            return text, is_error
+        try:
+            check_url(url)
+            page = screen.read_page(url, run.conversation_id, run.stop)
+            check_url(page["url"])  # where it ended up: never this computer or the home network
+        except FetchError:
+            return text, is_error
+        except DesktopError:
+            if run.stop.is_set() or screen.locked():
+                raise
+            return text, is_error
+        if not is_error and len(page["text"]) <= len(text):
+            return text, False
+        return f"URL: {page['url']}\nTitle: {page['title']}\n(Only the top of the page, as a browser shows it.)\n\n{page['text']}", False
 
     def _search_answer(self, text: str, query: str, label: str, run: Run) -> tuple[str, str, dict[str, Any]]:
         try:

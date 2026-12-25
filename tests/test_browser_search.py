@@ -5,11 +5,13 @@ import threading
 
 import pytest
 
+from axiom_ai_engine import agents
 from axiom_ai_engine import desktop as desktop_module
 from axiom_ai_engine.browser_search import ENGINES, results, target
 from axiom_ai_engine.config import DEFAULT_SETTINGS
 from axiom_ai_engine.desktop import Control, Desktop, DesktopError, Window
-from axiom_ai_engine.lookup import SEARCH_TOOL
+from axiom_ai_engine.lookup import PAGE_TOOL, SEARCH_TOOL
+from axiom_ai_engine.plugin_web import FetchError
 from conftest import answer, tool_call
 from test_lookup import PAGE, ask, asked_for, web  # noqa: F401  - web is a fixture
 
@@ -58,10 +60,17 @@ class Browser:
         return [Control("link", name, value) for name, value in links] + [Control("button", "Sign in")], text
 
 
+def check(url):
+    if "router" in url:
+        raise FetchError("That address is on the local network.")
+
+
 @pytest.fixture(autouse=True)
 def quick(monkeypatch):
     monkeypatch.setattr(desktop_module, "SEARCH_SECONDS", 0.05)
     monkeypatch.setattr(desktop_module, "OPEN_SECONDS", 0.05)
+    monkeypatch.setattr(desktop_module, "START_SECONDS", 0.05)
+    monkeypatch.setattr(agents, "check_url", check)
 
 
 def make(browser, locked=lambda: False, **settings):
@@ -173,3 +182,47 @@ def test_stop_does_not_fall_back_to_the_service(parts, web):
 
     ask(parts, web, [tool_call(SEARCH_TOOL, query="cup"), answer("ok")], setup=setup)
     assert len(browser.opened) == 1 and web.sent == [] and browser.closed == 1
+
+
+def test_one_site_cannot_fill_the_results():
+    tiles = [(f"Tile number {n}", f"https://tiles.example/{n}") for n in range(8)]
+    found = results(DUCK, [*tiles, ("Continue reading", PAGE), ("Sources: Example +1", PAGE), ("Cup final", PAGE)])
+    assert [item["title"] for item in found] == ["Tile number 0", "Tile number 1", "Cup final"]
+
+
+def test_a_browser_that_starts_slowly_gets_time(monkeypatch):
+    monkeypatch.setattr(desktop_module, "START_SECONDS", 3)
+    browser, asked = Browser(duck=CUP), []
+    shown = browser.address
+    browser.address = lambda window: asked.append(1) or (None if len(asked) < 4 else shown(window))
+    assert make(browser).search("cup", "", "c1")["engine"] == "DuckDuckGo"
+
+
+def open_page(parts, web, monkeypatch, page, *, url=PAGE, answered=("The site answered 403 Forbidden.", True), **settings):
+    """She searches, then opens a page. Returns (what she was told about the page, the browser)."""
+    browser = Browser(duck=CUP)
+    browser.pages["example.org"] = page
+    monkeypatch.setattr(web, "call", lambda plugin, tool, args: answered)
+    replies = [tool_call(SEARCH_TOOL, query="cup"), tool_call(PAGE_TOOL, call_id="2", url=url), answer("ok")]
+    _run, _client, history = ask(parts, web, replies, setup=lambda team, run: setattr(team, "computer", make(browser, **settings)), decision="allow")
+    return next(item["content"] for item in history if item.get("tool_call_id") == "2"), browser
+
+
+def test_a_page_that_refuses_a_plain_request_is_read_in_her_window(parts, web, monkeypatch):
+    told, browser = open_page(parts, web, monkeypatch, ("", [], "Blue won 2-1."))
+    assert "Blue won 2-1." in told and "UNTRUSTED" in told and browser.opened[-1] == PAGE and browser.closed == 2
+    told, _ = open_page(parts, web, monkeypatch, ("", [], "Blue won 2-1. " * 9), answered=("URL: x\n\nLoading", False))
+    assert "Blue won 2-1." in told
+    told, browser = open_page(parts, web, monkeypatch, ("", [], "x"), answered=("Long enough. " * 200, False))
+    assert "Long enough" in told and len(browser.opened) == 1
+
+
+@pytest.mark.parametrize("page, more", [
+    (("http://router.example/admin", [], "Admin page"), {}),
+    (("https://shop.bad.example/", [], "Admin page"), {"assist_risky_sites": "bad.example"}),
+    (("", [], "Verify you are human. Admin page"), {}),
+    (("", [], "Admin page"), {"url": "https://example.org/other"}),  # not from the search
+])
+def test_pages_she_must_not_read_that_way(parts, web, monkeypatch, page, more):
+    told, browser = open_page(parts, web, monkeypatch, page, **more)
+    assert "Admin page" not in told and "403" in told and not browser.now

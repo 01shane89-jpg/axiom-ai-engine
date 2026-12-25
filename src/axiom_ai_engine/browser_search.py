@@ -14,6 +14,7 @@ from urllib.parse import parse_qs, quote_plus, urlsplit
 
 MAX_QUERY = 300
 MAX_RESULTS = 6
+PER_SITE = 2  # a site's own tiles (weather, shares) would push out every other site
 MAX_PAGE_CHARS = 3500
 MAX_ADDRESS = 600
 
@@ -41,6 +42,7 @@ ENGINES = (
     Engine("DuckDuckGo", "https://duckduckgo.com/?q=", "&df="),
     Engine("Bing", "https://www.bing.com/search?q="),
 )
+NOT_A_TITLE = re.compile(r"›|://|^(?:read more|continue reading|sources?:)", re.I)
 # A page that wants proof of a person. She never answers one.
 ROBOT_CHECK = re.compile(r"captcha|unusual traffic|(?:are|you['\u2019]re) (?:a )?human|not a robot|bots use|complete the following challenge|verify (?:that )?you|one last step", re.I)
 
@@ -73,11 +75,17 @@ def results(engine: Engine, links: Iterable[tuple[str, str]]) -> list[dict[str, 
     """[(name, address)] from the page, as the pages found. Engines link a result several times
     (its site, its title, "Read more"): the first name that reads like a title stands."""
     found: dict[str, str] = {}
+    sites: dict[str, int] = {}
     for name, address in links:
         url = target(engine, address)
         if not url:
             continue
+        site = urlsplit(url).hostname or ""
+        if url not in found:
+            if sites.get(site, 0) >= PER_SITE:
+                continue
+            sites[site] = sites.get(site, 0) + 1
         name = " ".join(name.split())
-        title = name if " " in name and "›" not in name and "://" not in name else ""
+        title = name if " " in name and not NOT_A_TITLE.search(name) else ""
         found[url] = found.get(url) or title
     return [{"title": (title or urlsplit(url).hostname or "")[:200], "url": url} for url, title in found.items()][:MAX_RESULTS]
