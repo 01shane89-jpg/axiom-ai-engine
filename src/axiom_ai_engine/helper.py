@@ -32,6 +32,7 @@ from .remote import private_host
 from .sysinfo import SystemInfo
 
 DEFAULT_PORT = 8095
+OWN = "127.0.0.1"  # this computer itself: then only its SSH server hands connections on
 MAX_AT_ONCE = 8
 
 
@@ -222,8 +223,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--off-limits", action="append", default=[], metavar="PATH", help="A folder or file to keep shut altogether. Can be given more than once.")
     parser.add_argument("--new-code", action="store_true", help="Make a new pairing code. The old one stops working.")
     args = parser.parse_args(argv)
-    if not private_host(args.listen) or not private_host(args.only):
-        parser.error("--listen and --only must be home-network or Tailscale numbers, like 192.168.50.2")
+    if not (args.listen == args.only == OWN) and not (private_host(args.listen) and private_host(args.only)):
+        parser.error(f"--listen and --only must be home-network or Tailscale numbers, like 192.168.50.2, or both {OWN} to be reached through SSH")
     folders = [Path(folder) for folder in args.off_limits]
     if missing := [str(folder) for folder in folders if not folder.is_absolute() or not folder.exists()]:
         parser.error("--off-limits needs the full path of a folder or file that exists: " + ", ".join(missing))

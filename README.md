@@ -236,6 +236,9 @@ pairing code and switch.
   travels; both sides prove they know it, and every message is signed, so it can't be changed or
   sent again. The helper doesn't encrypt the contents: use a cable or a network you trust, or the two
   computers' Tailscale addresses (`100.x.x.x`), because Tailscale encrypts everything between them.
+- Or go through SSH, when `ssh name` already works by itself from your own computer: start the helper with
+  `--listen 127.0.0.1 --only 127.0.0.1` and give the address as `ssh:name:8095`. SSH encrypts everything and
+  the helper isn't on the network at all. The other computer's SSH server must allow local forwarding.
 - Off: close the helper's window, or untick the box. A running command ends when the connection does.
 - She can't use it while the app is locked, or in a chat that has to stay on your computer.
 - Every step is in the activity log, and in the helper's window and log on the other computer.
