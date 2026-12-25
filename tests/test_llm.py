@@ -126,7 +126,7 @@ class StallAfterCallServer(BaseHTTPRequestHandler):
                 if StallAfterCallServer.keep_alive:
                     self.wfile.write(b"\n")
                     self.wfile.flush()
-        except (BrokenPipeError, ConnectionResetError):
+        except OSError:  # broken pipe or reset; Windows says "connection aborted"
             StallAfterCallServer.closed.set()
 
 
