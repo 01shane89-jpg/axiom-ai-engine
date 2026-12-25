@@ -39,7 +39,7 @@ body.folded .a-log, body.folded .a-form, body.folded .a-settings { display: none
 body.folded .a-head { border-bottom: 0; }
 body.folded #a-fold svg { transform: rotate(180deg); }
 body.is-locked .a-log, body.is-locked .a-form, body.is-locked .a-asks, body.is-locked .a-settings, body.is-locked #a-gear { display: none; }
-/* Folded with her standing above it: one slim row to talk or type in. */
+/* Folded with her words floating above it: one slim row to talk or type in. */
 body.folded.with-her { flex-direction: row; align-items: center; }
 body.folded.with-her .a-head { order: 2; padding: 0 8px 0 0; gap: 0; }
 body.folded.with-her .a-face, body.folded.with-her .a-who, body.folded.with-her #a-send { display: none; }

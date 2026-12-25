@@ -520,7 +520,7 @@ class Desktop:
             return
         if what in self._refused:
             raise DesktopError(f"The person already said no to this: {what[:200]}. It was not done, and I'm not asking them twice. Stop here. Tell them you left it alone because they said no, not that it doesn't work.", shown="You already said no to this, so she left it alone")
-        self._say("Waiting for your OK", busy=False)
+        self._say("Waiting for your OK")
         answer = approve(DesktopRequest(command=what + (f"\n({reason})" if reason else ""), folder_label=app))
         self._say("You said no" if answer == "deny" else "Thank you, going on")
         if answer == "deny":
@@ -583,10 +583,10 @@ class Desktop:
             self._shown_for = self._chat
             self._overlay.show()
 
-    def _say(self, text: str, busy: bool = True) -> None:
+    def _say(self, text: str) -> None:
         """The step she is on, for the person to see on the screen."""
         if self._overlay is not None and self.settings().get("assist_show", True):
-            self._overlay.say(text, busy)
+            self._overlay.say(text)
 
     def _outline(self, window: Window, text: str) -> None:
         """Outline what she was given of a window: its text up to where it was cut off."""
@@ -609,11 +609,10 @@ class Desktop:
             spot = self._backend.spot(window, control)
             if spot is None and control is not None:  # scrolled out of sight
                 spot, click = self._backend.spot(window, None), False
-            frame = self._backend.frame(window) if spot is not None else None
         except DesktopError:
             return False
         if spot is not None:
-            self._overlay.point(spot[0], spot[1], click=click, covered=spot[2], window=frame, wait=wait)
+            self._overlay.point(spot[0], spot[1], click=click, covered=spot[2], wait=wait)
         return spot is not None and spot[2]
 
     def finish(self, chat: str) -> None:
@@ -625,12 +624,12 @@ class Desktop:
             self._overlay.hide()
 
     def stay(self, on: bool, text: str | None = None) -> bool:
-        """Assist mode with its window folded: she stays on the screen, her words under her.
-        False when she can't be shown, so the window shows them instead."""
+        """Assist mode with its window folded: her words float above it. False when they
+        can't, so the window shows them instead."""
         settings = self.settings()
         if self._overlay is None:
             return False
-        if not on or self.locked() or not (settings.get("assist_show", True) and settings.get("assist_show_her", True)):
+        if not on or self.locked() or not settings.get("assist_show", True):
             self._overlay.leave()
             return False
         shown = self._overlay.home(settings.get("assist_side") or "right")
@@ -1103,9 +1102,8 @@ ASSIST_RULES = (
 
 
 # ---- Windows -----------------------------------------------------------------------------
-def open_desktop(figure: Callable[[], dict[str, Any]] = dict, **kwargs: Any) -> Desktop:
-    """The real thing on Windows with the "assist" extra installed; otherwise says what's missing.
-    figure: her clips for the overlay (companion.py)."""
+def open_desktop(**kwargs: Any) -> Desktop:
+    """The real thing on Windows with the "assist" extra installed; otherwise says what's missing."""
     if sys.platform != "win32":
         return Desktop(None, "Assist mode can only work apps on Windows.", **kwargs)
     if find_spec("uiautomation") is None:
@@ -1116,8 +1114,6 @@ def open_desktop(figure: Callable[[], dict[str, Any]] = dict, **kwargs: Any) -> 
     settings = kwargs.get("settings", dict)
     overlay = Overlay(
         lambda: str(settings().get("assistant_name") or ""),
-        figure=lambda: figure() if settings().get("assist_show_her", True) else {},
-        side=lambda: "right" if settings().get("assist_side") == "left" else "left",  # away from the assist window
         allowed=lambda: not kwargs.get("locked", bool)(),
     )
     return Desktop(OneThread(WindowsBackend), overlay=overlay, **kwargs)

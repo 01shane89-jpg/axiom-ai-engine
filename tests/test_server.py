@@ -112,7 +112,8 @@ def test_theme_is_saved_and_served_without_a_flash(app):
         assert status == 200 and headers["Content-Type"] == kind and len(data) > 1000
 
 
-def test_her_cut_out_is_taken_only_for_a_clip_that_is_there(app):
-    server, _, _ = app
-    assert json.loads(request(server, "GET", "/api/avatar/companion?height=230")[1]) == {"missing": []}  # no clips, nothing to do
-    assert json.loads(request(server, "POST", "/api/assist/her", {"on": True, "text": "Hello"})[1]) == {"shown": False}
+def test_a_setting_that_is_gone_stops_nothing(app):
+    server, home, _ = app
+    assert request(server, "POST", "/api/settings", {"assist_show_her": True, "assist_side": "left"})[0] == 200
+    settings = json.loads(request(server, "GET", "/api/state")[1])["settings"]
+    assert "assist_show_her" not in settings and settings["assist_side"] == "left"
