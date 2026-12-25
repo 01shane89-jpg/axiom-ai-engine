@@ -137,7 +137,9 @@ class Channel:
 
     def _greeting(self, words: tuple[str, ...]) -> str:
         line = self._line(5, MAX_FIRST_LINE)
-        parts = (line or b"").decode("ascii", errors="replace").split()
+        if line is None:
+            raise LostError("Nothing answered in time at that address.")
+        parts = line.decode("ascii", errors="replace").split()
         want = [word for word in words if word]
         if len(parts) != len(want) + 1 or parts[:-1] != want or not re.fullmatch(r"[0-9a-f]{32}", parts[-1]):
             raise LinkError("Something else answered at that address.")
