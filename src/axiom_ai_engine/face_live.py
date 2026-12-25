@@ -95,31 +95,42 @@ _GREETING = re.compile(r"^\W*(hi|hello|hey|morning|good (morning|afternoon|eveni
 _FAREWELL = re.compile(r"^\W*(good ?night|night|bye|goodbye|see you|take care|you're welcome|you are welcome|my pleasure|any ?time|no problem)\b", re.I)
 
 
-def gesture_for(text: str) -> str:
-    """Pick her full-body gesture for one spoken piece, or "" to stand still.
+def gesture_cue(text: str) -> tuple[str, int]:
+    """Pick her full-body gesture for one sentence, and where the words that call for it start.
 
     Order: worry, then a question, a greeting or thanks, a list, a stressed point, an
-    explanation. Short asides and plain statements get no gesture.
+    explanation. Short asides and plain statements get no gesture ("").
     """
 
-    text = str(text or "").strip()
+    raw = str(text or "")
+    text = raw.strip()
     if not text:
-        return ""
-    if _CONCERN_GESTURE.search(text) and not _FAREWELL.search(text):
-        return "concern"
+        return "", 0
+    ahead = len(raw) - len(raw.lstrip())
+    worry = _CONCERN_GESTURE.search(text)
+    if worry and not _FAREWELL.search(text):
+        return "concern", ahead + worry.start()
     if text.endswith("?"):
-        return "question"
+        return "question", ahead
     if _FAREWELL.search(text) or (_GREETING.search(text) and _warm(text)):
-        return "warm"
+        return "warm", ahead
     if len(text) < 25:
-        return ""
-    if _COUNT.search(text):
-        return "count"
-    if text.endswith("!") or _EMPHASIS.search(text):
-        return "emphasis"
-    if _EXPLAIN.search(text):
-        return "explain"
-    return ""
+        return "", 0
+    if match := _COUNT.search(text):
+        return "count", ahead + match.start()
+    if match := _EMPHASIS.search(text):
+        return "emphasis", ahead + match.start()
+    if text.endswith("!"):
+        return "emphasis", ahead
+    if match := _EXPLAIN.search(text):
+        return "explain", ahead + match.start()
+    return "", 0
+
+
+def gesture_for(text: str) -> str:
+    """The gesture alone (see gesture_cue)."""
+
+    return gesture_cue(text)[0]
 
 
 def pad_wav_to_frames(data: bytes) -> tuple[bytes, int, int, bytes]:

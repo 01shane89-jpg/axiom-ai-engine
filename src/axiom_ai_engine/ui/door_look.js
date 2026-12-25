@@ -5,7 +5,7 @@
 
 const DoorLook = (() => {
   const SHIFT_AFTER = [14000, 28000];  // ms of rest before a posture shift, at random
-  const MOVE_GAP = 2500;               // ms of rest between two gestures
+  const MOVE_GAP = 1800;               // ms of rest between two gestures (see APART in gesture_plan.py)
   const state = { can: { clips: [], still: "", closeup: null }, on: false, urls: {}, clip: "", once: "", ended: 0, shiftAt: 0, turn: 0 };
   const calm = window.matchMedia("(prefers-reduced-motion: reduce)");
 
@@ -111,7 +111,7 @@ const DoorLook = (() => {
       try { kept = localStorage.getItem("look") || ""; } catch (error) { /* private window */ }
       show(kept !== "off");
     },
-    // The gesture that goes with the words just starting ("" = none; most have none).
+    // One gesture, called when its words are about to be said (moves.js).
     move(name) {
       if (!name || !state.on || state.once || performance.now() - state.ended < MOVE_GAP) return;
       const known = [name, ...(["count", "explain"].includes(name) ? ["explain", "talk"] : [])].find((clip) => state.urls[clip]);

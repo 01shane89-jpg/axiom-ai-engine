@@ -354,7 +354,7 @@ def test_speech_route_says_which_gesture(app):  # noqa: F811
     server, services, *_ = app
     services.tts.synthesize = lambda text, settings, language=None: make_wav(0.3)
     status, _, headers = request(server, "POST", "/api/voice/speak", {"text": "Do you want the full list?"})
-    assert status == 200 and headers.get("X-Sam-Gesture") == "question"
+    assert status == 200 and headers.get("X-Sam-Gesture") == "question@0.00"
     status, _, headers = request(server, "POST", "/api/voice/speak", {"text": "The file is saved."})
     assert status == 200 and headers.get("X-Sam-Gesture") == ""
 

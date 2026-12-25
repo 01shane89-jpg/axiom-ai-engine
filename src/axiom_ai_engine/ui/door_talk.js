@@ -160,7 +160,8 @@ const DoorTalk = (() => {
       source.onended = resolve;
       state.source = source; state.done = resolve;
       source.start();
-      DoorLook.move(move);
+      const began = out.currentTime;
+      SamMoves.follow(move, () => (state.source === source ? out.currentTime - began : null), DoorLook.move);
       state.sounding = true;
     });
     state.source = state.done = null;

@@ -41,7 +41,8 @@ from .door import Door
 from .folders import FileTools, FolderError, FolderRegistry
 from .avatar import AvatarError, AvatarStore
 from .companion import MAX_UPLOAD, Companion
-from .face_live import FaceError, LiveFace, gesture_for, mood_for
+from .face_live import FaceError, LiveFace, mood_for
+from .gesture_plan import gesture_header
 from .claude_line import ClaudeLine
 from .guard import Guard, GuardError, safe_reply
 from .people import People
@@ -87,6 +88,7 @@ STATIC_FILES = {
     "/sam.js": ("sam.js", "text/javascript; charset=utf-8"),
     "/assist.html": ("assist.html", "text/html; charset=utf-8"),
     "/assist.js": ("assist.js", "text/javascript; charset=utf-8"),
+    "/moves.js": ("moves.js", "text/javascript; charset=utf-8"),
     "/assist_core.js": ("assist_core.js", "text/javascript; charset=utf-8"),
     "/terminal.html": ("terminal.html", "text/html; charset=utf-8"),
     "/terminal.js": ("terminal.js", "text/javascript; charset=utf-8"),
@@ -2053,7 +2055,7 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
             if face:
                 services.face.skip(face["session"], face["seq"])
             raise ApiError(400, str(error)) from error
-        gesture = {"X-Sam-Gesture": gesture_for(str(body.get("text") or ""))}
+        gesture = {"X-Sam-Gesture": gesture_header(str(body.get("text") or ""), audio)}
         if not face:
             return RawResponse(audio, "audio/wav", gesture)
         # Sam's face: pad the sound to whole video frames and hand it to her, in order.

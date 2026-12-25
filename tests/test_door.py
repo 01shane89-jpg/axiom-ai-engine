@@ -625,7 +625,7 @@ def test_members_and_other_names_get_no_pictures(looks, monkeypatch):
 def test_spoken_piece_comes_with_its_gesture(speech):
     server, services, holder, owner, member, log = speech
     chat = owner.call("POST", "/api/chats")[1]["id"]
-    for text, move in (("Shall I send it now?", "question"), ("It is three.", "")):
+    for text, move in (("Shall I send it now?", "question@0.00"), ("It is three.", "")):
         assert owner.call("POST", f"/api/chats/{chat}/speak", {"text": text})[0] == 200
         assert owner.last["X-Move"] == move
 
