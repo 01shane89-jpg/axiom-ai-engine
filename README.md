@@ -2,8 +2,8 @@
 
 A private AI assistant that runs entirely on your own computer, in its own window, like a
 desktop chat app. It can answer questions, read and search your folders, write documents,
-and write and fix code. Nothing is sent to the internet unless you allow it: fetching a
-web page, or a message to Claude (see below).
+and write and fix code. Nothing is sent to the internet unless you allow it: an internet
+search, fetching a web page, or a message to Claude (see below).
 
 ## What it does
 
@@ -183,6 +183,25 @@ Off limits even with a yes: places that hold passwords, keys and sign-ins (AppDa
 key files, files named like a password list), Windows' own files, this app itself, and whatever you
 list there. A command you allow is not held back by this list, so read it before you allow it. With
 the chat model on another computer, what she reads goes to that computer.
+
+## Looking things up online
+
+When she doesn't know something, or it may have changed, she can search the internet. Ask her
+to ("look up the ferry times online"), or tick **Settings > Computer and network > Looking things
+up** and she does it by herself. If she answers "I don't know" without having looked, the app sends
+her back once to search. The step shows what she searched for, and the answer links the pages.
+
+- Only the search words leave this computer. They go to [Tavily](https://tavily.com), a search
+  service, which can keep them and pass them to other search indexes.
+- With the box off, every search asks first and shows its words. With it on, she still asks when the
+  chat has your files, screen or another tool's results in it, and when the words hold a name or
+  number from your notes or memory that you didn't type. Words that look like a key are refused.
+- With the box on, she opens a page without asking only if the search returned its address.
+- Off in chats that stay on this computer, chats with recorded network traffic, safe mode, courses,
+  helpers and test runs.
+- It works without an account, with a limit on how often. A free key from Tavily (1,000 searches a
+  month) goes in the same Settings box and is kept in its own file.
+- To stop it completely, switch off the **Web** plugin in **Skills & plugins**.
 
 ## Waking the other computer
 

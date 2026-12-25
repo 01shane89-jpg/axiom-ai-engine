@@ -58,6 +58,7 @@ from .selfcheck import Hooks, OverlaySkills, SelfCheck
 from .hardware import detect
 from .jobs import GpuArbiter, Handler, JobError, JobQueue
 from .llm import ChatClient, LLMError
+from .lookup import SearchKey
 from .plugins import PluginBroker, PluginError
 from .courses import CourseDesk, CourseError, courses_line, shown_with
 from .skills import SkillError, SkillLibrary
@@ -218,6 +219,7 @@ class Services:
         self.skills = SkillLibrary(home)
         self.courses = CourseDesk(home)
         self.plugins = PluginBroker(home)
+        self.search_key = SearchKey(home)
         self.engine = EngineManager(home, self.library)
         self.model_key = ModelKey(home)
         self.engine.key = self.model_key.get
@@ -863,7 +865,7 @@ class Services:
         self.audit.record("turn_started", run_id=run.id, conversation_id=conversation_id, chars=len(text), voice=voice, assist=assist, away=away, files=len(added))
 
         def on_done(finished: Run, history: list[dict[str, Any]]) -> None:
-            steps = [event for event in finished.events if event["type"] in ("step", "file_part", "note", "tasks", "helper_started", "helper_finished", "approval_needed", "approval_answered", "error", "artifact")]
+            steps = [event for event in finished.events if event["type"] in ("step", "file_part", "note", "tasks", "helper_started", "helper_finished", "approval_needed", "approval_answered", "error", "artifact", "links")]
             turn = {"run_id": finished.id, "user": text, "final": finished.final, "events": steps}
             if added:
                 turn["files"] = [{"name": item["name"], "chars": item["chars"]} for item in added]
@@ -1402,6 +1404,20 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
         services.audit.record("model_key_set", on=services.model_key.is_set())
         services.remote.recheck()
         return {"model_key_set": services.model_key.is_set()}
+
+    @route("GET", "/api/search-key")
+    def get_search_key(body: dict, query: dict) -> Any:
+        return {"set": services.search_key.is_set()}
+
+    @route("POST", "/api/search-key")
+    def post_search_key(body: dict, query: dict) -> Any:
+        """Set (or, when empty, forget) the search service's key. Never sent back, shown or logged."""
+        try:
+            services.search_key.set(str(body.get("key") or ""))
+        except ValueError as error:
+            raise ApiError(400, str(error)) from error
+        services.audit.record("search_key_set", on=services.search_key.is_set())
+        return {"set": services.search_key.is_set()}
 
     @route("GET", "/api/meters")
     def get_meters(body: dict, query: dict) -> Any:

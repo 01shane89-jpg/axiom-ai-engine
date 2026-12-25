@@ -34,7 +34,7 @@ function el(tag, props = {}, ...children) {
 }
 
 // ``` blocks, **bold** and `code`, built as elements. "links" holds the addresses that may be
-// pressed: only a course file's own, never one the model wrote.
+// pressed: a course file's own and those an internet search returned, never one the model wrote.
 function answer(text, links = []) {
   const box = el("div", { class: "answer" });
   String(text || "").split(/```[a-zA-Z0-9_+-]*\n?/).forEach((part, index) => {
