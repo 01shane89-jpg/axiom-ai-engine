@@ -17,7 +17,7 @@ from test_memory import ready, send
 from test_server import app, request  # noqa: F401  (fixture)
 
 LESSON = "Trace each article to its original source before counting it as separate."
-REPLY = f"PROBLEM: METHOD\nLESSON: {LESSON}\nWHEN: counting how many sources back a claim\nWORDS: how many sources, sources"
+REPLY = f"LESSON: {LESSON}\nWHEN: counting how many sources back a claim\nWORDS: how many sources, sources"
 STEP = {"type": "step", "tool": "find_passages", "ok": True, "summary": "Looked"}
 
 
@@ -123,13 +123,27 @@ def test_unsafe_or_personal_drafts_are_refused(lesson):
 
 
 def test_replies_that_are_no_lesson(home):
-    for kind in ("FACT", "WISH"):  # even when it writes a lesson all the same
-        assert parse_draft(REPLY.replace("METHOD", kind)) is None
-    assert parse_draft("NONE") is None and parse_draft(REPLY.split("\n", 1)[1]) is None and parse_draft("LESSON: only this") is None
+    assert parse_draft("NONE") is None and parse_draft("LESSON: only this") is None
     box = Book(home)
-    for reply, result in (("NONE", "no lesson"), ("PROBLEM: METHOD\nLESSON: Name the weakest link in the chain first.\nWHEN: rating a chain\nWORDS: weather, forecast", "refused: its words don't fit the job")):
+    for reply, result in (("NONE", "no lesson"), ("LESSON: Name the weakest link in the chain first.\nWHEN: rating a chain\nWORDS: weather, forecast", "refused: its words don't fit the job")):
         box.corrected()
         assert box.draft(reply) == result and box.book.drafts() == []
+
+
+@pytest.mark.parametrize("lesson, empty", [
+    # Written by the 9B on the laptop, 25 Dec 2026.
+    ("Verify proper spelling of names before stating them.", True), ("Verify specific facts like opening times before stating them.", True),
+    ("Verify specific spellings of names against the user's correction.", True), ("Include specific details from the user's correction in the revised response.", True),
+    ("Read the full request before generating to ensure all details are included.", True), ("Verify the current location of the event before stating it.", True),
+    ("Count independent sources, not repeated reports from the same origin.", False), ("Search multiple sources before concluding a negative result.", False),
+    ("Verify location by analyzing visual evidence in images rather than relying solely on user-provided tags.", False),
+    ("Verify if multiple reports cite the same primary source before counting them as independent sources.", False),
+    ("Use the median value to represent a typical amount when the data contains extreme outliers.", False),
+])
+def test_empty_advice_is_no_lesson(home, lesson, empty):
+    box = Book(home)
+    box.corrected()
+    assert box.draft(REPLY.replace(LESSON, lesson)) == ("no lesson" if empty else "drafted")
 
 
 def test_trigger_words_come_from_the_request_not_the_correction(home):
@@ -141,7 +155,7 @@ def test_trigger_words_come_from_the_request_not_the_correction(home):
     assert box.skills.lessons_for("Are these sources good?")[0][0] == skill.name and box.skills.lessons_for("the resourceful one") == []
     # None of its words fit: the words its description shares with the request are used.
     box.corrected("c2", before=turn("r1", "Compare the thefts in both towns"), now=turn("r2", "No, you compared totals"))
-    assert box.draft("PROBLEM: METHOD\nLESSON: Work out figures per person first.\nWHEN: compare groups of unequal size\nWORDS: per capita, density") == "drafted"
+    assert box.draft("LESSON: Work out figures per person first.\nWHEN: compare groups of unequal size\nWORDS: per capita, density") == "drafted"
     assert box.book.drafts()[0]["triggers"] == ["compare"]
 
 
