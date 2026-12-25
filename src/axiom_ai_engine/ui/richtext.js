@@ -9,7 +9,7 @@ const HEADING = /^\s{0,3}(#{1,6})\s+(.+?)\s*#*$/;
 const RULE = /^\s{0,3}([-*_])(\s*\1){2,}\s*$/;
 const QUOTE = /^\s{0,3}>\s?(.*)$/;
 
-// "links" holds the addresses that may be pressed: only a course file's own, never one an AI wrote.
+// "links" holds the addresses that may be pressed: a course file's own and those an internet search returned, never one an AI wrote.
 function renderText(text, links) {
   const box = el("div", { class: "final" });
   String(text || "").split(/```[a-zA-Z0-9_+-]*\n?/).forEach((part, index) => {

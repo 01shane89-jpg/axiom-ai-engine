@@ -1102,6 +1102,9 @@ function fillSettings() {
   $("engine_autostart").checked = settings.engine_autostart !== false;
   $("network_scan").checked = Boolean(settings.network_scan);
   $("wireshark").checked = Boolean(settings.wireshark);
+  $("web_lookup").checked = Boolean(settings.web_lookup);
+  $("search-key").value = "";
+  renderSearchKey();
   $("self_check").checked = Boolean(settings.self_check);
   $("self_improve").checked = settings.self_improve !== false;
   $("self_check_hour").value = settings.self_check_hour ?? 3;
@@ -1311,6 +1314,14 @@ $("model-scan").addEventListener("click", async () => {
       el("button", { class: "link", type: "button", text: "Add", onclick: () => addModel(file.path) })));
   }
 });
+async function renderSearchKey() {
+  try { $("search-key").placeholder = (await api("GET", "/api/search-key")).set ? "Set (hidden). Type a new one to replace it." : "Not set"; }
+  catch (error) { $("settings-error").textContent = error.message; }
+}
+$("search-key-clear").addEventListener("click", async () => {
+  try { await api("POST", "/api/search-key", { key: "" }); $("search-key").value = ""; await renderSearchKey(); }
+  catch (error) { $("settings-error").textContent = error.message; }
+});
 async function saveSettings() {
   const chosen = document.querySelector('input[name="active-model"]:checked');
   const body = {
@@ -1330,6 +1341,7 @@ async function saveSettings() {
   body.engine_autostart = $("engine_autostart").checked;
   body.network_scan = $("network_scan").checked;
   body.wireshark = $("wireshark").checked;
+  body.web_lookup = $("web_lookup").checked;
   body.self_check = $("self_check").checked;
   body.self_improve = $("self_improve").checked;
   body.self_check_hour = Number($("self_check_hour").value);
@@ -1367,6 +1379,7 @@ $("settings-form").addEventListener("keydown", async (event) => {
   const slot = OTHERS.find(({ key, box }) => [`pairing-code${box}`, `other_computer_address${key}`, `other_computer_name${key}`].includes(field.id));
   if (slot) { $(`pairing-save${slot.box}`).click(); return; }
   if (field.id === "model-key" || field.id === "remote_model_url" || field.id === "remote_model_name") { $("model-key-save").click(); return; }
+  if (field.id === "search-key") { if (await saveTypedCodes()) { await renderSearchKey(); flashSaved(); } return; }
   if (await saveSettings()) flashSaved();
 });
 // The main Save takes a typed key or code too. It used to close the window and lose them without a word.
@@ -1374,6 +1387,8 @@ async function saveTypedCodes() {
   try {
     if ($("model-key").value) await api("POST", "/api/model-key", { key: $("model-key").value });
     $("model-key").value = "";
+    if ($("search-key").value) await api("POST", "/api/search-key", { key: $("search-key").value });
+    $("search-key").value = "";
     for (const { id, box } of OTHERS) {
       const typed = $(`pairing-code${box}`);
       if (typed.value.trim()) await api("POST", "/api/pairing-code", { code: typed.value, computer: id });

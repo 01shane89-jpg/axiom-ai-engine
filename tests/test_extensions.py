@@ -231,7 +231,7 @@ def test_web_plugin_turns_html_into_text(monkeypatch):
 
 def test_web_plugin_speaks_mcp():
     reply = plugin_web.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
-    assert reply["result"]["tools"][0]["name"] == "fetch_url"
+    assert [tool["name"] for tool in reply["result"]["tools"]] == ["web_search", "fetch_url"]
     reply = plugin_web.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "fetch_url", "arguments": {"url": "http://127.0.0.1/"}}})
     assert reply["result"]["isError"] is True
     assert plugin_web.handle({"jsonrpc": "2.0", "method": "notifications/initialized"}) is None

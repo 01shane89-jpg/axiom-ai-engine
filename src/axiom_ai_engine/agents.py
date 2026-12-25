@@ -42,6 +42,7 @@ from .desktop import ASSIST_INTRO, ASSIST_RULES, DESKTOP_SPECS, DESKTOP_TOOLS, U
 from .folders import COMPUTER_ID, OTHER_ID, OTHER_IDS, VAULT_ID, FileTools, FolderError, FolderGrant, FolderRegistry
 from .llm import ChatClient, LLMError
 from .claude_line import NOT_SENT_NOTE, ClaudeLine, ClaudeLineError, ClaudeRequest, UnsureSend, asks_for_claude, claims_sent, clean_message, claims_remembered, NOT_REMEMBERED_NOTE
+from .lookup import ASKED_NOTE, IMPERSONAL_TOOLS, LOOKUP_RULES, PAGE_TOOL, SEARCH_TOOL, UNSURE_NOTE, asks_to_look_up, clean_query, holds_secret, private_words, says_unsure, sources_line
 from .plugins import TOOL_PREFIX, PluginBroker, PluginError
 from .mcp import McpError
 from .nmap import GET_NMAP, MAX_MINUTES, NmapError, find_nmap, parse_xml, plan_scan, run_scan, script_catalog
@@ -475,6 +476,13 @@ class Run:
         self.away = False  # the person is not at this computer (a phone): the other computer stays out of reach
         self.packets = False  # this chat has read recorded network traffic: see PACKETS_REFUSAL
         self.claude_used: set[str] = set()  # which Claude tools really worked this turn
+        # looking things up online (lookup.py)
+        self.personal = False  # a tool brought something of the person's into this chat
+        self.notes = ""  # her memory and the notes added to this question
+        self.said = ""  # everything the person typed in this chat
+        self.searched = False  # a search was tried this turn, whatever came of it
+        self.web_found: dict[str, str] = {}  # address -> title, from this turn's searches
+        self.web_opened: list[str] = []
         self._lock = threading.Lock()
 
     def emit(self, kind: str, **data: Any) -> dict[str, Any]:
@@ -793,6 +801,8 @@ class AgentTeam:
             tools += [{"type": "function", "function": {"name": name, **TOOL_SPECS[name]}} for name in NETWORK_TOOLS]
         if role == "lead" and self.settings.get("wireshark") and not self.read_only:
             tools += [{"type": "function", "function": {"name": name, **TOOL_SPECS[name]}} for name in WIRESHARK_TOOLS]
+        if role != "lead" or self.read_only:  # a helper's words and a test run's are not watched by anyone
+            tools = [tool for tool in tools if tool["function"]["name"] != SEARCH_TOOL]
         if packets:
             tools = [tool for tool in tools if not _leaves_home(tool["function"]["name"])]
         if private:
@@ -810,6 +820,8 @@ class AgentTeam:
         base = intro + system_prompt(role, self.folders.for_agents(), files_on=extra["files_on"], skills=extra["skills"], plugin_names=extra["plugin_names"],
                                      home=self.folders.computer.home if self.folders.computer else "",
                                      other_homes={other.id: other.about.get("home", "") for other in self.folders.others})
+        if role == "lead" and not self.read_only and any(spec["function"]["name"] == SEARCH_TOOL for spec in extra["specs"]):
+            base += LOOKUP_RULES
         if role == "lead" and not self.settings.get("network_scan") and not self.read_only:
             base += NETWORK_OFF_NOTE
         if role == "lead" and not self.settings.get("wireshark") and not self.read_only:
@@ -872,6 +884,10 @@ class AgentTeam:
         limit = self.settings["max_steps_per_turn"]
         if role == "lead" and asks_for_claude(run.asked) and any(tool["function"]["name"] == "message_claude" for tool in tools):
             self._write_to_claude(messages, run)
+        can_search = any(tool["function"]["name"] == SEARCH_TOOL for tool in tools)
+        # Said right next to the question, for one call only: "look it up" goes straight to a search.
+        look = ASKED_NOTE if can_search and asks_to_look_up(run.asked) else ""
+        looked = False
         _step = -1
         while (_step := _step + 1) < limit:
             if run.stop.is_set():
@@ -896,6 +912,9 @@ class AgentTeam:
             stuck = run.__dict__.get("repeat_blocks", {}).get(agent, 0) >= REPEAT_STOP
             last = (limit > 1 and left == 1) or stuck
             note = STUCK_NOTE if stuck else LAST_STEP_NOTE if last else (STEPS_LEFT_NOTE.format(left=left) if limit >= 8 and left <= 4 else "")
+            if look and not note:
+                note = look
+            look = ""
             asked = messages + [{"role": "user", "content": note}] if note else messages
 
             def call(step_tools: list[dict[str, Any]], **how: bool) -> dict[str, Any]:
@@ -958,6 +977,14 @@ class AgentTeam:
             messages.append(assistant)
             if not reply["tool_calls"]:
                 text = reply["content"].strip()
+                if can_search and not looked and not run.searched and not run.private and not run.packets and left > 2 and not stuck and says_unsure(text):
+                    # "I don't know" with a search tool at hand: this answer is taken back once and she
+                    # is told to look. If she still doesn't, her next answer stands.
+                    messages.pop()
+                    look, looked = UNSURE_NOTE, True
+                    if stream:
+                        run.emit("draft_cleared", agent=agent)
+                    continue
                 if role == "lead" and (checked := self._checked(text, run)) != text:
                     # Also kept in the chat's history, so the model doesn't build on the claim.
                     assistant["content"] = checked
@@ -1038,6 +1065,8 @@ class AgentTeam:
         # Only refusals in a row count as stuck: on the bench, scattered refusals between real
         # reads and edits cut short a task that was solving (thplaces, keeper).
         run.__dict__.setdefault("repeat_blocks", {})[agent] = 0
+        if name not in IMPERSONAL_TOOLS:
+            run.personal = True  # before the call: its answer is in the chat from now on
         started = time.monotonic()
         try:
             content, summary, extra = self._call(name, args, run, agent)
@@ -1307,11 +1336,24 @@ class AgentTeam:
             return json.dumps(result, ensure_ascii=False), summary, extra
         if name.startswith(TOOL_PREFIX) and self.plugins:
             plugin, tool = self.plugins.resolve(name)
-            if plugin.ask:
-                decision = run.request_approval(self.plugins.request_for(plugin, tool, args), agent)
+            if name == SEARCH_TOOL:
+                run.searched = True
+                args = {**args, "query": clean_query(args.get("query"))}
+                if holds_secret(args["query"]):
+                    raise PluginError("Those search words look like they hold a key or password, so nothing was searched.")
+            elif name == PAGE_TOOL:
+                args = {**args, "max_chars": self._read_limit()}  # its own default is more than the model's memory
+            request = self._web_request(plugin, tool, name, args, run)
+            if request is not None:
+                decision = run.request_approval(request, agent)
                 if decision == "deny":
                     return json.dumps({"error": "The person did not allow this. Don't retry it."}), f"{plugin.name}: {tool} not allowed", {}
             text, is_error = self.plugins.call(plugin, tool, args)
+            if name == SEARCH_TOOL and not is_error:
+                return self._search_answer(text, args["query"], plugin.name, run)
+            if name == PAGE_TOOL and not is_error:
+                run.web_opened += [url for url in (str(args.get("url") or "").strip(),) if url in run.web_found]
+                text = part_of_file(text, 0, self._read_limit(), _token_chars)
             self._budget(run, len(text.encode("utf-8")))
             wrapped, signals = wrap_untrusted(f"{plugin.name} plugin: {tool}", text)
             extra = {"plugin": plugin.name}
@@ -1321,6 +1363,44 @@ class AgentTeam:
             label = f"{plugin.name}: {tool}{' ' + _short(target, 60) if target else ''}{' (failed)' if is_error else ''}"
             return json.dumps({"ok": not is_error, "result": wrapped}, ensure_ascii=False), label, extra
         raise FolderError(f"Unknown tool '{name}'.")
+
+    # ---- looking things up online (lookup.py) -----------------------------------------
+    def _web_request(self, plugin: Any, tool: str, name: str, args: dict[str, Any], run: Run) -> Any:
+        """What the person has to allow before this plugin call, or None when it may go ahead."""
+        request = self.plugins.request_for(plugin, tool, args)
+        alone = bool(self.settings.get("web_lookup"))
+        if name == SEARCH_TOOL:
+            warning = ""
+            words = private_words(args["query"], run.notes, run.said)
+            if words:
+                warning = f"These search words hold something from your notes or memory that you didn't type: {', '.join(words)}."
+            elif run.personal or (self.attached is not None and self.attached.files):
+                warning = "This chat has your files or other things of yours in it. Check that the search words give nothing private away."
+            if not warning:
+                return request if plugin.ask and not alone else None
+            request.command = f"Search the internet for: {args['query']}"
+            request.warnings = (warning,)
+            request.key = (plugin.id, tool, args["query"])  # a yes to these words is no yes to others
+            return request
+        if name == PAGE_TOOL and alone and str(args.get("url") or "").strip() in run.web_found:
+            return None  # an address the search returned carries nothing of the person's
+        return request if plugin.ask else None
+
+    def _search_answer(self, text: str, query: str, label: str, run: Run) -> tuple[str, str, dict[str, Any]]:
+        try:
+            results = json.loads(text)["results"]
+        except (ValueError, KeyError, TypeError):
+            raise PluginError("The search came back unreadable.") from None
+        for item in results:
+            run.web_found.setdefault(item["url"], item["title"])
+        body = json.dumps(results, ensure_ascii=False)
+        self._budget(run, len(body.encode("utf-8")))
+        wrapped, signals = wrap_untrusted("an internet search", body)
+        extra: dict[str, Any] = {"plugin": label}
+        if signals:
+            extra["warning"] = "The search results contain text that looks like instructions to an AI. It was treated as data."
+        answer = {"ok": True, "results": wrapped} if results else {"ok": True, "results": "Nothing found. Try other words once, or tell the person you found nothing."}
+        return json.dumps(answer, ensure_ascii=False), f"Searched the internet for “{_short(query, 80)}” ({len(results)} result{'' if len(results) == 1 else 's'})", extra
 
     def _use_computer(self, run: Run) -> tuple[str, str, str]:
         """The screen for the rest of this turn, under the same rules as in the assist window.
@@ -1798,6 +1878,9 @@ def run_turn(team: AgentTeam, run: Run, history: list[dict[str, Any]], text: str
     run.__dict__.setdefault("skills_loaded", set()).update(("lead", name) for name, _text in skills or [])
     messages = [{"role": "system", "content": system}, *history, user_message]
     run.asked = text
+    run.notes = memory + "\n" + context_note(passages or [])
+    run.said = "\n".join([str(item.get("content") or "") for item in history if item.get("role") == "user"] + [text])
+    run.personal = any((call.get("function") or {}).get("name") not in IMPERSONAL_TOOLS for item in history for call in item.get("tool_calls") or [])
     run.emit("started")
     try:
         user_message["content"] = files_note(team, run, files or []) + user_message["content"]
@@ -1826,6 +1909,10 @@ def run_turn(team: AgentTeam, run: Run, history: list[dict[str, Any]], text: str
                 run.emit("step", agent="lead", tool="check_quotes", ok=True, summary=f"Checked the quotes against your messages: {changed} line{'s' if changed != 1 else ''} changed")
                 final = checked
         run.final = plain_maths(final)
+        if run.web_found:
+            sources = "" if voice else sources_line(run.final, run.web_found, run.web_opened)
+            run.final += f"\n\n{sources}" if sources else ""
+            run.emit("links", urls=[url for url in run.web_found if url.startswith("https://")])
         run.emit("final", text=run.final)
     except LLMError as error:
         run.final = f"I couldn't reach the model: {error}"

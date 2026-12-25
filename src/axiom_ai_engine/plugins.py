@@ -3,7 +3,8 @@
 Two plugins are built in:
 - files: the approved-folder tools (list, read, search, drafts, code edits). Switching it
   off takes every file tool away from the agents.
-- web: fetch_url, a small MCP server shipped with the app (plugin_web.py).
+- web: web_search and fetch_url, a small MCP server shipped with the app (plugin_web.py). When a
+  search may go ahead without asking is decided in lookup.py.
 
 The person can add any MCP server (a command the app starts). Every plugin:
 - declares what it touches (network, files, keys), shown in the Skills & plugins window;
@@ -25,6 +26,7 @@ from typing import Any
 from uuid import uuid4
 
 from .fileio import atomic_write_json
+from .lookup import KEY_FILE
 from .mcp import McpClient, McpError, result_text
 
 PERMISSIONS = ("network", "files", "keys")
@@ -48,12 +50,13 @@ class Plugin:
     env: dict[str, str] = field(default_factory=dict)
 
 
-def builtin_plugins() -> list[Plugin]:
+def builtin_plugins(home: Path) -> list[Plugin]:
     return [
         Plugin(id="files", name="Files", description="Read, search and (in draft or code folders) write files in the folders you approved.",
                command=[], permissions=["files"], enabled=True, ask=False, builtin=True),
-        Plugin(id="web", name="Web", description="Fetch public web pages as text (fetch_url). Never reaches this computer or your local network.",
-               command=[sys.executable, "-m", "axiom_ai_engine.plugin_web"], permissions=["network"], enabled=True, ask=True, builtin=True),
+        Plugin(id="web", name="Web", description="Search the internet (web_search) and read public web pages as text (fetch_url). Never reaches this computer or your local network. Settings > Looking things up lets searches go ahead without asking.",
+               command=[sys.executable, "-m", "axiom_ai_engine.plugin_web"], permissions=["network"], enabled=True, ask=True, builtin=True,
+               env={"WEB_SEARCH_KEY_FILE": str(home / KEY_FILE)}),  # where the key is, never the key
     ]
 
 
@@ -78,6 +81,7 @@ class PluginRequest:
     timeout: int
     key: tuple[str, str, str]
     kind: str = "plugin"
+    warnings: tuple[str, ...] = ()
 
 
 class PluginBroker:
@@ -100,7 +104,7 @@ class PluginBroker:
         saved = self._saved()
         overrides = saved.get("builtin") or {}
         plugins = []
-        for plugin in builtin_plugins():
+        for plugin in builtin_plugins(self.home):
             choice = overrides.get(plugin.id) or {}
             plugin.enabled = bool(choice.get("enabled", plugin.enabled))
             plugin.ask = bool(choice.get("ask", plugin.ask)) if plugin.id != "files" else False
