@@ -487,6 +487,11 @@ under `people`), then stop sharing in Tailscale.
   task as a fresh, read-only chat, scores the plain checks and asks the model for a 1-5 grade
   against the ideal answer, and keeps each run's results so you can see whether a change helped.
   Keep the tests outside the vault, so the assistant can't look the answers up.
+- **Coaching.** `python -m axiom_ai_engine.casebench` runs a folder of cases against one playbook and
+  scores the plain checks only. `--review` writes the cases and answers out for coaches, without the right
+  answers. Keep the cases that decide whether coaching worked in a `sealed` folder inside the tests folder:
+  `--sealed` saves only totals for them, and the room refuses their text. What Claude or ChatGPT writes may
+  become an instruction if you approve it, but never training data for a model: their terms rule that out.
 
 ## Your data
 
