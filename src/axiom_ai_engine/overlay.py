@@ -1,8 +1,8 @@
 """What the person sees while she works their apps: a soft glow around the screen, a pointer
-of her own that glides to whatever she clicks, types in or reads, and she herself, small,
-standing beside the window with the step she is on written under her. The part of a window
-whose text she was given gets an outline. All of it follows real steps: she takes a page in
-at once, so nothing moves along the lines as if she were reading them one by one.
+of her own that glides to whatever she clicks, types in or reads, with the step she is on
+written under it. The part of a window whose text she was given gets an outline. All of it
+follows real steps: she takes a page in at once, so nothing moves along the lines as if she
+were reading them one by one. There is no picture of her here: it was tried and got in the way.
 
 It is only a picture. Clicks and keys go straight through it, it never takes the focus, and
 the person's own mouse is left alone. Plain Windows layered windows, so nothing to install.
@@ -15,7 +15,6 @@ from __future__ import annotations
 import ctypes
 import math
 import queue
-import random
 import threading
 import time
 from collections.abc import Callable
@@ -32,14 +31,10 @@ BREATH_SECONDS = 2.6
 ARROW = ((0, 0), (0, 21.5), (5.2, 17), (9, 25.2), (13, 23.4), (9.2, 15.4), (16, 15))
 QUIET_SECONDS = 300.0  # with no step for this long it goes away by itself; the next step brings it back
 MARK_SECONDS = 6.0  # the outline goes after this: the person may have scrolled since
-UNDER_MOUSE = 45  # how much of her is left (of 255) while the person's mouse is on her
-HER = 200  # she is a little see-through (of 255)
 MAX_STEP, MAX_SPEECH = 54, 420
 HOME_SECONDS = 30.0  # the assist window says every few seconds that it is still there
 HOME_ABOVE = 74  # the folded assist window and its margin (app.py)
 HOME_MIDDLE = 187  # from the side of the screen to the middle of that window
-HOME_TEXT = 190  # room for her words between her and that window
-GLIDE_SECONDS = 0.4
 Box = tuple[int, int, int, int]  # left, top, right, bottom
 MAX_WAIT = 0.8  # the most a step is ever held up for the pointer to arrive
 
@@ -163,21 +158,6 @@ def cut(text: str, most: int) -> str:
     return text if len(text) <= most else text[: most - 1].rstrip() + "…"
 
 
-def stand(window: Box, screen: Box, size: tuple[int, int], target: tuple[int, int], side: str, below: int = 0) -> tuple[int, int]:
-    """Where she stands (her top left corner): beside the window if there is room, else just
-    inside its edge, level with what she is working on and never on top of it. `side` is
-    the one to try first; `below` is the room her caption needs."""
-    width, height = size
-    y = min(max(target[1] - height // 2, screen[1]), max(screen[1], screen[3] - height - below))
-    places = []
-    for each in (side, "left" if side == "right" else "right"):
-        outside, inside = (window[0] - width, window[0]) if each == "left" else (window[2], window[2] - width)
-        places += [x for x in (outside, inside) if x >= screen[0] and x + width <= screen[2]]
-    clear = [x for x in places if not (x <= target[0] < x + width and y <= target[1] < y + height)]
-    x = (clear or places or [screen[0]])[0]
-    return x, y
-
-
 def glide(start: tuple[int, int], end: tuple[int, int], done: float) -> tuple[int, int]:
     """Where the pointer is on its way: slow, quick, slow."""
     done = min(1.0, max(0.0, done))
@@ -190,16 +170,12 @@ class Overlay:
     """show(), say(), mark() and point() from any thread; hide() when she is done. One thread
     of its own draws, and ends when hidden.
 
-    figure: gives her clips, {name: companion.Clip}; empty when there are none, or when the
-    person turned her off, and then there is only the glow and the pointer.
-    side: the side of a window she stands on when there is a choice."""
+    allowed: False while the app is locked: then her words don't stay either."""
 
-    def __init__(self, name: Callable[[], str] = lambda: "Sam", screen: Callable[[], Any] | None = None, figure: Callable[[], dict[str, Any]] = dict, side: Callable[[], str] = lambda: "left", allowed: Callable[[], bool] = lambda: True) -> None:
+    def __init__(self, name: Callable[[], str] = lambda: "Sam", screen: Callable[[], Any] | None = None, allowed: Callable[[], bool] = lambda: True) -> None:
         self._name = name
         self._screen = screen or WindowsScreen
-        self._figure = figure
-        self._side = side
-        self._allowed = allowed  # False while the app is locked: then she doesn't stay either
+        self._allowed = allowed
         self._home_until = 0.0
         self._lock = threading.Lock()
         self._orders: queue.SimpleQueue[tuple[Any, ...]] | None = None  # None: not showing
@@ -221,24 +197,23 @@ class Overlay:
             self._orders.put(order)
             return True
 
-    def point(self, x: int, y: int, *, click: bool = False, covered: bool = False, window: Box | None = None, wait: bool = True) -> None:
-        """Glide there; comes back when the pointer has arrived, or at once without `wait`.
-        window: the window it is in, which she goes to stand beside."""
+    def point(self, x: int, y: int, *, click: bool = False, covered: bool = False, wait: bool = True) -> None:
+        """Glide there; comes back when the pointer has arrived, or at once without `wait`."""
         self.show()
         arrived = threading.Event()
-        if self._order("point", x, y, click, covered, arrived, window) and wait:
+        if self._order("point", x, y, click, covered, arrived) and wait:
             arrived.wait(MAX_WAIT)
 
-    def say(self, text: str, busy: bool = True) -> None:
-        """The step she is on, under her. Not busy: she stands and waits."""
-        self._order("say", cut(text, MAX_STEP), busy)
+    def say(self, text: str) -> None:
+        """The step she is on, under her pointer."""
+        self._order("say", cut(text, MAX_STEP))
 
     def home(self, side: str) -> bool:
-        """Assist mode: she stays at this side of the screen, above the folded assist window,
-        also when she has nothing to do. Say it again within HOME_SECONDS or she goes.
-        False when there are no clips of her to show."""
+        """Assist mode: what she says floats at this side of the screen, above the folded
+        assist window, also when she has nothing to do. Say it again within HOME_SECONDS or
+        it goes. False when that isn't allowed now."""
         try:
-            if not self._allowed() or not self._figure():
+            if not self._allowed():
                 return False
         except Exception:  # noqa: BLE001
             return False
@@ -254,8 +229,8 @@ class Overlay:
         self._order("leave")
 
     def tell(self, text: str) -> None:
-        """What she says, floating under her."""
-        self._order("say", cut(text, MAX_SPEECH), False)
+        """What she says, floating above the assist window."""
+        self._order("say", cut(text, MAX_SPEECH))
 
     def mark(self, area: Box) -> None:
         """Outline the part of the screen she was given the text of."""
@@ -291,21 +266,16 @@ class Overlay:
         moves = screen.animated()
         began = last = time.monotonic()
         at: tuple[int, int] | None = None
-        try:
-            clips = self._figure()
-        except Exception:  # noqa: BLE001  - the glow and the pointer do without her
-            clips = {}
-        her = _Figure(screen, clips, moves, self._side()) if clips else None
+        words = _Words(screen)
         marked = checked = 0.0
         working = False
         while True:
             now = time.monotonic()
-            if her and her.home and now - checked > 0.5:
+            if words.home and now - checked > 0.5:
                 checked = now
                 if now > self._home_until or not self._allowed():
-                    self._home_until, her.home = 0.0, None
-                    her.goal = her.goal if working else None
-            if not working and not (her and her.home) and orders.empty() and now - began > 0.5:
+                    self._home_until, words.home = 0.0, None
+            if not working and not words.home and orders.empty() and now - began > 0.5:
                 return
             if working:
                 breath = 0.5 + 0.5 * math.cos((now - began) / BREATH_SECONDS * 2 * math.pi) if moves else 1.0
@@ -313,11 +283,10 @@ class Overlay:
             if marked and now - marked > MARK_SECONDS:
                 marked = 0.0
                 screen.mark(None)
-            if her:
-                her.draw()
+            words.draw()
             screen.pump()
             try:
-                order = orders.get(timeout=0.012 if her and her.gliding() else 0.06 if moves else 0.25)
+                order = orders.get(timeout=0.06 if moves and working else 0.25)
             except queue.Empty:
                 if now - last > QUIET_SECONDS and working:
                     orders.put(("rest",))
@@ -327,129 +296,86 @@ class Overlay:
             if kind == "rest":
                 working, marked, at = False, 0.0, None
                 screen.rest()
-                if not (her and her.home):
+                if not words.home:
                     return
-                her.go_home()
+                words.go_home()
             elif kind == "work" and not working:
                 working = True
                 screen.frame(None)
-            elif kind == "home" and her:
-                if her.home != order[1]:
-                    her.home = order[1]
+            elif kind == "home":
+                if words.home != order[1]:
+                    words.home = order[1]
                     if not working:
-                        her.go_home()
-            elif kind == "leave" and her:
-                her.home = None
+                        words.go_home()
+            elif kind == "leave":
+                words.home = None
                 if not working:
                     return
-            elif kind == "say" and her:
-                her.say(order[1], order[2])
+            elif kind == "say":
+                words.text = order[1]
             elif kind == "mark":
                 screen.mark(order[1])
                 marked = now
             if kind != "point":
                 continue
-            _, x, y, click, covered, arrived, window = order
+            _, x, y, click, covered, arrived = order
             if marked:
                 marked = 0.0
                 screen.mark(None)
             screen.frame((x, y))
             screen.glow(255)  # it may be another screen now
-            if her and window:
-                her.go(window, (x, y), covered)
             label = f"{name}, working behind this window" if covered else name
             start = at or screen.middle()
             if moves and start != (x, y):
                 seconds = min(0.45, 0.16 + math.dist(start, (x, y)) / 4500)
                 left = time.monotonic()
                 while (done := (time.monotonic() - left) / seconds) < 1:
-                    screen.pointer(glide(start, (x, y), done), label, 0, covered)
-                    if her:
-                        her.draw()
+                    on_the_way = glide(start, (x, y), done)
+                    screen.pointer(on_the_way, label, 0, covered)
+                    words.under(on_the_way)
+                    words.draw()
                     screen.pump()
                     time.sleep(0.012)
             at = (x, y)
             screen.pointer(at, label, 0, covered)
+            words.under(at)
+            words.draw()
             arrived.set()
             if click and moves:
                 left = time.monotonic()
                 while (done := (time.monotonic() - left) / RIPPLE_SECONDS) < 1:
                     screen.pointer(at, label, 1 + int(done * RIPPLE_FRAMES), covered)
-                    if her:
-                        her.draw()
                     screen.pump()
                     time.sleep(0.02)
                 screen.pointer(at, label, 0, covered)
 
 
-class _Figure:
-    """She herself: which clip and frame, where she stands and what is written under her."""
+class _Words:
+    """What is written on the screen, and where: under the pointer while she works; in assist
+    mode, with nothing going on, above the folded assist window."""
 
-    def __init__(self, screen: Any, clips: dict[str, Any], moves: bool, side: str) -> None:
-        self.screen, self.clips, self.moves, self.side = screen, clips, moves, side
-        self.text, self.busy, self.faint = "", False, False
-        self.home: str | None = None  # the side of the screen she stays at in assist mode
+    def __init__(self, screen: Any) -> None:
+        self.screen = screen
+        self.text = ""
+        self.at: tuple[int, int] | None = None  # the middle of the line; None: no place, so not shown
+        self.above = False
+        self.home: str | None = None  # the side of the screen they stay at in assist mode
         self._home_at: tuple[int, int] | None = None
-        self.start: tuple[int, int] | None = None
-        self.goal: tuple[int, int] | None = None  # None: she has no place, so she isn't shown
-        self.left = 0.0  # when she set out for it
-        self.name, self.began = "", 0.0
-        first = next(iter(clips.values()))
-        self.size = (first.width, first.height)
 
-    def say(self, text: str, busy: bool) -> None:
-        self.text = text
-        if busy != self.busy:
-            self.busy, self.name = busy, ""
-
-    def _go(self, goal: tuple[int, int]) -> None:
-        self.start = self._now() or goal
-        self.goal, self.left = goal, time.monotonic()
-
-    def go(self, window: Box, target: tuple[int, int], covered: bool) -> None:
-        self.faint = covered
-        self._go(stand(window, self.screen.room(), self.size, target, self.side, self.screen.sized(34)))
+    def under(self, pointer: tuple[int, int]) -> None:
+        """Below the name that hangs from the pointer."""
+        self.at, self.above = (pointer[0] + self.screen.sized(35), pointer[1] + self.screen.sized(50)), False
 
     def go_home(self) -> None:
         self.screen.at_home(self._home_at)
-        self.faint = False
-        if self.busy:
-            self.say(self.text, False)
-        left, top, right, bottom = self.screen.room()
+        left, _, right, bottom = self.screen.room()
         middle = left + self.screen.sized(HOME_MIDDLE) if self.home == "left" else right - self.screen.sized(HOME_MIDDLE)
-        goal = (middle - self.size[0] // 2, max(top, bottom - self.screen.sized(HOME_ABOVE + HOME_TEXT) - self.size[1]))
-        self._home_at = goal
-        self._go(goal)
-
-    def gliding(self) -> bool:
-        return self.moves and self.start != self.goal and time.monotonic() - self.left < GLIDE_SECONDS
-
-    def _now(self) -> tuple[int, int] | None:
-        if self.goal is None or self.start is None or not self.moves:
-            return self.goal
-        return glide(self.start, self.goal, (time.monotonic() - self.left) / GLIDE_SECONDS)
-
-    def _clip(self, now: float) -> Any:
-        clip = self.clips.get(self.name)
-        if clip is None or (self.moves and now - self.began >= len(clip) / clip.fps):
-            working = [name for name in self.clips if name.startswith("work")] if self.busy else []
-            choice = [name for name in working if name != self.name] or working or [name for name in self.clips if not name.startswith("work")] or list(self.clips)
-            self.name, self.began = random.choice(choice), now
-            clip = self.clips[self.name]
-        return clip
+        self.at = self._home_at = (middle, bottom - self.screen.sized(HOME_ABOVE))
+        self.above = True
 
     def draw(self) -> None:
-        at = self._now()
-        if at is None:
-            return
-        now = time.monotonic()
-        clip = self._clip(now)
-        (x, y), (width, height) = at, self.size
-        mouse = self.screen.mouse()
-        under = x <= mouse[0] < x + width and y <= mouse[1] < y + height
-        index = min(len(clip) - 1, int((now - self.began) * clip.fps)) if self.moves else 0
-        self.screen.figure(at, clip, (self.name, index), UNDER_MOUSE if under else 130 if self.faint else HER)
-        self.screen.caption((x + width // 2, y + height), self.text)
+        if self.at is not None:
+            self.screen.caption(self.at, self.text, self.above)
 
 
 class WindowsScreen:
@@ -499,7 +425,6 @@ class WindowsScreen:
             (user32, "MonitorFromWindow", w.HMONITOR, (w.HWND, w.DWORD)),
             (user32, "GetForegroundWindow", w.HWND, ()),
             (user32, "DrawTextW", ctypes.c_int, (w.HDC, w.LPCWSTR, ctypes.c_int, ctypes.POINTER(w.RECT), w.UINT)),
-            (user32, "GetCursorPos", w.BOOL, (ctypes.POINTER(w.POINT),)),
             (user32, "GetMonitorInfoW", w.BOOL, (w.HMONITOR, ctypes.POINTER(MonitorInfo))),
             (user32, "SystemParametersInfoW", w.BOOL, (w.UINT, w.UINT, pointer, w.UINT)),
             (user32, "PeekMessageW", w.BOOL, (ctypes.POINTER(w.MSG), w.HWND, w.UINT, w.UINT, w.UINT)),
@@ -528,7 +453,6 @@ class WindowsScreen:
             raise OSError("no window class")
         self._edges: list[dict[str, Any]] = []
         self._arrow: dict[str, Any] | None = None
-        self._her: dict[str, Any] | None = None
         self._caption: dict[str, Any] | None = None
         self._mark: list[dict[str, Any]] = []
         self._work: Box = (0, 0, 0, 0)
@@ -616,13 +540,13 @@ class WindowsScreen:
             self._edges.append(self._piece(area[0] + x, area[1] + y, width, height, pixels))
 
     def rest(self) -> None:
-        """No glow, pointer or outline; she may still be there."""
+        """No glow, pointer or outline; her words may still be there."""
         for piece in [*self._edges, *self._mark, *([self._arrow] if self._arrow else [])]:
             self._drop(piece)
         self._edges, self._mark, self._arrow = [], [], None
 
     def at_home(self, at: tuple[int, int] | None) -> None:
-        """Measure the screen she stays on: where she was before, or the one in use."""
+        """Measure the screen her words stay on: where they were before, or the one in use."""
         self._monitor = self._measure(self.user32.MonitorFromPoint(self.w.POINT(*at), 2) if at else self.user32.MonitorFromWindow(self.user32.GetForegroundWindow(), 1))
 
     def _measure(self, monitor: Any) -> tuple[int, int, int, int]:
@@ -653,16 +577,11 @@ class WindowsScreen:
 
     def _pieces(self) -> list[dict[str, Any]]:
         """Everything on show, the pointer last so that it is on top."""
-        return [*self._edges, *self._mark, *(piece for piece in (self._her, self._caption, self._arrow) if piece)]
+        return [*self._edges, *self._mark, *(piece for piece in (self._caption, self._arrow) if piece)]
 
     def room(self) -> Box:
         """The screen without the taskbar."""
         return self._work
-
-    def mouse(self) -> tuple[int, int]:
-        point = self.w.POINT(-99999, -99999)
-        self.user32.GetCursorPos(ctypes.byref(point))
-        return point.x, point.y
 
     def mark(self, area: Box | None) -> None:
         for piece in self._mark:
@@ -680,22 +599,6 @@ class WindowsScreen:
         for px, py, w, h in ((left, top, right - left, thick), (left, bottom - thick, right - left, thick), (left, top + thick, thick, bottom - top - 2 * thick), (right - thick, top + thick, thick, bottom - top - 2 * thick)):
             self._mark.append(self._piece(px, py, w, h, color * (w * h)))
             self._put(self._mark[-1], 255)
-
-    def figure(self, at: tuple[int, int], clip: Any, frame: tuple[str, int], alpha: int) -> None:
-        her = self._her
-        if her is None or (her["width"], her["height"]) != (clip.width, clip.height):
-            if her:
-                self._her = None
-                self._drop(her)
-            her = self._her = {**self._piece(*at, clip.width, clip.height, clip.frame(frame[1])), "now": (frame, at, alpha)}
-        elif her["now"] == (frame, at, alpha):
-            return
-        elif her["now"][0] != frame:
-            pixels = clip.frame(frame[1])
-            ctypes.memmove(her["bits"], pixels, len(pixels))
-        her["now"] = (frame, at, alpha)
-        her["x"], her["y"] = at
-        self._put(her, alpha)
 
     def sized(self, length: int) -> int:
         """A length on a screen at 100%, on this one."""
@@ -733,7 +636,8 @@ class WindowsScreen:
             gdi.DeleteObject(font)
         return width, height, floating(*layers)
 
-    def caption(self, middle: tuple[int, int], text: str) -> None:
+    def caption(self, middle: tuple[int, int], text: str, above: bool = False) -> None:
+        """Words centered on this point: hanging from it, or with their last line on it."""
         piece = self._caption
         if piece and piece["text"] != (text, self._scale):
             self._drop(piece)
@@ -743,7 +647,7 @@ class WindowsScreen:
         if piece is None:
             piece = self._caption = {**self._piece(0, 0, *self._floating(text)), "text": (text, self._scale)}
         x = max(self._work[0], min(middle[0] - piece["width"] // 2, self._work[2] - piece["width"]))
-        y = max(self._work[1], min(middle[1], self._work[3] - piece["height"]))
+        y = max(self._work[1], min(middle[1] - (piece["height"] if above else 0), self._work[3] - piece["height"]))
         if (piece["x"], piece["y"]) != (x, y) or not piece["shown"]:
             piece["x"], piece["y"] = x, y
             self._put(piece, 255)
@@ -774,6 +678,6 @@ class WindowsScreen:
     def close(self) -> None:
         for piece in self._pieces():
             self._drop(piece)
-        self._edges, self._mark, self._arrow, self._her, self._caption = [], [], None, None, None
+        self._edges, self._mark, self._arrow, self._caption = [], [], None, None
         self.pump()
         self.user32.UnregisterClassW(self._class, self.instance)

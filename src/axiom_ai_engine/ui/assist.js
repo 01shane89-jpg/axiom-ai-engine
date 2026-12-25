@@ -22,8 +22,8 @@
     throw new Refused(payload.error || `Request failed (${response.status})`, response.status);
   }
 
-  // Folded, she herself stands above this bar and her words float under her (overlay.py).
-  // Said again now and then, so she goes when this window does.
+  // Folded, her words float above this bar (overlay.py).
+  // Said again now and then, so they go when this window does.
   const her = { shown: false, text: "", sent: null, busy: false };
   async function tellHer() {
     if (her.busy || app.locked) return;
@@ -401,7 +401,6 @@
     for (const input of document.querySelectorAll('[name="autonomy"]')) input.checked = input.value === app.settings.assist_autonomy;
     $("a-need-name").checked = app.settings.assist_need_name !== false;
     $("a-show").checked = app.settings.assist_show !== false;
-    $("a-show-her").checked = app.settings.assist_show_her !== false;
     $("a-blocked").value = app.settings.assist_blocked || "";
     $("a-risky").value = app.settings.assist_risky_sites || "";
     $("a-own").value = app.settings.assist_own_site || "";
@@ -413,7 +412,7 @@
     try {
       app.settings = await call("POST", "/api/settings", {
         assist_side: document.querySelector('[name="side"]:checked').value, assist_autonomy: document.querySelector('[name="autonomy"]:checked').value,
-        assist_need_name: $("a-need-name").checked, assist_show: $("a-show").checked, assist_show_her: $("a-show-her").checked, assist_blocked: $("a-blocked").value, assist_risky_sites: $("a-risky").value, assist_own_site: $("a-own").value,
+        assist_need_name: $("a-need-name").checked, assist_show: $("a-show").checked, assist_blocked: $("a-blocked").value, assist_risky_sites: $("a-risky").value, assist_own_site: $("a-own").value,
       });
       openSettings(false);
       shell()?.assist_layout?.(app.settings.assist_side, app.folded);
@@ -433,8 +432,8 @@
     const status = await call("GET", "/api/assist");
     if (!status.available) line("a-error", status.problem);
     show();
-    // She stands on the screen when there are clips of her; otherwise this panel is all there is.
-    if (app.settings.assist_show !== false && app.settings.assist_show_her !== false && (await call("POST", "/api/assist/her", { on: true }).catch(() => ({}))).shown) { fold(true); await tellHer(); show(); }
+    // Her words float on the screen when that is on; otherwise this panel is all there is.
+    if (app.settings.assist_show !== false && (await call("POST", "/api/assist/her", { on: true }).catch(() => ({}))).shown) { fold(true); await tellHer(); show(); }
     await startListening();
   }
 

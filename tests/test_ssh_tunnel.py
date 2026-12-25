@@ -11,7 +11,7 @@ from test_other_computer import OTHER, Pair
 from axiom_ai_engine import helper, ssh_tunnel
 from axiom_ai_engine.config import DEFAULT_SETTINGS, SettingsError, validate_settings
 from axiom_ai_engine.folders import FolderError
-from axiom_ai_engine.other_computer import is_cable_address
+from axiom_ai_engine.other_computer import Channel, is_cable_address
 
 FAKE = """
 import socket, sys, threading
@@ -77,6 +77,12 @@ def test_why_it_did_not_work_is_said(through):
     through.settings["other_computer_address"] = f"ssh:den:{through.helper.port}"
     through.helper.close()
     time.sleep(0.6)
+    assert through.link.check() == "down" and "Is its window open" in through.link.error
+
+
+def test_a_helper_that_stays_silent_is_not_called_something_else(through, monkeypatch):
+    # On Windows a closed port can take its time to say no, so nothing comes at all.
+    monkeypatch.setattr(Channel, "_line", lambda self, wait, limit: None)
     assert through.link.check() == "down" and "Is its window open" in through.link.error
 
 
