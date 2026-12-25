@@ -894,6 +894,8 @@ class AgentTeam:
         # Said right next to the question, for one call only: "look it up" goes straight to a search.
         look = ASKED_NOTE if can_search and asks_to_look_up(run.asked) else ""
         looked = False
+        acted = False  # a tool has been used in this turn
+        cut_offs = 0
         _step = -1
         while (_step := _step + 1) < limit:
             if run.stop.is_set():
@@ -991,6 +993,17 @@ class AgentTeam:
                     if stream:
                         run.emit("draft_cleared", agent=agent)
                     continue
+                if reply.get("cut_off") and acted and tools and not last and not stuck and left > 2 and cut_offs < CUT_OFF_TRIES:
+                    # Mid-job, an answer that ran out of room with no tool call is a monologue, not an
+                    # answer: on 25 Dec, 11 of 23 cut-off answers in four coding runs were step-by-step
+                    # reasoning that became the final answer, and each of those tasks failed. It stays in
+                    # the history so the work isn't lost, and she is told to act.
+                    look = CUT_OFF_NOTE
+                    cut_offs += 1
+                    self.audit.record("cut_off_nudge", run_id=run.id, agent=agent, step=_step)
+                    if stream:
+                        run.emit("draft_cleared", agent=agent)
+                    continue
                 if role == "lead" and (checked := self._checked(text, run)) != text:
                     # Also kept in the chat's history, so the model doesn't build on the claim.
                     assistant["content"] = checked
@@ -1000,6 +1013,7 @@ class AgentTeam:
                 return text
             if reply["content"].strip():
                 run.emit("note", agent=agent, text=reply["content"].strip())
+            acted = True
             for call in reply["tool_calls"]:
                 if run.stop.is_set():
                     messages.append({"role": "tool", "tool_call_id": call["id"], "content": "Not run: the person pressed Stop."})
@@ -1646,6 +1660,11 @@ STEPS_LEFT_NOTE = (
 
 REPEAT_STOP = 3
 
+CUT_OFF_TRIES = 2
+CUT_OFF_NOTE = (
+    "Your last answer ran out of room before it finished, so it was not given as your answer. "
+    "Don't reason it all out in writing: take the next step with a tool now, or give a short final answer."
+)
 STUCK_NOTE = (
     "(You have repeated the same step several times without anything changing, so you are stuck and the tools "
     "are now off for this message. Answer now from what you have found: say what you tried, where you got stuck, "
