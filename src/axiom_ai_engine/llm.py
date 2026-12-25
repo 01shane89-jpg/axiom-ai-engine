@@ -33,6 +33,9 @@ class ChatClient:
         # Reasoning models (Qwen3 and later) think before answering. Off by default: the
         # thinking counts against the answer length and can use all of it.
         self.thinking = thinking
+        # The server's own window per request, when known (another computer can serve a bigger one
+        # than this computer's setting). 0 = use the context_size setting.
+        self.context_size = 0
 
     def _headers(self) -> dict[str, str]:
         headers = {"Content-Type": "application/json"}

@@ -520,3 +520,56 @@ def test_turn_record_counts_a_too_big_retry(parts, workspace):
     run = Run("c000000000000")
     _finish(make_team(parts, _TooBigOnce(reads + [answer("found it")], refuse_over=30_000), context_size=16384, max_output_tokens=1024), run)
     assert turn_record(run, max_steps=30)["overflow_retries"] == 1
+
+
+def test_trimming_follows_the_window_of_the_model_answering_now(parts):
+    from conftest import make_team as _make
+    def fresh():
+        return [{"role": "system", "content": "rules"}, {"role": "user", "content": "fix it"}] + [
+            m for i in range(8) for m in ({"role": "assistant", "content": "", "tool_calls": [{"id": str(i), "type": "function", "function": {"name": "read_file", "arguments": "{}"}}]},
+                                         {"role": "tool", "tool_call_id": str(i), "content": "y" * 4000})]
+    kept = lambda ms: sum(1 for m in ms if m.get("role") == "tool" and len(m["content"]) > 300)  # noqa: E731
+    small = _make(parts, ScriptedClient([]), context_size=16384, max_output_tokens=4096)
+    here = fresh(); small._trim(here)
+    big = ScriptedClient([]); big.context_size = 32768
+    wide = _make(parts, big, context_size=16384, max_output_tokens=4096)
+    there = fresh(); wide._trim(there)
+    assert kept(here) < 8 and kept(there) == 8
+    big.context_size = 0  # fell back to this computer's model: its own setting again
+    again = fresh(); wide._trim(again)
+    assert kept(again) == kept(here)
+
+
+def test_a_chat_sized_for_the_other_computer_still_fits_this_one_after_a_fall_back(parts):
+    """Cable pulled mid-chat: history kept for the Nitro's 32K goes to the ROG's 16K model."""
+    import json as _json
+    from conftest import make_team as _make
+    from axiom_ai_engine.llm import LLMError
+    from axiom_ai_engine.remote import FallbackClient
+
+    class Gone:
+        model = "remote"
+        context_size = 32768
+
+        def chat(self, *args, **kwargs):
+            raise LLMError("the other computer stopped answering")
+
+    class Here(ScriptedClient):  # refuses anything over its own 16K window, like llama-server
+        def chat(self, messages, tools=None, on_text=None, **kwargs):
+            size = sum(len(_json.dumps(m)) for m in messages) + len(_json.dumps(tools or []))
+            if size / 3.5 > 16384 - 4096:
+                self.calls.append({"refused": size})
+                raise LLMError(f"request ({int(size / 3.5)} tokens) exceeds the available context size")
+            return super().chat(messages, tools, on_text, **kwargs)
+
+    here = Here([answer("Still here, on this computer.")])
+    client = FallbackClient(Gone(), lambda: here, lambda why: None)
+    team = _make(parts, client, context_size=16384, max_output_tokens=4096)
+    messages = [{"role": "system", "content": "rules"}]
+    for turn in range(30):  # about 55K characters: fits the 32K window, not the 16K one
+        messages += [{"role": "user", "content": f"question {turn} " + "w" * 900}, {"role": "assistant", "content": "a" * 900}]
+    messages.append({"role": "user", "content": "latest question"})
+    run = Run("c000000000000")
+    final = team.run_loop("lead", messages, run, "lead")
+    assert final == "Still here, on this computer." and client.used == "local"
+    assert any("refused" in call for call in here.calls)  # it did arrive too big once, and was trimmed to fit
