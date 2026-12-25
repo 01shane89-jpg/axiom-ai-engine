@@ -42,7 +42,8 @@ from .desktop import ASSIST_INTRO, ASSIST_RULES, DESKTOP_SPECS, DESKTOP_TOOLS, U
 from .folders import COMPUTER_ID, OTHER_ID, OTHER_IDS, VAULT_ID, FileTools, FolderError, FolderGrant, FolderRegistry
 from .llm import ChatClient, LLMError
 from .claude_line import NOT_SENT_NOTE, ClaudeLine, ClaudeLineError, ClaudeRequest, UnsureSend, asks_for_claude, claims_sent, clean_message, claims_remembered, NOT_REMEMBERED_NOTE
-from .lookup import ASKED_NOTE, IMPERSONAL_TOOLS, LOOKUP_RULES, PAGE_TOOL, SEARCH_TOOL, UNSURE_NOTE, asks_to_look_up, clean_query, holds_secret, private_words, says_unsure, sources_line
+from .lookup import ASKED_NOTE, IMPERSONAL_TOOLS, LOOKUP_RULES, PAGE_TOOL, SEARCH_TOOL, UNSURE_NOTE, SearchKey, asks_to_look_up, clean_query, holds_secret, private_words, says_unsure, sources_line
+from .plugin_web import PERIODS
 from .plugins import TOOL_PREFIX, PluginBroker, PluginError
 from .mcp import McpError
 from .nmap import GET_NMAP, MAX_MINUTES, NmapError, find_nmap, parse_xml, plan_scan, run_scan, script_catalog
@@ -1348,7 +1349,7 @@ class AgentTeam:
                 decision = run.request_approval(request, agent)
                 if decision == "deny":
                     return json.dumps({"error": "The person did not allow this. Don't retry it."}), f"{plugin.name}: {tool} not allowed", {}
-            text, is_error = self.plugins.call(plugin, tool, args)
+            text, is_error = self._search(plugin, tool, args, run) if name == SEARCH_TOOL else self.plugins.call(plugin, tool, args)
             if name == SEARCH_TOOL and not is_error:
                 return self._search_answer(text, args["query"], plugin.name, run)
             if name == PAGE_TOOL and not is_error:
@@ -1386,21 +1387,48 @@ class AgentTeam:
             return None  # an address the search returned carries nothing of the person's
         return request if plugin.ask else None
 
+    def _search(self, plugin: Any, tool: str, args: dict[str, Any], run: Run) -> tuple[str, bool]:
+        """With the person's own search key, the search service; without one, a browser window on
+        this computer. The other one is tried only when the first doesn't work."""
+        screen = self.desktop or self.computer  # None when the person is away from this computer
+        if self.read_only or screen is None or not screen.can_search:
+            return self.plugins.call(plugin, tool, args)
+        service_first = SearchKey(self.plugins.home).is_set()
+        if service_first:
+            try:
+                text, is_error = self.plugins.call(plugin, tool, args)
+            except (PluginError, McpError) as error:
+                text, is_error = str(error), True
+            if not is_error:
+                return text, False
+        recent = args.get("recent")
+        try:
+            found = screen.search(args["query"], recent if recent in PERIODS else "", run.conversation_id, run.stop)
+            return json.dumps(found, ensure_ascii=False), False
+        except DesktopError as error:
+            if run.stop.is_set() or screen.locked():
+                raise
+            if service_first:
+                return f"{text} {error}", True
+            text, is_error = self.plugins.call(plugin, tool, args)
+            return (f"{error} The search service didn't work either: {text}", True) if is_error else (text, False)
+
     def _search_answer(self, text: str, query: str, label: str, run: Run) -> tuple[str, str, dict[str, Any]]:
         try:
-            results = json.loads(text)["results"]
+            found = json.loads(text)
+            results = found["results"]
         except (ValueError, KeyError, TypeError):
             raise PluginError("The search came back unreadable.") from None
         for item in results:
             run.web_found.setdefault(item["url"], item["title"])
-        body = json.dumps(results, ensure_ascii=False)
+        body = json.dumps({"results": results, "page": found["page"]} if found.get("page") else results, ensure_ascii=False)
         self._budget(run, len(body.encode("utf-8")))
         wrapped, signals = wrap_untrusted("an internet search", body)
         extra: dict[str, Any] = {"plugin": label}
         if signals:
             extra["warning"] = "The search results contain text that looks like instructions to an AI. It was treated as data."
         answer = {"ok": True, "results": wrapped} if results else {"ok": True, "results": "Nothing found. Try other words once, or tell the person you found nothing."}
-        return json.dumps(answer, ensure_ascii=False), f"Searched the internet for “{_short(query, 80)}” ({len(results)} result{'' if len(results) == 1 else 's'})", extra
+        return json.dumps(answer, ensure_ascii=False), f"Searched {found.get('engine') or 'the internet'} for “{_short(query, 80)}” ({len(results)} result{'' if len(results) == 1 else 's'})", extra
 
     def _use_computer(self, run: Run) -> tuple[str, str, str]:
         """The screen for the rest of this turn, under the same rules as in the assist window.

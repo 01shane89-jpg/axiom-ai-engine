@@ -25,6 +25,8 @@ Rules held here in code, whatever the model says:
 - Her own website (setting assist_own_site): she works it only in a browser window of her own,
   with her own sign-in, and never in the person's windows that show it. What she reads there
   stays on this computer: the chat becomes private (see agents.PRIVATE_TOOLS).
+- To look something up (search), she opens a search page in a browser window of her own, apart
+  from the person's browser and its sign-ins, reads it and closes it. She presses nothing there.
 """
 
 from __future__ import annotations
@@ -42,6 +44,7 @@ from typing import Any, Callable, Protocol
 from urllib.parse import unquote, urlsplit
 from uuid import uuid4
 
+from . import browser_search
 from .safety import KEEP_HERE
 from .sealed_page import KEYS as SEALED_KEYS
 from .sealed_vm import NAME as SEALED_NAME
@@ -54,6 +57,7 @@ MAX_TEXT_CHARS = 2500
 MAX_TYPE_CHARS = 20_000
 CALL_TIMEOUT = 25.0
 OPEN_SECONDS = 6.0
+SEARCH_SECONDS = 9.0  # for a results page to show its results
 
 
 class DesktopError(ValueError):
@@ -276,7 +280,7 @@ class DesktopRequest:
 class Desktop:
     """The checked way in: every tool call goes through here, never straight to the backend."""
 
-    def __init__(self, backend: Backend | None = None, problem: str = "", *, locked: Callable[[], bool] = lambda: False, settings: Callable[[], dict[str, Any]] = dict, own_profile: str = "", overlay: Any = None, sealed: Any = None) -> None:
+    def __init__(self, backend: Backend | None = None, problem: str = "", *, locked: Callable[[], bool] = lambda: False, settings: Callable[[], dict[str, Any]] = dict, own_profile: str = "", search_profile: str = "", overlay: Any = None, sealed: Any = None) -> None:
         self._backend = backend
         self._sealed = sealed  # the sealed browser machine (SealedBrowser), if there is one
         self.problem = problem
@@ -293,6 +297,7 @@ class Desktop:
         self._refused: set[str] = set()  # what the person said no to in this request
         self._welcome: set[int] = set()
         self._own_profile = own_profile  # where her own browser window keeps its sign-in
+        self._search_profile = search_profile  # her window for looking things up: never signed in anywhere
         self._private: set[str] = set()  # chats in which she has used her own website
         self._guarding = False
         self._overlay = overlay  # the glow and her pointer (overlay.py), or None
@@ -656,6 +661,84 @@ class Desktop:
                 raise
             self._say(READ_IT if name == "read_window" else summary)
             return result, summary
+
+    # ---- looking things up ------------------------------------------------------------
+    @property
+    def can_search(self) -> bool:
+        return self.available and bool(self._search_profile)
+
+    def search(self, query: str, recent: str, chat: str, stop: threading.Event | None = None) -> dict[str, Any]:
+        """Search the internet the way the person would: a search page in a browser window.
+        Returns {"engine", "results": [{title, url}], "page": the text on it}. The caller has
+        decided that these words may go out, and labels what comes back as untrusted."""
+        with self._lock:
+            backend = self._ready(stop)
+            if not self._search_profile:
+                raise DesktopError("There is no browser window for searching.")
+            if self._user not in ("", chat):
+                raise DesktopError(SCREEN_BUSY)
+            if chat in self._private:
+                raise DesktopError("This chat holds things from my own website, so nothing from it goes into a search.")
+            if not 2 <= len(query) <= browser_search.MAX_QUERY:
+                raise DesktopError(f"Search with a few words, at most {browser_search.MAX_QUERY} characters.")
+            problems = []
+            for engine in browser_search.ENGINES:
+                try:
+                    return self._search_with(backend, engine, engine.url(query, recent), stop)
+                except DesktopError as error:
+                    self._ready(stop)  # locked or stopped: no other engine either
+                    problems.append(f"{engine.name}: {error}")
+                finally:
+                    try:
+                        backend.close_own(self._search_profile)
+                    except DesktopError:
+                        pass  # it may never have opened
+            raise DesktopError("I couldn't search with the browser. " + " ".join(problems))
+
+    def _search_with(self, backend: Backend, engine: browser_search.Engine, url: str, stop: threading.Event | None) -> dict[str, Any]:
+        host = urlsplit(url).hostname or ""
+        kept_out = blocked_words(self.settings().get("assist_blocked", ""))
+        listed = str(self.settings().get("assist_risky_sites") or "")
+        if any(word in host for word in kept_out) or risky_site(url.split("?")[0], listed):
+            raise DesktopError("it is on the person's list of sites I keep out of.")
+        before = {window.handle for window in backend.windows()}
+        backend.open_own(url, self._search_profile)
+        mine: list[Window] = []
+
+        def stopped() -> bool:
+            return self.locked() or (stop is not None and stop.is_set())
+
+        def appeared() -> bool:
+            pid = backend.own_pid(self._search_profile)
+            mine[:] = [window for window in backend.windows() if pid and window.pid == pid and window.handle not in before]
+            return bool(mine) or stopped()
+
+        def loaded() -> bool:
+            return engine.shows((backend.address(mine[0]) or "").split("\n")[0]) or stopped()
+
+        wait_until(appeared, OPEN_SECONDS * 2, 0.25)
+        self._ready(stop)
+        if not mine:
+            raise DesktopError("my browser window didn't open.")
+        there = wait_until(loaded, SEARCH_SECONDS, 0.25)
+        self._ready(stop)
+        if not there:
+            raise DesktopError("it showed another page instead of results.")
+        deadline = time.monotonic() + SEARCH_SECONDS
+        while True:
+            controls, text = backend.read(mine[0])
+            self._ready(stop)
+            if not loaded():  # it moved on to another page while being read
+                raise DesktopError("it showed another page instead of results.")
+            links = browser_search.results(engine, [(item.name, item.value) for item in controls if item.kind == "link"])
+            found = [link for link in links if not risky_site(link["url"], listed) and not any(word in link["url"].lower() for word in kept_out)]
+            if found:
+                return {"engine": engine.name, "results": found, "page": text[:browser_search.MAX_PAGE_CHARS]}
+            if browser_search.ROBOT_CHECK.search(text):
+                raise DesktopError("it wants proof that a person is searching, and I don't answer those.")
+            if time.monotonic() > deadline:
+                raise DesktopError("no results showed up.")
+            time.sleep(0.3)
 
     def _do_list_windows(self, backend: Backend, args: dict[str, Any], approve: Any, stop: Any) -> tuple[dict[str, Any], str]:
         rows, hidden = [], 0

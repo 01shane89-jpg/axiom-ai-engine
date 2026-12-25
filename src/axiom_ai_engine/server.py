@@ -201,7 +201,7 @@ class Services:
         self.attachments.sweep(self.conversations.root)
         self.guard = Guard(home)
         self.sealed = SealedBrowser(home, self.settings.load, self.guard.locked, self.audit.record)
-        self.desktop = open_desktop(locked=self.guard.locked, settings=self.settings.load, own_profile=str((home / "own-browser").resolve()), sealed=self.sealed, figure=self.companion.clips)
+        self.desktop = open_desktop(locked=self.guard.locked, settings=self.settings.load, own_profile=str((home / "own-browser").resolve()), search_profile=str((home / "search-browser").resolve()), sealed=self.sealed, figure=self.companion.clips)
         self.desktop.guard_own()
         self.claude = ClaudeLine(home, self.guard.locked)
         self.room = Room(

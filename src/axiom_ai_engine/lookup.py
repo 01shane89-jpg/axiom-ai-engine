@@ -1,6 +1,7 @@
 """Look things up online when the assistant doesn't know: the rules around the Web plugin's search.
 
-The search itself is in plugin_web.py. What is decided here, in code and not by the model:
+The search itself is a results page read in a browser window on this computer (Desktop.search),
+or, with a search key, a search service (plugin_web.py). What is decided here, in code and not by the model:
 
 - When she should have searched: the person asked for it ("look it up online"), or her answer says
   she doesn't know or can't check. Small models often say that with a search tool right there.
