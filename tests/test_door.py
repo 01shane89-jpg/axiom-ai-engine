@@ -5,12 +5,14 @@ from __future__ import annotations
 import http.client
 import json
 import re
+import socket
 import threading
 import time
 
 import pytest
 
 from axiom_ai_engine.door import EVENT_KEYS, OWNER_ONLY, ROUTES, MemberDesk
+from axiom_ai_engine.doorstep import DoorServer
 from axiom_ai_engine.people import People, PeopleError
 from axiom_ai_engine.server import LOCKED_ROUTES
 from conftest import ScriptedClient, answer, tool_call
@@ -95,6 +97,21 @@ def test_shut_until_the_owner_opens_it(app):  # noqa: F811
     assert services.door.httpd.server_address[0] == "127.0.0.1"  # never on the network itself
     request(server, "POST", "/api/door", {"on": False, "address": ADDRESS})
     assert services.door.httpd is None
+
+
+def test_a_page_asking_for_every_file_at_once_is_not_turned_away():
+    """Tailscale passes all of a page's requests on together, before the door has taken the first."""
+    door, waiting = DoorServer(("127.0.0.1", 0), None), []
+    try:
+        for number in range(40):
+            try:
+                waiting.append(socket.create_connection(door.server_address, timeout=1))
+            except OSError as error:
+                raise AssertionError(f"request {number + 1} of 40 was turned away ({type(error).__name__})") from error
+    finally:
+        for connection in waiting:
+            connection.close()
+        door.server_close()
 
 
 def test_a_port_of_its_own(house):
