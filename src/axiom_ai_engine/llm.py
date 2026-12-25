@@ -109,7 +109,9 @@ class ChatClient:
             with opener.open(request, timeout=self.timeout) as response:
                 if on_text is not None and "text/event-stream" in (response.headers.get("Content-Type") or ""):
                     reply = _read_stream(response, on_text)
-                    self._check_cut_off(reply["content"], reply["tool_calls"], reply.pop("finish_reason"))
+                    finish = reply.pop("finish_reason")
+                    self._check_cut_off(reply["content"], reply["tool_calls"], finish)
+                    reply["cut_off"] = finish == "length"
                     return reply
                 payload = json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as error:
@@ -124,7 +126,8 @@ class ChatClient:
         except (KeyError, IndexError, TypeError) as error:
             raise LLMError("The model server's answer had no message.") from error
         content = message.get("content") or ""
-        self._check_cut_off(content, message.get("tool_calls"), (payload["choices"][0] or {}).get("finish_reason"))
+        finish = (payload["choices"][0] or {}).get("finish_reason")
+        self._check_cut_off(content, message.get("tool_calls"), finish)
         if on_text is not None and content:
             on_text(content)
         return {
@@ -132,6 +135,7 @@ class ChatClient:
             "tool_calls": _tool_calls(message.get("tool_calls") or []),
             "usage": payload.get("usage") or {},
             "timings": payload.get("timings") if isinstance(payload.get("timings"), dict) else {},
+            "cut_off": finish == "length",
         }
 
 

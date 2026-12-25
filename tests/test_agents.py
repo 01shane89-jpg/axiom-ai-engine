@@ -573,3 +573,34 @@ def test_a_chat_sized_for_the_other_computer_still_fits_this_one_after_a_fall_ba
     final = team.run_loop("lead", messages, run, "lead")
     assert final == "Still here, on this computer." and client.used == "local"
     assert any("refused" in call for call in here.calls)  # it did arrive too big once, and was trimmed to fit
+
+
+def test_a_cut_off_monologue_mid_job_is_not_the_answer(parts, workspace):
+    from axiom_ai_engine.agents import CUT_OFF_NOTE
+    registry, *_ = parts
+    (workspace / "a.txt").write_text("hello", encoding="utf-8")
+    grant = registry.add(str(workspace), "read")
+    ramble = {"content": "Let me trace this by hand. Wait, let me re-check", "tool_calls": [], "usage": {}, "cut_off": True}
+    client = ScriptedClient([tool_call("read_file", folder_id=grant.id, path="a.txt"), ramble, answer("It says hello.")])
+    run = Run("c000000000000")
+    history = _finish(make_team(parts, client), run)
+    assert run.final.startswith("It says hello.")
+    assert client.calls[2]["messages"][-1]["content"] == CUT_OFF_NOTE
+    # The cut-off text stays in the history so the work isn't lost.
+    assert any("trace this by hand" in str(item.get("content")) for item in client.calls[2]["messages"])
+    assert not any(CUT_OFF_NOTE in str(item.get("content")) for item in history)
+
+
+def test_a_cut_off_answer_stands_without_tools_used_or_after_two_nudges(parts, workspace):
+    registry, *_ = parts
+    grant = registry.add(str(workspace), "read")
+    long = {"content": "A long story.", "tool_calls": [], "usage": {}, "cut_off": True}
+    client = ScriptedClient([long])
+    run = Run("c000000000000")
+    _finish(make_team(parts, client), run)
+    assert run.final.startswith("A long story.") and len(client.calls) == 1
+    (workspace / "a.txt").write_text("hello", encoding="utf-8")
+    client = ScriptedClient([tool_call("read_file", folder_id=grant.id, path="a.txt"), long, long, long])
+    run = Run("c000000000000")
+    _finish(make_team(parts, client), run)
+    assert run.final.startswith("A long story.") and len(client.calls) == 4
