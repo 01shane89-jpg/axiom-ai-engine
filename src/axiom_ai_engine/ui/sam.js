@@ -624,7 +624,10 @@ const AxiomSam = (() => {
         view.clips[name] = URL.createObjectURL(blob);
       } catch (error) { if (load !== loadEpoch) return; }
     }
-    for (const video of document.querySelectorAll("video[data-sam-clip]")) { video.pause(); video.classList.remove("on", "under"); video.hidden = true; video.removeAttribute("src"); }
+    // Start again from rest: if she was switched to full body while the clips loaded, a clip
+    // may already be playing, and clearing the players under it left her frozen on the still.
+    stillFigure();
+    for (const video of document.querySelectorAll("video[data-sam-clip]")) video.removeAttribute("src");
     await loadMouths();
     pickClip();
   }
