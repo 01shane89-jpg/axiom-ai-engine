@@ -48,6 +48,7 @@ _CORRECTION = re.compile(
     r"^\W*(?:no|nope|wrong|incorrect)\b(?!\s+(?:problem|worries|need|thanks|thank))"
     r"|\b(?:that|this|it|you)(?:['\u2019]s| is| are|['\u2019]re| was| were) (?:wrong|incorrect|not right|not correct|not what I|mistaken)"
     r"|\byou (?:missed|forgot|skipped|left out|mixed up|should(?: have|['\u2019]ve|n['\u2019]t)|didn['\u2019]?t|did not|counted|got (?:that|it|this) wrong)\b"
+    r"|^\W*you (?:put|used|took|treated|added|made|gave|wrote|compared|ignored|repeated|assumed|guessed)\b"
     r"|\b(?:next time|from now on|in (?:the )?future)\b"
     r"|\b(?:do|try|check|redo|write) (?:it|that|this|them)? ?(?:again|over)\b",
     re.IGNORECASE)
