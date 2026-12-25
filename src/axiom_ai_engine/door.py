@@ -105,7 +105,7 @@ def _row(chat: dict[str, Any], working: bool) -> dict[str, Any]:
 
 
 SEAT_KEYS = ("id", "name", "company", "on", "problem", "answers", "limit", "models", "model", "level", "levels")
-MESSAGE_KEYS = ("from", "seat", "at", "text", "error", "cut", "model")
+MESSAGE_KEYS = ("from", "seat", "at", "text", "error", "cut", "model", "opened")
 COURSE_EVENTS = ("links", "picture", "choices")
 
 
@@ -195,7 +195,7 @@ class OwnerDesk:
     @staticmethod
     def _room_seats(status: dict[str, Any]) -> dict[str, Any]:
         return {"seats": [{key: seat[key] for key in SEAT_KEYS if key in seat} for seat in status["seats"]], "working": status["working"],
-                "max_rounds": status["max_rounds"], "project": bool(status["project"]["on"])}
+                "max_rounds": status["max_rounds"], "project": bool(status["project"]["on"]), "files": status["files"]["on"]}
 
     def _room_page(self, room: dict[str, Any], after: int = 0) -> dict[str, Any]:
         """Only what is new since the phone last looked, and what is shared by name and size: the

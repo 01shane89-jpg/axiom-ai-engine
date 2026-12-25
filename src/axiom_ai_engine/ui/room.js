@@ -48,13 +48,13 @@ function drawRoomSeats() {
       }) });
       box.append(el("label", { class: "choice" }, toggle, el("strong", { text: seat.name })));
       box.append(el("p", { class: "hint", text: `${seat.note} When on, everything in the room goes to ${seat.company} each time it answers.` }));
-      box.append(el("p", { class: "hint", text: `Today: ${seat.answers} of ${seat.limit} answers, ${seat.tokens.toLocaleString()} tokens of your plan. Stronger models and deeper thinking use it up faster.` }), ...roomModel(seat));
+      box.append(el("p", { class: "hint", text: `Today: ${seat.answers} of ${seat.limit} answers and file lookups, ${seat.tokens.toLocaleString()} tokens of your plan. Stronger models and deeper thinking use it up faster.` }), ...roomModel(seat));
     } else {
       box.append(el("strong", { text: seat.name }), el("p", { class: "hint", text: seat.note }));
     }
     if (seat.problem) box.append(el("p", { class: "room-problem", text: seat.problem }));
     return box;
-  }), ...drawRoomProject());
+  }), ...drawRoomFiles(), ...drawRoomProject());
   const busy = Boolean(room.status?.working);
   $("room-who").replaceChildren(el("legend", { class: "sr-only", text: "Who answers" }), ...roomSeats().map((seat) => {
     const pick = el("input", { type: "checkbox", value: seat.id, checked: roomCan(seat) && !room.skip.has(seat.id), disabled: !roomCan(seat) || busy,
@@ -62,6 +62,18 @@ function drawRoomSeats() {
     return el("label", { class: "choice" }, pick, el("span", { text: seat.name }));
   }));
   drawRoomLeaves();
+}
+
+// What they may look up by themselves. The app opens it for them, from the list below "Share".
+function drawRoomFiles() {
+  const files = room.status?.files;
+  if (!files) return [];
+  const toggle = el("input", { type: "checkbox", checked: files.on, onchange: () => roomDo(async () => {
+    try { room.status = await api("POST", "/api/room/seat", { seat: files.id, on: toggle.checked }); } finally { drawRoom(); }
+  }) });
+  return [el("div", { class: "room-seat", "data-seat": files.id },
+    el("label", { class: "choice" }, toggle, el("strong", { text: "They can open files" })),
+    el("p", { class: "hint", text: "Your notes and build documents for this room, the test scores and this app's own code. Nothing else: no chats, settings, folders or keys. Each answer shows what was opened. What Claude or ChatGPT opens goes to its company." }))];
 }
 
 // The owner's Claude project isn't a seat: it never answers here, it can only read a copy.
@@ -82,7 +94,7 @@ function drawRoomLeaves() {
   const line = $("room-leaves");
   const project = Boolean(room.status?.project?.on);
   line.classList.toggle("out", out.length > 0 || project);
-  line.textContent = out.length ? `Leaves this computer: when you press Send, everything in this room goes to ${out.map((seat) => seat.company).join(" and ")}.${project ? " Your Claude project can read it too." : ""}`
+  line.textContent = out.length ? `Leaves this computer: when you press Send, everything in this room${room.status?.files?.on ? " and any file they open" : ""} goes to ${out.map((seat) => seat.company).join(" and ")}.${project ? " Your Claude project can read it too." : ""}`
     : project ? "Your Claude project can read every room. Nothing here goes to another company right now."
     : "Nothing here goes to an outside company right now.";
 }
@@ -96,7 +108,7 @@ function roomReads(item) {
 
 function drawRoomShared() {
   const shared = room.open?.shared || [];
-  $("room-docs-hint").textContent = shared.length ? "Everyone here can read:" : "No documents or notes yet. They see only what is written in this room.";
+  $("room-docs-hint").textContent = shared.length ? "Everyone here can read:" : `No documents or notes yet. They see what is written in this room${room.status?.files?.on ? " and the files they open" : ""}.`;
   $("room-shared").hidden = !shared.length && !room.adding.length;
   $("room-shared").replaceChildren(...shared.map((item) => el("li", {}, el("span", { class: "attach-name", text: item.name.replace(/^(documents|notes|code)\//, ""), title: item.name }),
     el("span", { class: "attach-status", text: `${roomSize(item.text.length)}. ${roomReads(item)}.` }),
@@ -117,6 +129,7 @@ function drawRoomMessages() {
   const rows = (room.open?.messages || []).map((message) => el("article", { class: `room-msg${message.seat ? "" : " mine"}${message.error ? " failed" : ""}`, "data-seat": message.seat || "owner" },
     el("div", { class: "room-by" }, el("strong", { text: message.seat ? message.from : "You" }), el("span", { class: "hint", text: [new Date(message.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }), message.model].filter(Boolean).join(" · ") })),
     message.error ? el("p", { class: "room-problem", text: message.text }) : renderText(message.text),
+    message.opened?.length ? el("p", { class: "hint", text: `Opened: ${message.opened.join("; ")}` }) : null,
     message.cut ? el("p", { class: "hint", text: `${message.from} could only take in part of the room. The newest messages came first.` }) : null));
   const working = room.status?.working;
   if (working && working.room === room.open?.id) {
@@ -140,7 +153,7 @@ function drawRoom() {
 async function openRoom(id) {
   const got = await api("GET", `/api/room/progress?id=${id}`);
   room.open = got.room;
-  room.status = { seats: got.seats, working: got.working, project: got.project };
+  room.status = { seats: got.seats, working: got.working, project: got.project, files: got.files };
   drawRoom();
   $("room-messages").scrollTop = $("room-messages").scrollHeight;
   followRoom();
@@ -156,7 +169,7 @@ function followRoom() {
       const got = await api("GET", `/api/room/progress?id=${id}`);
       if (room.open.id !== id) return;
       room.open = got.room;
-      room.status = { seats: got.seats, working: got.working, project: got.project };
+      room.status = { seats: got.seats, working: got.working, project: got.project, files: got.files };
       drawRoom();
     } catch (error) { roomError(error.message); }
     followRoom();
@@ -191,7 +204,7 @@ async function addDocuments(files) {
 
 async function loadRooms() {
   const got = await api("GET", "/api/room");
-  room.status = { seats: got.seats, working: got.working, project: got.project };
+  room.status = { seats: got.seats, working: got.working, project: got.project, files: got.files };
   room.rooms = got.rooms;
   room.shareable = got.shareable;
 }

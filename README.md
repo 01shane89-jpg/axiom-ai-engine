@@ -352,13 +352,19 @@ ever claims a message was sent when it wasn't, the app adds a correction.
 
 The two speech bubbles in the left rail open a room for working out how to improve the assistant.
 You ask, then each seat you picked answers in turn and reads the others. After one to three rounds
-they stop and wait for you. What they say is a proposal: no seat has any tool, and nothing said there
+they stop and wait for you. What they say is a proposal: no seat can change or run anything, and nothing said there
 reaches the assistant's own chats or memory.
 
 - Claude and ChatGPT are off until you switch each one on in the room. When one answers, **everything
   in that room** goes to its company. A bar at the top says so before you press Send.
-- Only the room can leave: what you type, what you share, and what was said. In the room the assistant
-  reads nothing else, so she can't pass on your chats, memory, vault or files. Notes in the
+- **They can open files** while they answer: your `room-notes` and `build-documents` folders in the data
+  folder, the test scores, and this app's own code. A seat asks by name, line range or search word, and
+  the app looks it up in that fixed list, at most twice an answer. Nothing else can be opened: no chats,
+  settings, folders or keys. Each answer shows what was opened. What Claude or ChatGPT opens goes to its
+  company. The switch is in the room, and it is on until you turn it off. Put write-ups of what was built,
+  tested and measured in `build-documents` (`.md` or `.txt`), so they don't propose it again.
+- Only the room and those files can leave: what you type, what you share, what was said and what was
+  opened. In the room the assistant reads nothing else, so she can't pass on your chats, memory or vault. Notes in the
   `room-notes` folder in the data folder are shared in every new room, and you can remove any of them
   there. You can also share test scores (never the tests), and the app's own code.
 - **Add documents** takes PDF, Word, text, CSV and code files, or drop them on the room or paste them.
@@ -370,7 +376,7 @@ reaches the assistant's own chats or memory.
   (`claude auth login`) and Codex (`codex login`). A sign-in with an API key is refused, because it
   would bill every answer. Both start with their tools off, in an empty folder, and are stopped if they
   start one anyway. They do send the folder's path and your time zone along.
-- Each has at most 40 answers a day here, and the room shows how many tokens of your plan it used.
+- Each has at most 40 answers a day here, a look at files counts as one, and the room shows how many tokens of your plan it used.
 - Pick the **model and thinking level** for each one. ChatGPT offers the models Codex lists for your
   sign-in and starts on GPT-6.3 Astra, Medium. Each answer says which model gave it; for ChatGPT that
   is the one asked for, because Codex doesn't report it. Deeper thinking uses your plan up faster.

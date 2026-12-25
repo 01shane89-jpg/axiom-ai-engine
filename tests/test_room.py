@@ -101,7 +101,12 @@ def test_a_message_cannot_pretend_to_be_the_owner(made):
 def test_sam_reads_only_the_room(made):
     say(made, seats=["sam"])
     assert [m["role"] for m in made.sam[0]] == ["system", "user"]
-    assert json.loads(made.sam[0][1]["content"]) == {"shared": [], "messages": [{"from": "Owner", "text": "How do we make Sam faster?"}]}
+    got = json.loads(made.sam[0][1]["content"])
+    assert got["shared"] == [] and got["messages"] == [{"from": "Owner", "text": "How do we make Sam faster?"}]
+    assert set(got) == {"shared", "messages", "files", "opened", "looks_left", "owner_asks_now"} and got["opened"] == []
+    made.room.switch(module.FILES, False)
+    say(made, seats=["sam"])
+    assert set(json.loads(made.sam[1][1]["content"])) == {"shared", "messages", "owner_asks_now"}
 
 
 def test_safe_mode_blocks_sending_and_stops_a_round_half_way(made):

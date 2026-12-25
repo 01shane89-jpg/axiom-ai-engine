@@ -5,7 +5,7 @@
 
 const DoorRoom = (() => {
   const CHECK_MS = 2000, MOST_MISSES = 20, MOST_BYTES = 50 * 1024 * 1024;
-  const room = { can: false, wanted: location.hash === "#room", id: "", rooms: [], seats: [], shared: [], messages: [], working: null, project: false, skip: new Set(), adding: "", turn: 0, timer: 0 };
+  const room = { can: false, wanted: location.hash === "#room", id: "", rooms: [], seats: [], shared: [], messages: [], working: null, project: false, files: false, skip: new Set(), adding: "", turn: 0, timer: 0 };
 
   const can = (seat) => (!seat.company || seat.on) && !seat.problem;
   const picked = () => room.seats.filter((seat) => can(seat) && !room.skip.has(seat.id));
@@ -14,7 +14,7 @@ const DoorRoom = (() => {
   const file = (item) => item.name.replace(/^(documents|notes|code)\//, "");
 
   function take(got) {
-    for (const key of ["seats", "working", "project", "rooms", "shared"]) if (key in got) room[key] = got[key];
+    for (const key of ["seats", "working", "project", "files", "rooms", "shared"]) if (key in got) room[key] = got[key];
     if ("messages" in got) {
       room.id = got.id;
       room.messages = [...room.messages.slice(0, got.count - got.messages.length), ...got.messages];
@@ -39,6 +39,7 @@ const DoorRoom = (() => {
       const row = message.seat ? el("article", { class: "room-msg", "data-seat": message.seat },
         el("p", { class: "room-by" }, el("strong", { text: message.from }), el("span", { text: [when(message.at), message.model].filter(Boolean).join(" · ") })),
         message.error ? el("p", { class: "error", text: message.text }) : answer(message.text),
+        message.opened?.length ? el("p", { class: "small", text: `Opened: ${message.opened.join("; ")}` }) : null,
         message.cut ? el("p", { class: "small", text: `${message.from} could only take in part of the room. The newest messages came first.` }) : null) : mine(message.text);
       row.dataset.message = "";
       box.append(row);
@@ -55,7 +56,7 @@ const DoorRoom = (() => {
         box.append(el("p", { class: "small", text: seat.on ? seat.problem : "Off. Switch it on in the room on the computer." }));
         return box;
       }
-      box.append(el("p", { class: "small", text: `${seat.answers} of ${seat.limit} answers used today. Deeper thinking uses your plan up faster.` }));
+      box.append(el("p", { class: "small", text: `${seat.answers} of ${seat.limit} answers and file lookups used today. Deeper thinking uses your plan up faster.` }));
       if (!seat.models?.length) return box;
       const choose = (model, level) => act(async () => take(await api("POST", "/api/rooms/model", { seat: seat.id, model, level })));
       const pick = (label, options, value, change) => {
@@ -80,7 +81,7 @@ const DoorRoom = (() => {
     const out = picked().filter((seat) => seat.company).map((seat) => seat.company);
     const copy = room.project ? " Your Claude project can read it too." : "";
     $("room-leaves").classList.toggle("out", Boolean(out.length || room.project));
-    $("room-leaves").textContent = out.length ? `Send shares this whole room with ${out.join(" and ")}.${copy}` : `Send shares nothing with another company.${copy}`;
+    $("room-leaves").textContent = out.length ? `Send shares this whole room${room.files ? " and any file they open" : ""} with ${out.join(" and ")}.${copy}` : `Send shares nothing with another company.${copy}`;
     const count = room.shared.length;
     $("room-sum").textContent = room.adding ? `Reading ${room.adding}…` : `${count ? `${count} document${count === 1 ? "" : "s"} shared` : "Add documents"} · Models`;
     $("room-shared").replaceChildren(...room.shared.map((item) => el("li", {}, el("div", { text: file(item) }, el("div", { class: "small", text: `${size(item.chars)}. ${reads(item)}` })),
