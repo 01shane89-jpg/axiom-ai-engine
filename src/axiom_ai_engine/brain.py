@@ -43,6 +43,7 @@ MAX_FILES_PER_FOLDER = 20_000
 PASSAGE_CHARS = 1000
 WIKILINK = re.compile(r"\[\[([^\]|#\n]{1,120})(?:[#|][^\]\n]*)?\]\]")
 RESCAN_SECONDS = 120
+MAX_LINKS_LOOKED_AT = 60  # links checked per search when ranking them against the question
 VAULT_FRESH_SECONDS = 30  # a search re-checks the vault (small, mtime-only) at most this often
 STOPWORDS = set(
     "the and for are but not you your yours with this that these those from have has had was were will would "
@@ -62,6 +63,22 @@ def query_terms(text: str, limit: int = 12) -> list[str]:
         if len(seen) >= limit:
             break
     return seen
+
+
+def word_stem(word: str) -> str:
+    """A rough English stem, so a question's "memories" still counts as matching "memory" the way the
+    full-text index (porter) already matched it. Only used to count matched terms, never to search."""
+    for suffix, keep in (("ies", "y"), ("ing", ""), ("ed", ""), ("es", ""), ("s", "")):
+        if word.endswith(suffix) and len(word) - len(suffix) >= 3:
+            return word[: len(word) - len(suffix)] + keep
+    return word
+
+
+def matched_terms(terms: list[str], text: str) -> list[str]:
+    """The query terms a passage contains, by whole word or by stem."""
+    lowered = text.lower()
+    stems = {word_stem(word) for word in re.findall(r"[^\W_]{3,}", lowered)}
+    return [term for term in terms if term in lowered or word_stem(term) in stems]
 
 
 def split_passages(text: str) -> list[tuple[int, int, str]]:
@@ -296,8 +313,7 @@ class FileIndex:
             return []
         results = []
         for folder_id, path, first, last, passage, score in rows:
-            lowered = passage.lower()
-            matched = [term for term in terms if term in lowered]
+            matched = matched_terms(terms, passage)
             if len(matched) < min(min_terms, len(terms)):
                 continue
             results.append({
@@ -308,10 +324,13 @@ class FileIndex:
                 break
         return results
 
-    def follow_links(self, hits: list[dict[str, Any]], limit: int = 2) -> list[dict[str, Any]]:
+    def follow_links(self, hits: list[dict[str, Any]], limit: int = 2, *, text: str = "") -> list[dict[str, Any]]:
         """Notes the found passages link to with [[Note name]] (Obsidian style), one hop.
         A note about a person that links to [[Reels]] brings in the Reels note too, which
-        search alone would miss when the question doesn't use the word."""
+        search alone would miss when the question doesn't use the word. With the question's
+        text, a long linked note gives the passage that best matches the question, not just its
+        opening lines (so a map of links to manual sections lands on the right paragraph)."""
+        terms = query_terms(text)
         if not self.available or not hits:
             return []
         allowed = {grant.id: grant for grant in self.sources()}
@@ -323,25 +342,45 @@ class FileIndex:
                 if name and (hit["folder_id"], name) not in [(item[0], item[1]) for item in wanted]:
                     wanted.append((hit["folder_id"], name, hit["path"]))
         found: list[dict[str, Any]] = []
+        picked: list[tuple[int, int, str, tuple[Any, ...], str]] = []  # (score, order, folder, row, source)
         try:
             with self._connect() as db:
-                for folder_id, name, source in wanted:
-                    if len(found) >= limit or folder_id not in allowed:
+                for order, (folder_id, name, source) in enumerate(wanted[:MAX_LINKS_LOOKED_AT]):
+                    if folder_id not in allowed:
+                        continue
+                    if not terms and len(picked) >= limit:
                         break
                     target = name if name.lower().endswith(".md") else f"{name}.md"
-                    row = db.execute(
+                    rows = db.execute(
                         "SELECT path, start_line, end_line, text FROM passages WHERE folder_id = ? AND (lower(path) = lower(?) OR lower(path) LIKE lower(?)) "
-                        "ORDER BY length(path), start_line LIMIT 1",
+                        "ORDER BY length(path), start_line LIMIT 200",
                         (folder_id, target, f"%/{target}"),
-                    ).fetchone()
-                    if row and (folder_id, row[0]) not in have:
-                        have.add((folder_id, row[0]))
-                        found.append({
-                            "folder_id": folder_id, "folder": allowed[folder_id].label, "path": row[0],
-                            "lines": f"{row[1]}-{row[2]}", "text": row[3][:900], "matched": [], "score": 0.0, "linked_from": source,
-                        })
+                    ).fetchall()
+                    rows = [item for item in rows if item[0] == rows[0][0]] if rows else []
+                    if not rows or (folder_id, rows[0][0]) in have:
+                        continue
+                    row, score = rows[0], 0
+                    if terms:
+                        scored = [(len(matched_terms(terms, f"{name} {item[3]}")), -index) for index, item in enumerate(rows)]
+                        best = max(scored)
+                        score, row = best[0], rows[-best[1]]
+                    picked.append((score, order, folder_id, row, source))
         except sqlite3.Error:
-            return found
+            pass  # what was picked before the error still counts
+        # With the question, the links whose notes match it best come first; when none match, the
+        # first links in the found passage, as before.
+        if any(item[0] for item in picked):
+            picked = sorted((item for item in picked if item[0]), key=lambda item: (-item[0], item[1]))
+        for score, _order, folder_id, row, source in picked:
+            if len(found) >= limit:
+                break
+            if (folder_id, row[0]) in have:
+                continue
+            have.add((folder_id, row[0]))
+            found.append({
+                "folder_id": folder_id, "folder": allowed[folder_id].label, "path": row[0],
+                "lines": f"{row[1]}-{row[2]}", "text": row[3][:900], "matched": [], "score": 0.0, "linked_from": source,
+            })
         return found
 
     def status(self) -> dict[str, Any]:
