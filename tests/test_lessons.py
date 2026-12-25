@@ -135,6 +135,7 @@ def test_replies_that_are_no_lesson(home):
     ("Verify proper spelling of names before stating them.", True), ("Verify specific facts like opening times before stating them.", True),
     ("Verify specific spellings of names against the user's correction.", True), ("Include specific details from the user's correction in the revised response.", True),
     ("Read the full request before generating to ensure all details are included.", True), ("Verify the current location of the event before stating it.", True),
+    ("Incorporate specific requested details into the creative piece.", True), ("Include specific actions, responsible people, and deadlines in minutes.", False),
     ("Count independent sources, not repeated reports from the same origin.", False), ("Search multiple sources before concluding a negative result.", False),
     ("Verify location by analyzing visual evidence in images rather than relying solely on user-provided tags.", False),
     ("Verify if multiple reports cite the same primary source before counting them as independent sources.", False),

@@ -62,7 +62,7 @@ _PLACE = re.compile(r"https?:|www\.|\S@\S|[A-Za-z]:\\|\\\\|(?:^|\s)[~/][\w.-]+/|
 _EMPTY = re.compile(
     r"^(?:always |please )?(?:verify|check|confirm|ensure|double-check|make sure|validate)\b.{0,90}\b(?:before (?:stating|answering|giving|providing|presenting|reporting|responding|sharing|writing|including)|(?:is|are) (?:correct|accurate|right|up to date|current)|against (?:the |a |reliable |current |official )*(?:user|person|source|schedule|record|correction)|spell)"
     r"|\b(?:user|person)(?:['\u2019]s)? (?:correction|request|feedback|instruction)|\brevis(?:ed|ion)\b|\b(?:full|whole|entire|original|specific|new) (?:request|prompt|instruction)"
-    r"|^(?:always )?(?:incorporate|include|add|apply|follow|use) (?:all |any |the |every )*(?:new|requested|specific|provided|correct|corrected|details?)\b", re.IGNORECASE)
+    r"|^(?:always )?(?:incorporate|include|add|apply|follow|use) (?:all |any |the |every |specific )*(?:new|requested|provided|correct|corrected|details?)\b", re.IGNORECASE)
 _CODE_FILE = re.compile(r"\.(?:py|js|mjs|ts|tsx|jsx|css|html?|json|ya?ml|toml|ps1|cmd|bat|sh|c|cpp|h|cs|rs|go|java|sql)$", re.IGNORECASE)
 _TOO_GENERAL = {"write", "check", "help", "please", "report", "question", "answer", "make", "find", "look", "tell", "show", "work", "task", "job", "file", "text", "thing", "what", "with", "this", "that", "about"}
 
