@@ -36,6 +36,32 @@ class CommandRequest:
     cwd: str
     command: str
     timeout: int
+    warnings: tuple[str, ...] = ()
+
+
+# A sign-in to another computer, in a command or in a script it runs. Undo and the off-limits
+# list don't reach that far, so the card says so.
+_SIGNS_IN = re.compile(r"(?<![\w-])(ssh|scp|sftp|plink|pscp)(\.exe)?(?![\w-])|paramiko|(Enter|New)-PSSession", re.I | re.A)
+_SCRIPTS = (".cmd", ".bat", ".ps1", ".py", ".pyw", ".sh", ".vbs", ".js", ".mjs")
+_WORDS = re.compile(r'"([^"]+)"|\'([^\']+)\'|([^\s"\'&|;<>()]+)')
+SIGNS_IN_WARNING = "This can sign in to another computer (ssh){}. What it does there can't be undone here, and the off-limits list doesn't apply there. Read it before you allow it."
+
+
+def sign_in_warnings(command: str, cwd: Path | None = None) -> tuple[str, ...]:
+    if _SIGNS_IN.search(command):
+        return (SIGNS_IN_WARNING.format(""),)
+    for word in {"".join(parts) for parts in _WORDS.findall(command)} if cwd else ():
+        for name in (word, *(word + ending for ending in _SCRIPTS[:3])):  # Windows finds deploy.cmd for "deploy"
+            if not name.lower().endswith(_SCRIPTS):
+                continue
+            try:
+                with (cwd / name).open("rb") as script:
+                    text = script.read(1024 * 1024).replace(b"\0", b"").decode("latin-1")  # also UTF-16
+            except (OSError, ValueError):
+                continue
+            if _SIGNS_IN.search(text):
+                return (SIGNS_IN_WARNING.format(f" through the script {Path(name).name}"),)
+    return ()
 
 
 # Returns "allow", "allow_session" or "deny".
@@ -250,7 +276,7 @@ class CommandRunner:
         if len(command) > 4000:
             raise FolderError("That command is too long.")
         timeout = max(1, min(int(timeout or DEFAULT_TIMEOUT), MAX_TIMEOUT))
-        request = CommandRequest(grant.id, grant.label, _display(root, cwd), command, timeout)
+        request = CommandRequest(grant.id, grant.label, _display(root, cwd), command, timeout, sign_in_warnings(command, cwd))
         decision = approver(request)
         if decision not in ("allow", "allow_session"):
             return {"ran": False, "denied": True, "message": "The person did not allow this command. Do not try to get around that; ask them or take another approach."}
