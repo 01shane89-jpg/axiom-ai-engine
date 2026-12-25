@@ -12,6 +12,9 @@ Built-in skills ship with the app. The person's own skills live in <data home>/s
 and win over a built-in with the same name. Only skills the person has switched on are
 offered to the model, and only their name and description go into every prompt; the
 full text is read when the lead calls use_skill, so the local model's context stays small.
+
+A lesson (header "kind: lesson", see lessons.py) is a skill of one instruction that the person approved.
+It is never listed to the model: it is handed over with a message that matches it, beside any playbook.
 """
 
 from __future__ import annotations
@@ -28,6 +31,8 @@ from .quotecheck import parse_codes
 
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 MAX_SKILL_BYTES = 20_000
+MAX_LESSON_CHARS = 240
+MAX_LESSONS_A_TURN = 3
 _NON_WORD = re.compile(r"[^\w#]+")
 
 
@@ -51,6 +56,9 @@ class Skill:
     # person said (quotecheck.py); 'fix_codes: E1-E7' also drops fixes without one of the codes.
     quote_check: bool = False
     fix_codes: tuple[str, ...] = ()
+    kind: str = "skill"  # or "lesson"
+    playbook: str = ""  # a lesson may belong to one playbook: it comes along whenever that one is used
+    origin: str = ""  # a lesson: "everyday" or "coached"
 
 
 def _phrase(text: str) -> str:
@@ -156,7 +164,8 @@ class SkillLibrary:
             # Built-ins start switched on; the person's own skills start off until they turn them on.
             enabled = state.get(name, source == "built-in")
             triggers = tuple(word.strip().lower() for word in header.get("triggers", "").split(",") if 2 <= len(word.strip()) <= 60)[:20]
-            skills[name] = Skill(name=name, description=header.get("description", "")[:300], source=source, path=str(file), enabled=enabled, triggers=triggers, exact=parse_exact(header.get("exact", "")), quote_check=header.get("quote_check", "").strip().lower() in ("on", "yes", "true"), fix_codes=parse_codes(header.get("fix_codes", "")))
+            skills[name] = Skill(name=name, description=header.get("description", "")[:300], source=source, path=str(file), enabled=enabled, triggers=triggers, exact=parse_exact(header.get("exact", "")), quote_check=header.get("quote_check", "").strip().lower() in ("on", "yes", "true"), fix_codes=parse_codes(header.get("fix_codes", "")),
+                                 kind="lesson" if header.get("kind", "").strip().lower() == "lesson" else "skill", playbook=header.get("playbook", ""), origin=header.get("origin", ""))
         return sorted(skills.values(), key=lambda skill: skill.name)
 
     def _find(self, name: str) -> Skill:
@@ -166,7 +175,32 @@ class SkillLibrary:
         raise SkillError(f"There is no skill called '{name}'.")
 
     def enabled(self) -> list[Skill]:
-        return [skill for skill in self.list() if skill.enabled]
+        """Switched-on skills, without the lessons."""
+        return [skill for skill in self.list() if skill.enabled and skill.kind != "lesson"]
+
+    # ---- lessons (lessons.py) ---------------------------------------------------------
+    def lessons(self, *, enabled_only: bool = True) -> list[Skill]:
+        return [skill for skill in self.list() if skill.kind == "lesson" and (skill.enabled or not enabled_only)]
+
+    def lesson_text(self, lesson: Skill) -> str:
+        try:
+            body = parse_skill(Path(lesson.path).read_text(encoding="utf-8"))[1]
+        except (OSError, UnicodeDecodeError):
+            return ""
+        return " ".join(body.split())[:MAX_LESSON_CHARS]
+
+    def lessons_for(self, text: str, playbooks: list[str] | tuple[str, ...] = ()) -> list[tuple[str, str]]:
+        """(name, instruction) of the switched-on lessons that fit this message or belong to one of
+        these playbooks, best match first."""
+        words = " " + _phrase(text) + " "
+        found = []
+        for lesson in self.lessons():
+            hits = [trigger for trigger in lesson.triggers if f" {_phrase(trigger)} " in words]
+            score = sum(len(hit) for hit in hits) + (100 if lesson.playbook and lesson.playbook in playbooks else 0)
+            if score and (body := self.lesson_text(lesson)):
+                found.append((score, lesson.name, body))
+        found.sort(key=lambda item: (-item[0], item[1]))
+        return [(name, body) for _score, name, body in found[:MAX_LESSONS_A_TURN]]
 
     def load(self, name: str) -> str:
         skill = self._find(str(name or "").strip())
@@ -237,4 +271,4 @@ class SkillLibrary:
         return count
 
     def as_dicts(self) -> list[dict]:
-        return [asdict(skill) for skill in self.list()]
+        return [asdict(skill) for skill in self.list() if skill.kind != "lesson"]

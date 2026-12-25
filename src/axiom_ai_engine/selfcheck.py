@@ -17,6 +17,8 @@ Step 3's rules, which are the point of this file:
     average, and the plain rule checks don't get worse.
   - What she keeps is backed up and can be undone; every change is in the report.
   - The person starting a chat stops a check at once: she gives way.
+
+Before step 3 it also tests one of the lessons the person approved (lessons.py): with it against without it.
 """
 
 from __future__ import annotations
@@ -79,6 +81,8 @@ class Hooks:
     ask_model: Callable[[list[dict[str, str]]], str]
     can_run: Callable[[], str]   # "" when idle and free, otherwise why not
     audit: Callable[..., None]
+    # Tests one approved lesson: (tests, baseline, run_tests, stopped) -> result, or None.
+    check_lesson: Callable[..., dict[str, Any] | None] = lambda *_args: None
 
 
 def _now() -> datetime:
@@ -190,7 +194,7 @@ class SelfCheck:
         report: dict[str, Any] = {
             "id": started.strftime("%Y%m%dT%H%M%SZ"), "trigger": trigger, "started": started.isoformat(),
             "local_date": started.astimezone().date().isoformat(), "health": [], "tests": None,
-            "previous_score": None, "change": None, "improvement": None, "stopped": False, "error": "",
+            "previous_score": None, "change": None, "lesson": None, "improvement": None, "stopped": False, "error": "",
         }
         self.state = {"state": "running", "stage": "Checking health", "trigger": trigger}
         try:
@@ -212,11 +216,13 @@ class SelfCheck:
             if previous:
                 report["previous_score"] = previous["tests"]["score"]
                 report["change"] = round(float(baseline["score"]) - float(previous["tests"]["score"]), 3)
-            if self.hooks.settings().get("self_improve"):
+            self.state["stage"] = "Testing a lesson"
+            report["lesson"] = self.hooks.check_lesson(tests, baseline, self.hooks.run_tests, self._cancel.is_set)
+            if self.hooks.settings().get("self_improve") and not self._cancel.is_set():
                 self.state["stage"] = "Trying a better playbook"
                 report["improvement"] = self._improve(tests, baseline)
-                if self._cancel.is_set():
-                    report["stopped"] = True
+            if self._cancel.is_set():
+                report["stopped"] = True
         except Exception as error:  # a check must never take the app down
             report["error"] = f"{type(error).__name__}: {error}"[:300]
         return self._finish(report)
@@ -377,3 +383,7 @@ class OverlaySkills:
         name = str(name or "").strip()
         body = self._base.load(name)  # also checks it exists and is switched on
         return self._overrides.get(name, body)
+
+    def lessons_for(self, text: str, playbooks: Any = ()) -> list[tuple[str, str]]:
+        """An override of "" leaves a lesson out, to test what it is worth."""
+        return [(name, self._overrides.get(name, body)) for name, body in self._base.lessons_for(text, playbooks) if self._overrides.get(name, body)]

@@ -36,6 +36,7 @@ async function refresh() {
   state.data = await api("GET", "/api/state");
   renderSidebar();
   renderEngine();
+  renderLessonCard();
 }
 
 function chatRow(chat) {
@@ -1107,6 +1108,7 @@ function fillSettings() {
   renderSearchKey();
   $("self_check").checked = Boolean(settings.self_check);
   $("self_improve").checked = settings.self_improve !== false;
+  $("learn_lessons").checked = Boolean(settings.learn_lessons);
   $("self_check_hour").value = settings.self_check_hour ?? 3;
   renderSelfCheck();
   $("assistant_name").value = settings.assistant_name || "";
@@ -1344,6 +1346,7 @@ async function saveSettings() {
   body.web_lookup = $("web_lookup").checked;
   body.self_check = $("self_check").checked;
   body.self_improve = $("self_improve").checked;
+  body.learn_lessons = $("learn_lessons").checked;
   body.self_check_hour = Number($("self_check_hour").value);
   body.assistant_name = $("assistant_name").value;
   body.assistant_full_name = $("assistant_full_name").value;
@@ -1430,6 +1433,7 @@ async function renderSelfCheck() {
   const list = $("selfcheck-list");
   list.replaceChildren();
   for (const report of data.reports || []) {
+    if (report.lesson?.when) list.append(el("li", {}, el("span", { text: `${new Date(report.started).toLocaleDateString()} · Tested a lesson: ${lessonTest(report.lesson)}` })));
     const change = report.improvement;
     if (!change || !change.skill) continue;
     const text = `${new Date(report.started).toLocaleDateString()} · ${change.skill}: ${change.why}`;
@@ -1507,6 +1511,64 @@ function toggle(label, checked, onchange, aria) {
   return el("label", { class: "check" }, input, el("span", { text: label }));
 }
 
+// ---- lessons from everyday work (see lessons.py) -------------------------------------
+const lessonsLater = new Set();  // "Later" hides a card until the app is opened again
+
+function lessonTest(test) {
+  const scores = `${pct(test.with)} with it, ${pct(test.without)} without`;
+  const how = test.result === "helps" ? "it helps" : test.result === "worse" ? "answers got worse" : "no clear difference";
+  return `${how} (${scores}, ${test.tests} tests)${test.dropped ? ", so it was switched off" : ""}`;
+}
+
+async function renderLessonCard(force = false) {
+  const card = $("lesson-card");
+  if (!state.data?.lessons_waiting) { card.hidden = true; return; }
+  if (!force && !card.hidden) return;  // never redraw under the person's own edit
+  let drafts;
+  try { drafts = (await api("GET", "/api/lessons")).drafts; } catch { return; }
+  const draft = drafts.find((item) => !lessonsLater.has(item.id));
+  card.hidden = !draft;
+  if (!draft) return;
+  const text = el("textarea", { rows: "2", maxlength: "240" });
+  text.value = draft.lesson;
+  const words = el("input", { type: "text", maxlength: "300" });
+  words.value = draft.triggers.join(", ");
+  const problem = el("p", { class: "error-msg", role: "alert" });
+  const decide = async (body) => {
+    try { await api("POST", `/api/lessons/drafts/${draft.id}`, body); } catch (error) { problem.textContent = error.message; return; }
+    card.hidden = true;
+    refresh();
+  };
+  const from = draft.origin === "coached" ? "From a coaching round." : draft.correction ? `You asked: "${draft.asked}" Then you said: "${draft.correction}"` : `From this job, where a step kept failing until it worked: "${draft.asked}"`;
+  card.replaceChildren(
+    el("h3", { id: "lesson-title", text: `${assistantName() || "The assistant"} wants to learn this. Keep it?` }),
+    el("p", { class: "hint", text: from }),
+    el("label", {}, "Lesson", text),
+    el("label", {}, "Use it when a message has one of these words", words),
+    problem,
+    el("div", { class: "actions" },
+      el("button", { class: "primary", type: "button", text: "Keep", onclick: () => decide({ keep: true, lesson: text.value, triggers: words.value }) }),
+      el("button", { class: "danger", type: "button", text: "Reject", onclick: () => decide({ keep: false }) }),
+      el("button", { class: "ghost", type: "button", text: "Later", onclick: () => { lessonsLater.add(draft.id); renderLessonCard(true); } })));
+}
+// She writes lessons while nobody is here, so look when the person comes back. No timer: that
+// would count as use and keep safe mode from locking.
+window.addEventListener("focus", () => { if (state.data && !state.data.guard?.locked) refresh().catch(() => {}); });
+
+function renderLessons(kept, fail) {
+  $("lesson-none").hidden = kept.length > 0;
+  const act = async (method, name, body) => { try { renderLessons((await api(method, `/api/lessons/${name}`, body)).kept, fail); } catch (error) { fail(error); } };
+  $("lesson-list").replaceChildren(...kept.map((item) => {
+    const use = item.used ? `Used ${item.used} time${item.used === 1 ? "" : "s"}${item.corrected ? `, and you corrected ${item.corrected} of those answers` : ""}.` : "Not used yet.";
+    return el("li", {},
+      toggle("", item.enabled, (on) => act("POST", item.name, { enabled: on }), `Use this lesson: ${item.lesson}`),
+      el("span", { class: "ext-name", text: item.lesson }),
+      el("span", { class: "ext-tags" }, item.origin === "coached" ? el("span", { class: "badge", text: "coached" }) : null),
+      el("span", { class: "ext-desc", text: `For: ${item.when}. Words: ${item.triggers.join(", ")}. ${use} ${item.test ? `Last test: ${lessonTest(item.test)}.` : "Not tested yet."}` }),
+      el("div", { class: "ext-controls" }, el("button", { class: "link", type: "button", text: "Remove", onclick: () => act("DELETE", item.name) })));
+  }));
+}
+
 async function renderExtensions() {
   const data = await api("GET", "/api/extensions");
   $("skills-folder").textContent = data.skills_folder;
@@ -1520,6 +1582,7 @@ async function renderExtensions() {
       el("span", { class: "ext-tags" }, el("span", { class: "badge", text: skill.source })),
       el("span", { class: "ext-desc", text: skill.description })));
   }
+  renderLessons((await api("GET", "/api/lessons")).kept, fail);
   const plugins = $("plugin-list");
   plugins.replaceChildren();
   for (const plugin of data.plugins) {

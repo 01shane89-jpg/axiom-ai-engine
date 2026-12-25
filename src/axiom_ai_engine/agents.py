@@ -1321,6 +1321,7 @@ class AgentTeam:
                 return json.dumps({"skill": skill, "note": "Already loaded earlier in this turn. Follow those instructions."}), f"The {_short(skill, 40)} skill was already loaded", {"skill": skill}
             text = self.skills.load(skill)
             loaded.add((agent, skill))
+            text += lesson_note(give_lessons(run, self.skills.lessons_for("", [skill]), agent))
             return json.dumps({"skill": args.get("name"), "instructions": text}, ensure_ascii=False), f"Loaded the {_short(args.get('name'), 40)} skill", {"skill": args.get("name")}
         if name == "use_computer" and (self.computer or self.desktop):
             rules, front, looked = self._use_computer(run)
@@ -1842,6 +1843,23 @@ def skill_note(skills: list[tuple[str, str]]) -> str:
     return "".join(parts)
 
 
+def give_lessons(run: Run, lessons: list[tuple[str, str]], agent: str = "lead") -> list[str]:
+    """The lessons not given yet this turn, each shown to the person as a step."""
+    given = run.__dict__.setdefault("lessons_given", set())
+    fresh = [(name, text) for name, text in lessons if (agent, name) not in given]
+    for name, text in fresh:
+        given.add((agent, name))
+        run.emit("step", agent=agent, tool="lesson", ok=True, summary=f"Used a lesson you approved: {text}", lesson=name)
+    return [text for _name, text in fresh]
+
+
+def lesson_note(lessons: list[str]) -> str:
+    """Lessons that fit this job, next to the question for this turn only."""
+    if not lessons:
+        return ""
+    return "\n\n(Lessons from earlier jobs like this one, approved by the person. Follow each one that fits:)\n" + "\n".join(f"- {text}" for text in lessons)
+
+
 def front_note(result: dict[str, Any]) -> str:
     """The window in front of the person, added to an assist-mode question for this turn only."""
     if not result:
@@ -1852,7 +1870,7 @@ def front_note(result: dict[str, Any]) -> str:
     return f"\n\n(In front of the person right now: window {result['window']}. {how})\n{wrapped}"
 
 
-def run_turn(team: AgentTeam, run: Run, history: list[dict[str, Any]], text: str, on_done: Callable[[Run, list[dict[str, Any]]], None], *, voice: bool = False, memory: str = "", passages: list[dict[str, Any]] | None = None, skills: list[tuple[str, str]] | None = None, language: str | None = None, exact_note: str = "", quote_check: dict | None = None, files: list[str] | None = None, artifacts: str = "") -> None:
+def run_turn(team: AgentTeam, run: Run, history: list[dict[str, Any]], text: str, on_done: Callable[[Run, list[dict[str, Any]]], None], *, voice: bool = False, memory: str = "", passages: list[dict[str, Any]] | None = None, skills: list[tuple[str, str]] | None = None, language: str | None = None, exact_note: str = "", quote_check: dict | None = None, files: list[str] | None = None, artifacts: str = "", lessons: list[tuple[str, str]] | None = None) -> None:
     """Run the lead agent for one message. Called on a background thread.
 
     quote_check: from SkillLibrary.exact_check; the answer's quotes are checked against the
@@ -1873,7 +1891,7 @@ def run_turn(team: AgentTeam, run: Run, history: list[dict[str, Any]], text: str
     # Models follow a reminder next to the question far better than one in the system
     # prompt, so a spoken turn also carries a short note. It is taken off again before
     # the conversation is saved.
-    user_message = {"role": "user", "content": text + skill_note(skills or []) + context_note(passages or []) + artifacts + (voice_note(language) if voice else "")}
+    user_message = {"role": "user", "content": text + skill_note(skills or []) + lesson_note([body for _name, body in lessons or []]) + context_note(passages or []) + artifacts + (voice_note(language) if voice else "")}
     if exact_note:
         # A switched-on playbook's own note for exactly this message goes last, after the voice
         # note, so the model reads it right before it answers. It overrides the playbook's other
@@ -1898,6 +1916,7 @@ def run_turn(team: AgentTeam, run: Run, history: list[dict[str, Any]], text: str
                 run.emit("step", agent="lead", tool="read_window", ok=True, summary=looked)
         for name, _text in skills or []:
             run.emit("step", agent="lead", tool="use_skill", ok=True, summary=f"Matched the {_short(name, 40)} skill")
+        give_lessons(run, lessons or [])
         if passages:
             where = ", ".join(f"{hit['folder']}/{hit['path']}:{hit['lines']}" for hit in passages)
             run.emit("step", agent="lead", tool="find_passages", ok=True, summary=f"Looked in the file brain: {where}")

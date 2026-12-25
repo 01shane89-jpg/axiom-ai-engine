@@ -122,6 +122,7 @@
       </div>
     </section>
     <div id="convo-alert" class="convo-alert" role="alert" hidden></div>
+    <section id="lesson-card" class="approval lesson-card" aria-labelledby="lesson-title" hidden></section>
     <form id="composer" class="composer">
       <ul id="attach-list" class="attach-list" aria-label="Files for this message" hidden></ul>
       <label for="input" class="sr-only">Message</label>
@@ -372,6 +373,8 @@
       <label class="check"><input id="self_check" type="checkbox"> Check herself every day</label>
       <label>Start between this hour and three hours later (0 to 23)<input id="self_check_hour" type="number" min="0" max="23" value="3"></label>
       <label class="check"><input id="self_improve" type="checkbox"> Let her improve her own playbooks</label>
+      <label class="check"><input id="learn_lessons" type="checkbox"> Let her learn from everyday work</label>
+      <p class="hint">After a job you corrected, or one where a step kept failing until it worked, Sam writes one short lesson while nobody is using her. You keep, change or reject it, and nothing is used before that. Private chats, safe mode, courses and coding jobs are left out. The daily check above tests kept lessons against your tests and switches off any that don't help.</p>
       <div class="row"><button id="selfcheck-run" type="button" class="ghost">Check now</button><button id="selfcheck-stop" type="button" class="ghost" hidden>Stop</button></div>
       <p id="selfcheck-status" class="hint" role="status" aria-live="polite"></p>
       <ul id="selfcheck-list" class="model-list"></ul>
@@ -509,6 +512,12 @@
       <h3>Skills</h3>
       <p class="hint">Instructions the lead loads only when a task matches. Add your own: a folder with a SKILL.md file in <code id="skills-folder"></code>. Your own skills start switched off.</p>
       <ul id="skill-list" class="ext-list"></ul>
+    </section>
+    <section class="card">
+      <h3>Lessons</h3>
+      <p class="hint">Better ways of working Sam picked up from real jobs, each approved by you. She uses one when a similar job comes up. Switch one off or remove it at any time.</p>
+      <ul id="lesson-list" class="ext-list"></ul>
+      <p id="lesson-none" class="hint" hidden>No lessons yet. Turn on learning in Settings, under Rules and checks.</p>
     </section>
     <section class="card">
       <h3>Plugins</h3>
