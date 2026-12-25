@@ -28,7 +28,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from .commands import CommandRequest, Terminal, _EitherStop
+from .commands import CommandRequest, Terminal, _EitherStop, sign_in_warnings
 from .computer import FileRequest
 from .folders import OTHER_ID, SECOND_OTHER_ID, FolderError, FolderGrant
 from .remote import ModelKey, is_remote_model_url
@@ -399,7 +399,7 @@ class OtherComputer:
             return False
         if name == "run_command":
             # The card shows the command from this side, so what the person allows is what was asked.
-            request: Any = CommandRequest(self.id, self.label, str(item.get("cwd") or ""), str(args["command"]).strip(), int(item.get("timeout") or 0))
+            request: Any = CommandRequest(self.id, self.label, str(item.get("cwd") or ""), str(args["command"]).strip(), int(item.get("timeout") or 0), sign_in_warnings(str(args["command"])))
         else:
             request = FileRequest(command=str(item.get("text") or ""), folder_label=self.label, folder_id=self.id)
         return approver(request) in ("allow", "allow_session") and not self._locked()
