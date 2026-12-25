@@ -262,13 +262,11 @@ apps and websites, read the window you are in, click, type and scroll in your ow
   name on it, that glides to what she uses. It is only a picture: your clicks go through it and
   your own mouse stays yours. When she works in a window behind another one, the pointer is fainter
   and says so. You can turn it off in the assist settings.
-- With full-body clips in Settings > Avatar she is there herself too: small, a little see-through,
-  with no box around her. She goes to stand beside the window she works in, with the step she is
-  really on written under her, and the text she was given gets an outline. She takes a page in at
-  once, so she doesn't pretend to read line by line, and a file or web page she reads in the
-  background has no place on the screen to show. She fades when your mouse is on her.
-- In assist mode the panel folds to a slim bar and she stands above it, her words floating under
-  her. Open the bar for the whole conversation; it opens by itself when she needs your Allow.
+- The step she is really on is written under her pointer, and the text she was given gets an
+  outline. She takes a page in at once, so nothing pretends to read line by line, and a file or
+  web page she reads in the background has no place on the screen to show.
+- In assist mode the panel folds to a slim bar and her words float above it. Open the bar
+  for the whole conversation; it opens by itself when she needs your Allow.
 - She asks first before steps that send, post, delete, buy, install, sign in or confirm
   something. You can make her ask before every click. Allowing is always a click, never a spoken
   word. Say "stop", press Stop or Esc to stop her.

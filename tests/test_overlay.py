@@ -5,14 +5,12 @@ import ctypes
 import sys
 import threading
 import time
-import zlib
 
 import pytest
 
 from axiom_ai_engine.desktop import DesktopError
-from axiom_ai_engine.companion import Clip, Companion
 from axiom_ai_engine.desktop_windows import text_box
-from axiom_ai_engine.overlay import HER, RIPPLE_FRAMES, UNDER_MOUSE, Overlay, cut, edge_pictures, floating, glide, pointer_pictures, stand
+from axiom_ai_engine.overlay import RIPPLE_FRAMES, Overlay, cut, edge_pictures, floating, glide, pointer_pictures
 from test_desktop import make, numbers
 
 
@@ -20,8 +18,8 @@ class Shown:
     def __init__(self): self.done, self.said, self.marks, self.told, self.side = [], [], [], [], None
     def show(self): self.done.append("show")
     def hide(self): self.done.append("hide")
-    def point(self, x, y, *, click=False, covered=False, window=None, wait=True): self.done.append((x, y, click, covered))
-    def say(self, text, busy=True): self.said.append((text, busy))
+    def point(self, x, y, *, click=False, covered=False, wait=True): self.done.append((x, y, click, covered))
+    def say(self, text): self.said.append(text)
     def mark(self, area): self.marks.append(area)
     def home(self, side): self.side = side; return True
     def tell(self, text): self.told.append(text)
@@ -43,7 +41,7 @@ def test_the_pointer_goes_to_each_thing_before_it_is_used():
     desktop.begin("c1", "notes")
     desktop.front("what does this say")
     # Asked about the page in front, she is seen looking at it.
-    assert shown.done == ["show", (500, 400, False, False)] and shown.said[-1][0] == "Read this, thinking it over"
+    assert shown.done == ["show", (500, 400, False, False)] and shown.said[-1] == "Read this, thinking it over"
     shown.done.clear()
     desktop.front("what is the capital of France")
     assert shown.done == []  # and not when she doesn't look
@@ -94,15 +92,13 @@ def test_it_can_be_turned_off_and_trouble_with_it_stops_nothing():
 
 
 class FakeScreen:
-    def __init__(self, moves=True): self.log, self.moves, self.closed, self.at_mouse = [], moves, threading.Event(), (-1, -1)
+    def __init__(self, moves=True): self.log, self.moves, self.closed = [], moves, threading.Event()
     def rest(self): self.log.append(("rest",))
     def at_home(self, at): self.log.append(("at_home", at))
     def room(self): return 0, 0, 1600, 1000
     def sized(self, length): return length
-    def mouse(self): return self.at_mouse
     def mark(self, area): self.log.append(("mark", area))
-    def figure(self, at, clip, frame, alpha): self.log.append(("figure", at, frame[0], alpha))
-    def caption(self, middle, text): self.log.append(("caption", middle, text))
+    def caption(self, middle, text, above=False): self.log.append(("caption", middle, text, above))
     def animated(self): return self.moves
     def frame(self, at): self.log.append(("frame", at))
     def middle(self): return 100, 100
@@ -121,7 +117,8 @@ def test_the_pointer_glides_and_everything_goes_away_after():
     path = [step[1] for step in screen.log if step[0] == "pointer"]
     assert path[-1] == (300, 200) and len(set(path)) > 3 and path == sorted(path)
     overlay.point(300, 200, covered=True)
-    assert screen.log[-1][0] == "glow" or screen.log[-1][2:] == ("Sam, working behind this window", 0, True)
+    shown = [step for step in screen.log if step[0] != "caption"]
+    assert shown[-1][0] == "glow" or shown[-1][2:] == ("Sam, working behind this window", 0, True)
     assert max(step[3] for step in screen.log if step[0] == "pointer") == RIPPLE_FRAMES
     overlay.hide()
     assert screen.closed.wait(3)
@@ -178,10 +175,10 @@ def test_what_she_was_given_is_outlined_and_the_steps_are_her_real_ones():
     backend, _, _, do, shown = with_overlay()
     ids = numbers(do("read_window")[0])
     assert shown.marks == [(100, 100, 900, 700)]
-    assert [text for text, _ in shown.said] == ["Taking in this window", "Read this, thinking it over"]
+    assert shown.said == ["Taking in this window", "Read this, thinking it over"]
     shown.said.clear()
     do("press", control=ids["Delete note"])
-    assert shown.said == [("Clicking", True), ("Waiting for your OK", False), ("Thank you, going on", True), ("Clicked “Delete note” in Notes", True)]
+    assert shown.said == ["Clicking", "Waiting for your OK", "Thank you, going on", "Clicked “Delete note” in Notes"]
     backend.spot = lambda window, control: (5, 5, True)  # behind another window: no outline over that one
     do("read_window")
     assert len(shown.marks) == 1
@@ -197,17 +194,6 @@ def test_the_outline_holds_only_text_she_got():
     assert text_box([], 2500, frame) is None
 
 
-def test_she_stands_beside_the_window_and_not_on_what_she_works_on():
-    screen, size = (0, 0, 1600, 1000), (130, 230)
-    assert stand((400, 100, 1200, 900), screen, size, (800, 500), "left") == (270, 385)
-    assert stand((400, 100, 1200, 900), screen, size, (800, 500), "right") == (1200, 385)
-    assert stand((0, 0, 1600, 1000), screen, size, (800, 990), "left", 34) == (0, 736)  # full screen: inside its edge
-    assert stand((0, 0, 1600, 1000), screen, size, (60, 500), "left")[0] == 1470  # not over the button she presses
-
-
-def clips(): return {name: Clip(130, 230, 12, [b""] * 24) for name in ("idle", "work")}
-
-
 def until(check):
     for _ in range(150):
         if check():
@@ -216,47 +202,46 @@ def until(check):
     return False
 
 
-def test_she_comes_along_while_she_works_and_fades_under_the_mouse():
+def test_the_step_goes_along_under_her_pointer():
     screen = FakeScreen()
-    overlay = Overlay(lambda: "Sam", lambda: screen, clips)
-    overlay.point(800, 500, window=(400, 100, 1200, 900))
+    overlay = Overlay(lambda: "Sam", lambda: screen)
+    overlay.say("Nothing is showing yet")
+    overlay.show()
     overlay.say("Clicking")
-    assert until(lambda: ("figure", (270, 385), "work", HER) in screen.log and ("caption", (335, 615), "Clicking") in screen.log)
-    screen.at_mouse = (300, 400)
-    assert until(lambda: screen.log[-1] and ("figure", (270, 385), "work", UNDER_MOUSE) in screen.log)
-    overlay.say("Waiting for your OK", busy=False)
-    assert until(lambda: ("figure", (270, 385), "idle", UNDER_MOUSE) in screen.log)
+    overlay.point(800, 500)
+    assert until(lambda: ("caption", (835, 550), "Clicking", False) in screen.log)
+    overlay.say("Waiting for your OK")
+    assert until(lambda: ("caption", (835, 550), "Waiting for your OK", False) in screen.log)
     overlay.hide()
     assert screen.closed.wait(3)
 
 
-def test_in_assist_mode_she_stays_with_her_words_and_goes_when_locked():
+def test_in_assist_mode_her_words_stay_above_the_bar_and_go_when_locked():
     screen, allowed = FakeScreen(), [True]
-    overlay = Overlay(lambda: "Sam", lambda: screen, clips, allowed=lambda: allowed[0])
+    overlay = Overlay(lambda: "Sam", lambda: screen, allowed=lambda: allowed[0])
     assert overlay.home("right")
     overlay.tell("Here is the answer.")
-    home = (1600 - 187 - 65, 1000 - 74 - 190 - 230)
-    assert until(lambda: ("figure", home, "idle", HER) in screen.log and ("caption", (home[0] + 65, home[1] + 230), "Here is the answer.") in screen.log)
-    assert not any(step[0] in ("glow", "pointer") for step in screen.log)  # only she is there
-    overlay.point(800, 500, window=(400, 100, 1200, 900))
-    assert until(lambda: any(step[:2] == ("figure", (270, 385)) for step in screen.log))
-    overlay.hide()  # done: back to her place, still there
+    home = ("caption", (1600 - 187, 1000 - 74), "Here is the answer.", True)
+    assert until(lambda: home in screen.log)
+    assert not any(step[0] in ("glow", "pointer") for step in screen.log)  # only the words are there
+    overlay.point(800, 500)
+    assert until(lambda: ("caption", (835, 550), "Here is the answer.", False) in screen.log)
+    overlay.hide()  # done: back above the bar
     screen.log.clear()
-    assert until(lambda: ("figure", home, "idle", HER) in screen.log) and not screen.closed.is_set()
+    assert until(lambda: home in screen.log) and not screen.closed.is_set()
     allowed[0] = False
     assert screen.closed.wait(3)
     assert not overlay.home("right")
-    assert not Overlay(lambda: "Sam", lambda: screen).home("right")  # no clips of her
 
 
-def test_she_goes_with_the_assist_window(monkeypatch):
+def test_her_words_go_with_the_assist_window(monkeypatch):
     monkeypatch.setattr("axiom_ai_engine.overlay.HOME_SECONDS", 0.6)
     screen = FakeScreen()
-    overlay = Overlay(lambda: "Sam", lambda: screen, clips)
+    overlay = Overlay(lambda: "Sam", lambda: screen)
     overlay.home("left")
     assert screen.closed.wait(4)  # nobody said again that the window is there
     screens = []
-    overlay = Overlay(lambda: "Sam", lambda: screens.append(FakeScreen()) or screens[-1], clips)
+    overlay = Overlay(lambda: "Sam", lambda: screens.append(FakeScreen()) or screens[-1])
     overlay.home("left")
     overlay.leave()
     assert until(lambda: screens and screens[0].closed.is_set())
@@ -266,8 +251,7 @@ def test_staying_follows_the_settings_and_the_lock():
     _, _, desktop, _, shown = with_overlay()
     assert desktop.stay(True, "Hello") and shown.side == "right" and shown.told == ["Hello"]
     assert not desktop.stay(False) and shown.side is None
-    for off in ({"assist_show": False}, {"assist_show_her": False}):
-        assert not with_overlay(**off)[2].stay(True)
+    assert not with_overlay(assist_show=False)[2].stay(True)
     desktop.locked = lambda: True
     assert not desktop.stay(True, "Hello") and shown.told == ["Hello"]
 
@@ -276,27 +260,6 @@ def test_her_words_have_nothing_behind_them():
     pixels = floating(bytes([0, 200, 255, 0]), bytes([0, 0, 255, 0]))
     assert pixels == bytes(4) + bytes([0, 0, 0, 200]) + bytes([255] * 4) + bytes(4)
     assert cut("a  b\nc", 10) == "a b c" and len(cut("word " * 200, 54)) <= 54
-
-
-def test_her_cut_out_is_kept_checked_and_made_again_when_the_clip_changes(tmp_path):
-    (tmp_path / "clips").mkdir()
-    clip = tmp_path / "clips" / "idle.mp4"
-    clip.write_bytes(b"one")
-    companion = Companion(tmp_path)
-    (wanted,) = companion.missing(4)
-    frames = bytes(range(48)) + bytes(48)
-    companion.save("idle", wanted["key"], 3, 4, 12, frames)
-    assert companion.missing(4) == [] and companion.missing(5) != []  # another screen scale
-    kept = companion.clips()["idle"]
-    assert (kept.width, kept.height, len(kept), kept.frame(0) + kept.frame(1)) == (3, 4, 2, frames)
-    for bad in (("idle", "x", 3, 4, 12, frames), ("../idle", wanted["key"], 3, 4, 12, frames), ("idle", wanted["key"], 3, 4, 12, frames[:-1]), ("idle", wanted["key"], 9999, 4, 12, frames), ("idle", wanted["key"], 3, 4, 12, bytes(48 * 65))):
-        with pytest.raises(ValueError):
-            companion.save(*bad)
-    data = (tmp_path / "companion" / "idle.bin").read_bytes()
-    (tmp_path / "companion" / "idle.bin").write_bytes(data[:-3])
-    assert Companion(tmp_path).clips() == {}  # damaged: she isn't shown
-    clip.write_bytes(b"another")
-    assert companion.clips() == {} and companion.missing(4)[0]["key"] != wanted["key"]
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="the real windows")
@@ -347,20 +310,18 @@ def test_the_real_windows_let_clicks_through_and_go_away():
             break
         time.sleep(0.03)
     assert ours() == []
-    # She herself, her words and the outline: also only pictures.
-    size = 60 * 90
-    figure = {"idle": Clip(60, 90, 12, [zlib.compress(bytes([200, 100, 0, 200]) * size)])}
-    overlay = Overlay(lambda: "Sam", None, lambda: figure)
+    # Her words and the outline: also only pictures.
+    overlay = Overlay(lambda: "Sam")
     assert overlay.home("right")
-    overlay.tell("These words float under her & stay readable, over two lines at the least I would think.")
-    assert until(lambda: len(ours()) == 2)
-    overlay.point(300, 300, window=(200, 200, 700, 600))
+    overlay.tell("These words float above the bar & stay readable, over two lines at the least I would think.")
+    assert until(lambda: len(ours()) == 1)
+    overlay.point(300, 300)
     overlay.mark((250, 250, 500, 400))
-    assert until(lambda: len(ours()) == 11)  # four edges, the pointer, four lines, she and her words
+    assert until(lambda: len(ours()) == 10)  # four edges, the pointer, four lines and her words
     assert user32.WindowFromPoint(wintypes.POINT(251, 246)) not in ours()
     assert focus_kept()
     overlay.hide()
-    assert until(lambda: len(ours()) == 2)
+    assert until(lambda: len(ours()) == 1)
     overlay.leave()
     for _ in range(100):
         if not ours():

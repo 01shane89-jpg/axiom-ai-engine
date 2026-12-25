@@ -160,7 +160,6 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # A glow around the screen and a pointer of her own while she works other apps.
     "assist_show": True,
     # And she herself, small, beside the window she works in (needs her full-body clips).
-    "assist_show_her": True,
     # The whole computer as one more folder, under the rules in computer.py. Folder and file names
     # to keep out of there, separated by commas or new lines.
     "whole_computer": False,
@@ -339,7 +338,7 @@ def validate_settings(value: dict[str, Any]) -> dict[str, Any]:
         raise SettingsError("The assist window goes on the left or the right.")
     if result["assist_autonomy"] not in ("risky", "every"):
         raise SettingsError("Assist mode asks before risky steps or before every step.")
-    for key in ("assist_need_name", "assist_show", "assist_show_her", "whole_computer", "other_computer", "other_computer_2"):
+    for key in ("assist_need_name", "assist_show", "whole_computer", "other_computer", "other_computer_2"):
         if not isinstance(result[key], bool):
             raise SettingsError(f"{key} must be true or false.")
     result["assist_blocked"] = str(result["assist_blocked"] or "").strip()

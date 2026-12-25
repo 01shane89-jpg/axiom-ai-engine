@@ -40,7 +40,6 @@ from .engine import EngineError, EngineManager, list_external_models
 from .door import Door
 from .folders import OTHER_ID, FileTools, FolderError, FolderRegistry
 from .avatar import AvatarError, AvatarStore
-from .companion import MAX_UPLOAD, Companion
 from .face_live import FaceError, LiveFace, mood_for
 from .gesture_plan import gesture_header
 from .claude_line import ClaudeLine
@@ -85,7 +84,6 @@ STATIC_FILES = {
     "/people.js": ("people.js", "text/javascript; charset=utf-8"),
     "/room.js": ("room.js", "text/javascript; charset=utf-8"),
     "/room.css": ("room.css", "text/css; charset=utf-8"),
-    "/companion.js": ("companion.js", "text/javascript; charset=utf-8"),
     "/sam.js": ("sam.js", "text/javascript; charset=utf-8"),
     "/assist.html": ("assist.html", "text/html; charset=utf-8"),
     "/assist.js": ("assist.js", "text/javascript; charset=utf-8"),
@@ -121,7 +119,7 @@ class RawResponse:
 # otherwise safe mode would never lock again on its own.
 BACKGROUND_ROUTES = {"/api/claude-line/messages", "/api/room/progress"}
 
-RAW_UPLOAD_ROUTES = {"/api/voice/transcribe": ("audio/wav", MAX_AUDIO_BYTES), "/api/voice/turn": ("audio/wav", MAX_TURN_BYTES), "/api/voice/talkover": ("application/octet-stream", MAX_TALK_BYTES), "/api/attachments": ("application/octet-stream", MAX_UPLOAD_BYTES), "/api/room/document": ("application/octet-stream", MAX_UPLOAD_BYTES), "/api/avatar/companion": ("application/octet-stream", MAX_UPLOAD)}
+RAW_UPLOAD_ROUTES = {"/api/voice/transcribe": ("audio/wav", MAX_AUDIO_BYTES), "/api/voice/turn": ("audio/wav", MAX_TURN_BYTES), "/api/voice/talkover": ("application/octet-stream", MAX_TALK_BYTES), "/api/attachments": ("application/octet-stream", MAX_UPLOAD_BYTES), "/api/room/document": ("application/octet-stream", MAX_UPLOAD_BYTES)}
 
 
 DOCUMENT_ROUTES = {"/api/attachments", "/api/room/document"}  # of those, the ones that take a file and not a recording
@@ -192,7 +190,6 @@ class Services:
         self.commands = CommandRunner(self.files)
         self.audit = AuditLog(home)
         self.avatar = AvatarStore(home)
-        self.companion = Companion(self.avatar.folder)
         self.face = LiveFace(home)
         self.closeup = Closeup(home, self.face, say=lambda text: self.tts.synthesize(text, self.settings.load()), quiet=self._unused, record=self.audit.record)
         self.conversations = ConversationStore(home)
@@ -201,7 +198,7 @@ class Services:
         self.attachments.sweep(self.conversations.root)
         self.guard = Guard(home)
         self.sealed = SealedBrowser(home, self.settings.load, self.guard.locked, self.audit.record)
-        self.desktop = open_desktop(locked=self.guard.locked, settings=self.settings.load, own_profile=str((home / "own-browser").resolve()), search_profile=str((home / "search-browser").resolve()), sealed=self.sealed, figure=self.companion.clips)
+        self.desktop = open_desktop(locked=self.guard.locked, settings=self.settings.load, own_profile=str((home / "own-browser").resolve()), search_profile=str((home / "search-browser").resolve()), sealed=self.sealed)
         self.desktop.guard_own()
         self.claude = ClaudeLine(home, self.guard.locked)
         self.room = Room(
@@ -1102,7 +1099,7 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
 
     @route("POST", "/api/assist/her")
     def assist_her(body: dict, query: dict) -> Any:
-        """The assist window is folded (or not): she stays beside it, saying this."""
+        """The assist window is folded (or not): what she says floats above it."""
         text = body.get("text")
         return {"shown": services.desktop.stay(body.get("on") is True, None if text is None else str(text))}
 
@@ -1169,22 +1166,6 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
     @route("GET", "/api/avatar/mouths")
     def get_avatar_mouths(body: dict, query: dict) -> Any:
         return {"mouths": services.avatar.mouths()}
-
-    # The small Sam beside the windows she works in, cut out of her clips by the app window.
-    @route("GET", "/api/avatar/companion")
-    def companion_missing(body: dict, query: dict) -> Any:
-        settings = services.settings.load()
-        wanted = settings["assist_show"] and settings["assist_show_her"] and services.desktop.available
-        return {"missing": services.companion.missing(int((query.get("height") or ["0"])[0])) if wanted else []}
-
-    @route("POST", "/api/avatar/companion")
-    def companion_save(body: dict, query: dict) -> Any:
-        about = {name: (query.get(name) or [""])[0] for name in ("clip", "key", "width", "height", "fps")}
-        try:
-            services.companion.save(about["clip"], about["key"], int(about["width"]), int(about["height"]), float(about["fps"]), body.get("audio") or b"")
-        except ValueError as error:
-            raise ApiError(400, str(error)) from error
-        return {"ok": True}
 
     @route("GET", "/api/avatar/clips")
     def list_avatar_clips(body: dict, query: dict) -> Any:
