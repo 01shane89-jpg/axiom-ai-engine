@@ -37,6 +37,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -345,9 +346,10 @@ def _held_out(text: str, secret_lines: Iterable[str]) -> bool:
 
 
 def held_out_lines(cases: Iterable[Any]) -> list[str]:
-    """Lines of the tests long enough that finding one means the test itself was pasted."""
-    lines = {" ".join(line.split()).lower() for case in cases for line in f"{case.task}\n{case.ideal}".splitlines()}
-    return [line for line in lines if len(line) >= 40]
+    """Lines of the tests long enough that finding one means the test itself was pasted. A line
+    in three or more tests is their shared instructions, which practice cases use too."""
+    seen = Counter(line for case in cases for line in {" ".join(line.split()).lower() for line in f"{case.task}\n{case.ideal}".splitlines()})
+    return [line for line, count in seen.items() if len(line) >= 40 and count < 3]
 
 
 class Room:
