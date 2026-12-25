@@ -1,4 +1,4 @@
-"""The helper: lets the assistant on ONE other computer of yours use this one, over a cable.
+"""The helper: lets the assistant on ONE other computer of yours use this one.
 
     python -m axiom_ai_engine.helper --listen 192.168.50.2 --only 192.168.50.1
 
@@ -27,7 +27,8 @@ from .commands import CommandRunner
 from .computer import Computer
 from .config import DEFAULT_SETTINGS, SettingsStore, data_home
 from .folders import COMPUTER_ID, FileTools, FolderError, FolderRegistry
-from .other_computer import CALLS, QUIET_SECONDS, Channel, LinkError, PairingCode, Pinger, home_host, new_code
+from .other_computer import CALLS, QUIET_SECONDS, Channel, LinkError, PairingCode, Pinger, new_code
+from .remote import private_host
 from .sysinfo import SystemInfo
 
 DEFAULT_PORT = 8095
@@ -215,21 +216,21 @@ class _Out:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="axiom_ai_engine.helper", description="Let the assistant on one other computer of yours use this one.")
-    parser.add_argument("--listen", required=True, help="This computer's own address on the cable, e.g. 192.168.50.2")
+    parser.add_argument("--listen", required=True, help="This computer's own address on the cable, home network or Tailscale, e.g. 192.168.50.2")
     parser.add_argument("--only", required=True, help="The one computer that may connect, e.g. 192.168.50.1")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
-    parser.add_argument("--off-limits", action="append", default=[], metavar="FOLDER", help="A folder to keep shut altogether. Can be given more than once.")
+    parser.add_argument("--off-limits", action="append", default=[], metavar="PATH", help="A folder or file to keep shut altogether. Can be given more than once.")
     parser.add_argument("--new-code", action="store_true", help="Make a new pairing code. The old one stops working.")
     args = parser.parse_args(argv)
-    if not home_host(args.listen) or not home_host(args.only):
-        parser.error("--listen and --only must be home-network numbers, like 192.168.50.2")
+    if not private_host(args.listen) or not private_host(args.only):
+        parser.error("--listen and --only must be home-network or Tailscale numbers, like 192.168.50.2")
     folders = [Path(folder) for folder in args.off_limits]
-    if missing := [str(folder) for folder in folders if not folder.is_absolute() or not folder.is_dir()]:
-        parser.error("--off-limits needs the full path of a folder that exists: " + ", ".join(missing))
+    if missing := [str(folder) for folder in folders if not folder.is_absolute() or not folder.exists()]:
+        parser.error("--off-limits needs the full path of a folder or file that exists: " + ", ".join(missing))
     try:
         helper = Helper(data_home(), args.listen, args.only, args.port, off_limits=[folder.resolve() for folder in folders], say=lambda text: print(text, flush=True))
     except OSError as error:
-        print(f"Could not listen on {args.listen}:{args.port} ({error}). Is the cable in, and is the helper already running?", file=sys.stderr)
+        print(f"Could not listen on {args.listen}:{args.port} ({error}). Is that network connected, and is the helper already running?", file=sys.stderr)
         return 1
     if args.new_code or not helper.code.is_set():
         code = new_code()

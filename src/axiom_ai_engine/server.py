@@ -38,7 +38,7 @@ from .computer import Computer
 from .desktop import DesktopError, clean_url, open_desktop
 from .engine import EngineError, EngineManager, list_external_models
 from .door import Door
-from .folders import FileTools, FolderError, FolderRegistry
+from .folders import OTHER_ID, FileTools, FolderError, FolderRegistry
 from .avatar import AvatarError, AvatarStore
 from .companion import MAX_UPLOAD, Companion
 from .face_live import FaceError, LiveFace, mood_for
@@ -184,8 +184,9 @@ class Services:
         self.home = home
         self.settings = SettingsStore(home)
         vault = lambda: self.settings.load().get("memory_vault") or ""  # noqa: E731
-        self.pairing_code = PairingCode(home)
-        self.folders = FolderRegistry(home, vault, Computer(self.settings.load, [Path(__file__).resolve().parents[2], home]), OtherComputer(self.settings.load, self.pairing_code, lambda: self.guard.locked()))
+        self.pairing_codes = (PairingCode(home), PairingCode(home, second=True))
+        self.folders = FolderRegistry(home, vault, Computer(self.settings.load, [Path(__file__).resolve().parents[2], home]), tuple(
+            OtherComputer(self.settings.load, code, lambda: self.guard.locked(), second=bool(at)) for at, code in enumerate(self.pairing_codes)))
         self.files = FileTools(self.folders, home / "backups")
         self.commands = CommandRunner(self.files)
         self.audit = AuditLog(home)
@@ -251,7 +252,8 @@ class Services:
         # settings.json) is picked up within 30 s, without reopening Sam. With no address it
         # only reads settings; it never touches the network.
         self.remote.start()
-        self.folders.other.start()
+        for other in self.folders.others:
+            other.start()
         self.opened = time.monotonic()
         self.last_activity = 0.0  # time.monotonic() of the person's last chat or voice
         self.selfcheck = SelfCheck(home, Hooks(
@@ -706,7 +708,7 @@ class Services:
             "guard": self.guard.status(),
             "remote_model": self.remote.status(),
             "model_key_set": self.model_key.is_set(),
-            "other_computer": self.folders.other.status(),
+            "other_computers": [other.status() for other in self.folders.others],
             "prefsync": self.prefsync.status(),
             "app": APP_NAME,
             "version": __version__,
@@ -1358,7 +1360,8 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
         if saved.get("remote_model_url"):
             services.remote.start()
         services.remote.recheck()
-        services.folders.other.recheck()
+        for other in services.folders.others:
+            other.recheck()
         return saved
 
     @route("GET", "/api/selfcheck")
@@ -1416,14 +1419,18 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
 
     @route("POST", "/api/pairing-code")
     def post_pairing_code(body: dict, query: dict) -> Any:
-        """Set (or, when empty, forget) the code the helper on the other computer showed. Never sent back or logged."""
+        """Set (or, when empty, forget) the code the helper on another computer showed. Never sent back or logged."""
+        at = next((at for at, other in enumerate(services.folders.others) if other.id == str(body.get("computer") or OTHER_ID)), None)
+        if at is None:
+            raise ApiError(400, "Unknown computer.")
+        stored = services.pairing_codes[at]
         try:
-            services.pairing_code.set(str(body.get("code") or ""))
+            stored.set(str(body.get("code") or ""))
         except ValueError as error:
             raise ApiError(400, str(error)) from error
-        services.audit.record("pairing_code_set", on=services.pairing_code.is_set())
-        services.folders.other.recheck()
-        return {"code_set": services.pairing_code.is_set()}
+        services.audit.record("pairing_code_set", computer=services.folders.others[at].id, on=stored.is_set())
+        services.folders.others[at].recheck()
+        return {"code_set": stored.is_set()}
 
     @route("GET", "/api/claude-line")
     def claude_line_status(body: dict, query: dict) -> Any:

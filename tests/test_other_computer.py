@@ -36,11 +36,11 @@ class Pair:
     def __init__(self, tmp_path):
         self.root = (tmp_path / "drive").resolve()
         self.person = self.root / "Users/me"
-        for name in ("Users/me/Documents/plan.md", "Users/me/.ssh/id_rsa", "Users/me/Documents/my passwords.txt", "Users/me/Documents/Taxes/a.md", "Users/me/run.py", "Model/server/key.txt", "Windows/a.txt"):
+        for name in ("Users/me/Documents/plan.md", "Users/me/.ssh/id_rsa", "Users/me/Documents/my passwords.txt", "Users/me/Documents/Taxes/a.md", "Users/me/run.py", "Users/me/app.json", "Model/server/key.txt", "Windows/a.txt"):
             (self.root / name).parent.mkdir(parents=True, exist_ok=True)
             (self.root / name).write_text("find me\n", encoding="utf-8", newline="\n")
         self.said: list[str] = []
-        self.helper = Helper(self.root / "HelperData", "127.0.0.1", "127.0.0.1", 0, off_limits=[self.root / "Model"], root=self.root, person=self.person, say=self.said.append, system=FakeSystem())
+        self.helper = Helper(self.root / "HelperData", "127.0.0.1", "127.0.0.1", 0, off_limits=[self.root / "Model", self.root / "Users/me/app.json"], root=self.root, person=self.person, say=self.said.append, system=FakeSystem())
         code = new_code()
         self.helper.code.set(code)
         threading.Thread(target=self.helper.serve, daemon=True).start()
@@ -51,7 +51,7 @@ class Pair:
         self.locked = False
         self.settings = {**DEFAULT_SETTINGS, "other_computer": True, "other_computer_address": f"127.0.0.1:{self.helper.port}", "other_computer_name": "Den", "computer_keep_out": "taxes"}
         self.link = OtherComputer(lambda: self.settings, self.code, lambda: self.locked)
-        self.registry = FolderRegistry(self.home, None, None, self.link)
+        self.registry = FolderRegistry(self.home, None, None, (self.link,))
         self.files = FileTools(self.registry, self.home / "backups")
         self.commands = CommandRunner(self.files)
         self.audit = AuditLog(self.home)
@@ -80,7 +80,8 @@ def pair(tmp_path, monkeypatch):
 def test_only_a_home_network_number_and_off_by_default():
     assert DEFAULT_SETTINGS["other_computer"] is False
     assert is_cable_address("192.168.50.2:8095") and is_cable_address("10.0.0.2:1")
-    for bad in ("example.com:80", "8.8.8.8:80", "127.0.0.1:80", "100.100.1.1:80", "192.168.50.2", "192.168.50.2:80/x", "me@192.168.50.2:80"):
+    assert is_cable_address("100.100.1.1:80")  # Tailscale, which encrypts what is sent
+    for bad in ("example.com:80", "8.8.8.8:80", "127.0.0.1:80", "192.168.50.2", "192.168.50.2:80/x", "me@192.168.50.2:80"):
         assert not is_cable_address(bad), bad
         with pytest.raises(SettingsError):
             validate_settings({**DEFAULT_SETTINGS, "other_computer_address": bad})
@@ -94,7 +95,7 @@ def test_files_there_under_the_rules_there(pair):
     listed = files.list_folder(OTHER, "Users/me/Documents")
     assert listed["folder"] == "Den" and [entry["name"] for entry in listed["entries"]] == ["plan.md"]  # not the passwords, nor this side's keep-out word
     assert {match["path"] for match in files.search_files(OTHER, "find me")["matches"]} == {"Users/me/Documents/plan.md", "Users/me/run.py"}
-    for shut in ("Users/me/.ssh/id_rsa", "Users/me/Documents/my passwords.txt", "Users/me/Documents/Taxes/a.md", "Model/server/key.txt", "HelperData/helper/pairing_code", "../x", "C:/x"):
+    for shut in ("Users/me/.ssh/id_rsa", "Users/me/Documents/my passwords.txt", "Users/me/Documents/Taxes/a.md", "Model/server/key.txt", "Users/me/app.json", "HelperData/helper/pairing_code", "../x", "C:/x"):
         with pytest.raises(FolderError):
             files.read_file(OTHER, shut)
     for fixed in ("Windows/a.txt", "top.txt", "HelperData/settings.json"):
@@ -282,3 +283,80 @@ def test_a_chat_that_stays_here_or_comes_from_a_phone_stays_off_it(pair, flag):
     steps = [event for event in run.events if event["type"] == "step"]
     assert len(steps) == 2 and not any(step["ok"] for step in steps)
     assert not any("read_file" in line or "system_status" in line for line in pair.said)
+
+
+SECOND = "other-computer-2"
+
+
+@pytest.fixture
+def both(pair, tmp_path):
+    """`pair`, plus one more computer called Attic."""
+    more = Pair(tmp_path / "more")
+    code = PairingCode(pair.home, second=True)
+    code.set(more.code.get())
+    pair.settings.update({"other_computer_2": True, "other_computer_address_2": f"127.0.0.1:{more.helper.port}", "other_computer_name_2": "Attic"})
+    pair.second = OtherComputer(lambda: pair.settings, code, lambda: pair.locked, second=True)
+    pair.registry.others = (pair.link, pair.second)
+    pair.attic = more
+    assert pair.second.check() == "up", pair.second.error
+    yield pair
+    more.helper.close()
+
+
+def test_two_computers_are_kept_apart(both):
+    assert [(grant.id, grant.label) for grant in both.registry.for_agents()] == [(OTHER, "Den"), (SECOND, "Attic")]
+    there, here = both.attic.person / "Documents/plan.md", both.person / "Documents/plan.md"
+    change = both.files.edit_file(SECOND, "Users/me/Documents/plan.md", "find", "found", run_id="r1")
+    assert change["folder"] == "Attic" and there.read_text() == "found me\n" and here.read_text() == "find me\n"
+    assert both.files.undo_change(change["change_id"])["folder"] == "Attic" and there.read_text() == "find me\n"
+    with pytest.raises(FolderError):
+        both.files.read_file(SECOND, "Users/me/.ssh/id_rsa")
+    # One code each: the first one's opens only the first.
+    both.second._code.set(both.code.get())
+    assert both.second.check() == "down" and both.link.check() == "up"
+
+
+def test_one_going_away_leaves_the_other(both):
+    both.settings["other_computer"] = False
+    assert [grant.id for grant in both.registry.for_agents()] == [SECOND]
+    both.settings["other_computer"] = True
+    both.attic.helper.close()
+    time.sleep(0.6)
+    with pytest.raises(LinkError, match="Attic"):
+        both.files.read_file(SECOND, "Users/me/run.py")
+    assert both.files.read_file(OTHER, "Users/me/run.py")["text"] == "find me\n"
+    client, _ = both.turn()
+    prompt = client.calls[0]["messages"][0]["content"]
+    assert "Attic, another computer you may use, is not connected" in prompt and "Den is another computer" in prompt
+    both.locked = True
+    assert both.registry.for_agents() == []
+
+
+def test_a_yes_for_one_computer_is_not_a_yes_for_the_other(both):
+    _, run = both.turn(
+        tool_call("run_command", folder_id=OTHER, path="Users/me", command=PRINT), tool_call("run_command", folder_id=SECOND, path="Users/me", command=PRINT),
+        tool_call("system_status", view="overview", computer=SECOND), decision="allow_session")
+    asked = [event["folder"] for event in run.events if event["type"] == "approval_needed"]
+    assert asked == ["Den", "Attic"]
+    assert any("Checked Attic" in event.get("summary", "") for event in run.events)
+    team = AgentTeam(client=ScriptedClient([]), folders=both.registry, files=both.files, commands=both.commands, audit=both.audit, settings=both.settings)
+    team.system = lambda view, name: {}
+    status = next(tool for tool in team.tools("lead") if tool["function"]["name"] == "system_status")["function"]["parameters"]["properties"]["computer"]
+    assert status["enum"] == ["this", OTHER, SECOND] and "is Attic" in status["description"]
+
+
+@pytest.mark.parametrize("flag", ["private", "packets", "away"])
+def test_such_a_chat_stays_off_the_second_one_too(both, flag):
+    _, run = both.turn(tool_call("read_file", folder_id=SECOND, path="Users/me/run.py"), tool_call("system_status", view="overview", computer=SECOND), **{flag: True})
+    steps = [event for event in run.events if event["type"] == "step"]
+    assert len(steps) == 2 and not any(step["ok"] for step in steps)
+    assert not any("read_file" in line or "system_status" in line for line in both.attic.said)
+
+
+def test_the_second_ones_settings():
+    assert DEFAULT_SETTINGS["other_computer_2"] is False
+    good = {**DEFAULT_SETTINGS, "other_computer_address": "192.168.50.2:8095", "other_computer_name": "Den", "other_computer_address_2": "100.100.1.1:8095", "other_computer_name_2": "Attic"}
+    assert validate_settings(good)["other_computer_name_2"] == "Attic"
+    for bad in ({"other_computer_address_2": "8.8.8.8:80"}, {"other_computer_address_2": "192.168.50.2:8095"}, {"other_computer_name_2": "den"}, {"other_computer_2": "yes"}):
+        with pytest.raises(SettingsError):
+            validate_settings({**good, **bad})

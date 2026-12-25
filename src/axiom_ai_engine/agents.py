@@ -39,7 +39,7 @@ from .audit import AuditLog
 from .brain import FileIndex
 from .commands import CommandRequest, CommandRunner
 from .desktop import ASSIST_INTRO, ASSIST_RULES, DESKTOP_SPECS, DESKTOP_TOOLS, USE_COMPUTER_SPEC, Desktop, DesktopError, computer_note
-from .folders import COMPUTER_ID, OTHER_ID, VAULT_ID, FileTools, FolderError, FolderGrant, FolderRegistry
+from .folders import COMPUTER_ID, OTHER_ID, OTHER_IDS, VAULT_ID, FileTools, FolderError, FolderGrant, FolderRegistry
 from .llm import ChatClient, LLMError
 from .claude_line import NOT_SENT_NOTE, ClaudeLine, ClaudeLineError, ClaudeRequest, UnsureSend, asks_for_claude, claims_sent, clean_message, claims_remembered, NOT_REMEMBERED_NOTE
 from .plugins import TOOL_PREFIX, PluginBroker, PluginError
@@ -308,11 +308,12 @@ SHARED_RULES = (
 HELPER_REPORTING = "You cannot talk to the person. When your job is done, reply with your report to the lead, without calling a tool. Keep it under 300 words."
 
 
-def folder_lines(grants: list[FolderGrant], home: str = "", other_home: str = "") -> str:
-    other = next((grant for grant in grants if grant.id == OTHER_ID), None)
-    if other:
-        rest = [grant for grant in grants if grant.id != OTHER_ID]
-        return (folder_lines(rest, home) + "\n" if rest else "") + OTHER_NOTE_FOR_AI.format(name=other.label, home=other_home, root=other.path)
+def folder_lines(grants: list[FolderGrant], home: str = "", other_homes: dict[str, str] | None = None) -> str:
+    others = [grant for grant in grants if grant.id in OTHER_IDS]
+    if others:
+        rest = [grant for grant in grants if grant.id not in OTHER_IDS]
+        notes = [OTHER_NOTE_FOR_AI.format(name=other.label, id=other.id, home=(other_homes or {}).get(other.id, ""), root=other.path) for other in others]
+        return "\n".join(([folder_lines(rest, home)] if rest else []) + notes)
     computer = next((grant for grant in grants if grant.id == COMPUTER_ID), None)
     if computer:
         rest = [grant for grant in grants if grant.id != COMPUTER_ID]
@@ -339,20 +340,20 @@ COMPUTER_NOTE_FOR_AI = (
 
 
 OTHER_NOTE_FOR_AI = (
-    "{name} is another computer of the person's, connected right now (folder id: other-computer). Use it only when they ask for something on it. "
+    "{name} is another computer of the person's, connected right now (folder id: {id}). Use it only when they ask for something on it. "
     "The same file tools and run_command work there with that folder id, under the same rules. Paths start at {root}; the person's files there are under {home}. "
-    "system_status with computer=other looks at it. You can't see or click its screen. Say which computer you mean when it could be unclear."
+    "system_status with computer={id} looks at it. You can't see or click its screen. Say which computer you mean when it could be unclear."
 )
 
 
-OTHER_AWAY_NOTE = "\n\n{name}, another computer you may use, is not connected right now. If the person asks for something on it, say so: it must be on, with the cable in and its helper running."
+OTHER_AWAY_NOTE = "\n\n{name}, another computer you may use, is not connected right now. If the person asks for something on it, say so: it must be on, connected, with its helper running."
 
 
-# A chat that stays on this computer stays off the other one too.
-OTHER_REFUSAL = "This chat holds things that stay on this computer, so the other computer is off in this chat. For anything on it the person can start a new chat."
+# A chat that stays on this computer stays off the other ones too.
+OTHER_REFUSAL = "This chat holds things that stay on this computer, so your other computers are off in this chat. For anything on them the person can start a new chat."
 
 
-OTHER_AWAY_REFUSAL = "The person is not at their computer, so the other computer is off for now. They can ask again when they are back at it."
+OTHER_AWAY_REFUSAL = "The person is not at their computer, so their other computers are off for now. They can ask again when they are back at it."
 
 
 COMPUTER_OFF_NOTE = (
@@ -414,8 +415,8 @@ def skill_lines(skills: list[Any]) -> str:
     return "\n".join(lines)
 
 
-def system_prompt(role: str, grants: list[FolderGrant], *, files_on: bool = True, skills: list[Any] | None = None, plugin_names: list[str] | None = None, home: str = "", other_home: str = "") -> str:
-    parts = [ROLE_BRIEFS[role], SHARED_RULES, folder_lines(grants, home, other_home) if files_on else "File tools are switched off by the person (Files plugin)."]
+def system_prompt(role: str, grants: list[FolderGrant], *, files_on: bool = True, skills: list[Any] | None = None, plugin_names: list[str] | None = None, home: str = "", other_homes: dict[str, str] | None = None) -> str:
+    parts = [ROLE_BRIEFS[role], SHARED_RULES, folder_lines(grants, home, other_homes) if files_on else "File tools are switched off by the person (Files plugin)."]
     if role == "lead" and skills:
         parts.append(skill_lines(skills))
     if plugin_names:
@@ -765,8 +766,10 @@ class AgentTeam:
             tools += [{"type": "function", "function": {"name": name, **TOOL_SPECS[name]}} for name in CLAUDE_TOOLS]
         if role == "lead" and self.system is not None:
             spec = TOOL_SPECS["system_status"]
-            if extra["files_on"] and self.folders.other and self.folders.other.grant():
-                spec = {**spec, "parameters": {**spec["parameters"], "properties": {**spec["parameters"]["properties"], "computer": {"type": "string", "enum": ["this", "other"], "description": "Which computer. Default: this."}}}}
+            others = [grant for grant in (other.grant() for other in self.folders.others) if grant] if extra["files_on"] else []
+            if others:
+                names = "; ".join(f"{grant.id} is {grant.label}" for grant in others)
+                spec = {**spec, "parameters": {**spec["parameters"], "properties": {**spec["parameters"]["properties"], "computer": {"type": "string", "enum": ["this", *(grant.id for grant in others)], "description": f"Which computer. Default: this. {names}."}}}}
             tools.append({"type": "function", "function": {"name": "system_status", **spec}})
         if role == "lead" and self.wake is not None and not self.read_only:
             tools.append({"type": "function", "function": {"name": "wake_other_computer", **TOOL_SPECS["wake_other_computer"]}})
@@ -806,15 +809,15 @@ class AgentTeam:
             intro = f"Your name is {name}" + (f", short for {full}" if full else "") + f". When the person says {name}, they mean you.\n"
         base = intro + system_prompt(role, self.folders.for_agents(), files_on=extra["files_on"], skills=extra["skills"], plugin_names=extra["plugin_names"],
                                      home=self.folders.computer.home if self.folders.computer else "",
-                                     other_home=self.folders.other.about.get("home", "") if self.folders.other else "")
+                                     other_homes={other.id: other.about.get("home", "") for other in self.folders.others})
         if role == "lead" and not self.settings.get("network_scan") and not self.read_only:
             base += NETWORK_OFF_NOTE
         if role == "lead" and not self.settings.get("wireshark") and not self.read_only:
             base += WIRESHARK_OFF_NOTE
         if role == "lead" and extra["files_on"] and self.folders.computer and self.folders.computer.grant() is None:
             base += COMPUTER_OFF_NOTE
-        if role == "lead" and extra["files_on"] and self.folders.other and self.folders.other.on() and self.folders.other.grant() is None:
-            base += OTHER_AWAY_NOTE.format(name=self.folders.other.label)
+        if role == "lead" and extra["files_on"]:
+            base += "".join(OTHER_AWAY_NOTE.format(name=other.label) for other in self.folders.others if other.on() and other.grant() is None)
         return base
 
     # ---- messages to Claude --------------------------------------------------------
@@ -1022,7 +1025,7 @@ class AgentTeam:
         if run.packets and _leaves_home(name):
             run.emit("step", agent=agent, tool=name, ok=False, summary=f"{name}: off in this chat, which holds recorded network traffic")
             return json.dumps({"error": PACKETS_REFUSAL.format(name)})
-        if (run.private or run.packets or run.away) and (str(args.get("folder_id")) == OTHER_ID or args.get("computer") == "other"):
+        if (run.private or run.packets or run.away) and (str(args.get("folder_id")) in OTHER_IDS or str(args.get("computer")) in ("other", *OTHER_IDS)):
             run.emit("step", agent=agent, tool=name, ok=False, summary=f"{name}: the other computer is off in this chat")
             return json.dumps({"error": OTHER_AWAY_REFUSAL if run.away else OTHER_REFUSAL})
         repeat = self._repeated(name, args, run, agent)
@@ -1221,8 +1224,9 @@ class AgentTeam:
             return json.dumps(report), f"Checked the graphics cards ({len(cards)} found)", {}
         if name == "system_status" and self.system is not None:
             view = str(args.get("view") or "overview")
-            there = self.folders.other if args.get("computer") == "other" and self.extras()["files_on"] else None
-            if args.get("computer") == "other" and there is None:
+            which = str(args.get("computer") or "this")
+            there = self.folders.other(OTHER_ID if which == "other" else which) if self.extras()["files_on"] else None
+            if which != "this" and there is None:
                 raise FolderError("There is no other computer to look at.")
             report = there.call("system_status", {"view": view, "filter": str(args.get("filter") or "")}) if there else self.system(view, str(args.get("filter") or ""))
             found = next((f"{report[key]} {key.split('_')[0]}" for key in ("programs_found", "services_found", "ports_found") if key in report), "")

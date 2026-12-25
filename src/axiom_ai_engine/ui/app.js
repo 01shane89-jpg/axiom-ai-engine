@@ -1111,10 +1111,13 @@ function fillSettings() {
   $("app_icon").value = settings.app_icon || "";
   $("whole_computer").checked = settings.whole_computer === true;
   $("computer_keep_out").value = settings.computer_keep_out || "";
-  $("other_computer").checked = settings.other_computer === true;
-  $("other_computer_address").value = settings.other_computer_address || "";
-  $("other_computer_name").value = settings.other_computer_name || "";
-  $("pairing-code").value = "";
+  for (const { key, box } of OTHERS) {
+    const [on, address, name] = OTHER_KEYS.map((part) => part + key);
+    $(on).checked = settings[on] === true;
+    $(address).value = settings[address] || "";
+    $(name).value = settings[name] || "";
+    $(`pairing-code${box}`).value = "";
+  }
   renderOtherStatus();
   $("rules_note").value = settings.rules_note || "";
   $("tests_folder").value = settings.tests_folder || "";
@@ -1243,37 +1246,48 @@ $("model-key-save").addEventListener("click", async () => {
   if (!$("settings-error").textContent) flashSaved();
 });
 $("model-key-clear").addEventListener("click", () => saveModelKey(""));
+// Two other computers: the settings of the second end in _2, its boxes in -2.
+const OTHERS = [
+  { id: "other-computer", key: "", box: "" },
+  { id: "other-computer-2", key: "_2", box: "-2" },
+];
+const OTHER_KEYS = ["other_computer", "other_computer_address", "other_computer_name"];
+const otherNow = (slot) => (state.data.other_computers || []).find((other) => other.id === slot.id) || {};
 function renderOtherStatus() {
-  const other = state.data.other_computer || {};
-  const words = { off: "Off.", checking: "Checking…", up: "Connected.", down: other.error || "Not reachable." };
-  $("other-status").textContent = `${words[other.state] || ""} ${other.code_set ? "A pairing code is set." : ""}`.trim();
-  $("pairing-code").placeholder = other.code_set ? "Set (hidden). Type a new one to replace it." : "Not set";
+  for (const slot of OTHERS) {
+    const other = otherNow(slot);
+    const words = { off: "Off.", checking: "Checking…", up: "Connected.", down: other.error || "Not reachable." };
+    $(`other-status${slot.box}`).textContent = `${words[other.state] || ""} ${other.code_set ? "A pairing code is set." : ""}`.trim();
+    $(`pairing-code${slot.box}`).placeholder = other.code_set ? "Set (hidden). Type a new one to replace it." : "Not set";
+  }
 }
-async function savePairing(code) {
+async function savePairing(slot, code) {
   try {
-    if (code !== null) await api("POST", "/api/pairing-code", { code });
-    $("pairing-code").value = "";
+    if (code !== null) await api("POST", "/api/pairing-code", { code, computer: slot.id });
+    $(`pairing-code${slot.box}`).value = "";
     for (let tries = 0; tries < 6; tries += 1) {  // the first look takes a second or two
       await refresh();
       renderOtherStatus();
-      if (state.data.other_computer?.state !== "checking") break;
+      if (otherNow(slot).state !== "checking") break;
       await new Promise((done) => setTimeout(done, 700));
     }
     $("settings-error").textContent = "";
     return true;
   } catch (error) { $("settings-error").textContent = error.message; return false; }
 }
-$("pairing-save").addEventListener("click", async () => {
-  const code = $("pairing-code").value;
-  if (!(await saveSettings())) return;
-  if (!code.trim() && !state.data.other_computer?.code_set) {
-    $("settings-error").textContent = "Type the pairing code first. The helper's window on the other computer shows it.";
-    $("pairing-code").focus();
-    return;
-  }
-  if (await savePairing(code.trim() || null)) flashSaved();
-});
-$("pairing-clear").addEventListener("click", () => savePairing(""));
+for (const slot of OTHERS) {
+  $(`pairing-save${slot.box}`).addEventListener("click", async () => {
+    const code = $(`pairing-code${slot.box}`).value;
+    if (!(await saveSettings())) return;
+    if (!code.trim() && !otherNow(slot).code_set) {
+      $("settings-error").textContent = "Type the pairing code first. The helper's window on the other computer shows it.";
+      $(`pairing-code${slot.box}`).focus();
+      return;
+    }
+    if (await savePairing(slot, code.trim() || null)) flashSaved();
+  });
+  $(`pairing-clear${slot.box}`).addEventListener("click", () => savePairing(slot, ""));
+}
 $("external-model-load").addEventListener("click", async () => {
   try {
     await api("POST", "/api/settings", { ...state.data.settings, engine_mode: "external", external_url: $("external-url").value });
@@ -1324,9 +1338,12 @@ async function saveSettings() {
   body.app_icon = $("app_icon").value;
   body.whole_computer = $("whole_computer").checked;
   body.computer_keep_out = $("computer_keep_out").value;
-  body.other_computer = $("other_computer").checked;
-  body.other_computer_address = $("other_computer_address").value;
-  body.other_computer_name = $("other_computer_name").value;
+  for (const { key } of OTHERS) {
+    const [on, address, name] = OTHER_KEYS.map((part) => part + key);
+    body[on] = $(on).checked;
+    body[address] = $(address).value;
+    body[name] = $(name).value;
+  }
   body.rules_note = $("rules_note").value;
   body.tests_folder = $("tests_folder").value;
   Object.assign(body, voiceSettingsBody());
@@ -1347,7 +1364,8 @@ $("settings-form").addEventListener("keydown", async (event) => {
   if (field.id.startsWith("guard")) return;  // PIN boxes: their own buttons, never a Settings save
   if (field.id.startsWith("door-")) { if (field.id === "door-address") return; $("door-add").click(); return; }
   if (field.id === "model-path") { $("model-add").click(); return; }
-  if (["pairing-code", "other_computer_address", "other_computer_name"].includes(field.id)) { $("pairing-save").click(); return; }
+  const slot = OTHERS.find(({ key, box }) => [`pairing-code${box}`, `other_computer_address${key}`, `other_computer_name${key}`].includes(field.id));
+  if (slot) { $(`pairing-save${slot.box}`).click(); return; }
   if (field.id === "model-key" || field.id === "remote_model_url" || field.id === "remote_model_name") { $("model-key-save").click(); return; }
   if (await saveSettings()) flashSaved();
 });
@@ -1356,8 +1374,11 @@ async function saveTypedCodes() {
   try {
     if ($("model-key").value) await api("POST", "/api/model-key", { key: $("model-key").value });
     $("model-key").value = "";
-    if ($("pairing-code").value.trim()) await api("POST", "/api/pairing-code", { code: $("pairing-code").value });
-    $("pairing-code").value = "";
+    for (const { id, box } of OTHERS) {
+      const typed = $(`pairing-code${box}`);
+      if (typed.value.trim()) await api("POST", "/api/pairing-code", { code: typed.value, computer: id });
+      typed.value = "";
+    }
     await refresh();
     return true;
   } catch (error) { $("settings-error").textContent = error.message; return false; }

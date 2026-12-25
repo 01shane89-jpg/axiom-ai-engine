@@ -46,3 +46,14 @@ def test_the_main_save_keeps_a_typed_code(app):  # noqa: F811
     server, *_ = app
     script = request(server, "GET", "/app.js")[1].decode()
     assert 'if (await saveSettings() && await saveTypedCodes()) $("settings-dialog").close();' in script
+
+
+def test_each_other_computer_has_its_own_code(app):  # noqa: F811
+    server, services, *_ = app
+    code = "ABCD-EFGH-2345-ABCD-EFGH-2345"
+    assert request(server, "POST", "/api/pairing-code", {"code": code, "computer": "other-computer-2"})[0] == 200
+    assert request(server, "POST", "/api/pairing-code", {"code": code, "computer": "other-computer-3"})[0] == 400
+    others = json.loads(request(server, "GET", "/api/state")[1])["other_computers"]
+    assert [(other["id"], other["code_set"]) for other in others] == [("other-computer", False), ("other-computer-2", True)]
+    assert request(server, "POST", "/api/pairing-code", {"code": code})[0] == 200  # the first, when nothing is named
+    assert all(stored.is_set() for stored in services.pairing_codes)
