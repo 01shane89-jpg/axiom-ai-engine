@@ -353,7 +353,7 @@ def validate_settings(value: dict[str, Any]) -> dict[str, Any]:
     for slot in ("", "_2"):
         address = result[f"other_computer_address{slot}"] = str(result[f"other_computer_address{slot}"] or "").strip()
         if address and not is_cable_address(address):
-            raise SettingsError("The other computer's address must be a home-network or Tailscale number and a port, like 192.168.50.2:8095.")
+            raise SettingsError("The other computer's address must be a home-network or Tailscale number and a port, like 192.168.50.2:8095, or ssh:name:8095.")
         name = result[f"other_computer_name{slot}"] = " ".join(str(result[f"other_computer_name{slot}"] or "").split())
         if not re.fullmatch(r"[\w .'-]{0,40}", name):
             raise SettingsError("The other computer's name can be up to 40 letters and digits.")

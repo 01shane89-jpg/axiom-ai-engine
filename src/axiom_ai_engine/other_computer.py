@@ -11,6 +11,7 @@ person types once. The code is never sent: each side proves it knows it, and eve
 call is signed with a key made for that call alone, so nothing can be replayed, changed on the
 way or sent by another machine. What is sent can be read by someone tapping the cable, just
 like the chat with a model on that computer. Between Tailscale addresses, Tailscale encrypts it.
+With an address like ``ssh:name:8095`` SSH does, and the helper listens only on its own computer.
 """
 
 from __future__ import annotations
@@ -32,6 +33,7 @@ from .commands import CommandRequest, Terminal, _EitherStop, sign_in_warnings
 from .computer import FileRequest
 from .folders import OTHER_ID, SECOND_OTHER_ID, FolderError, FolderGrant
 from .remote import ModelKey, is_remote_model_url
+from .ssh_tunnel import SshTunnel, TunnelError, is_ssh_address
 
 CHECK_SECONDS = 15
 CONNECT_SECONDS = 1.5
@@ -61,6 +63,10 @@ class LinkError(FolderError):
     """The other computer isn't there, or didn't answer as it should."""
 
 
+class LostError(LinkError):
+    """The connection ended in the middle."""
+
+
 def new_code() -> str:
     text = base64.b32encode(secrets.token_bytes(15)).decode("ascii")
     return "-".join(text[at:at + 4] for at in range(0, CODE_CHARS, 4))
@@ -84,8 +90,8 @@ class PairingCode(ModelKey):
 
 
 def is_cable_address(address: str) -> bool:
-    """host:port as a number: on a cable, on your own network at home, or on Tailscale."""
-    return is_remote_model_url(f"http://{address}") and "/" not in address
+    """host:port as a number: on a cable, on your own network at home, or on Tailscale. Or through SSH."""
+    return is_ssh_address(address) or (is_remote_model_url(f"http://{address}") and "/" not in address)
 
 
 class Channel:
@@ -148,7 +154,7 @@ class Channel:
         try:
             self._sock.sendall(data)
         except OSError as error:
-            raise LinkError("The connection to the other computer was lost.") from error
+            raise LostError("The connection to the other computer was lost.") from error
 
     def send(self, item: dict[str, Any]) -> None:
         body = json.dumps(item).encode("ascii")  # no raw line breaks inside
@@ -189,9 +195,9 @@ class Channel:
                     return None
                 block = self._sock.recv(65536)
             except (OSError, ValueError) as error:
-                raise LinkError("The connection to the other computer was lost.") from error
+                raise LostError("The connection to the other computer was lost.") from error
             if not block:
-                raise LinkError("The connection to the other computer was lost.")
+                raise LostError("The connection to the other computer was lost.")
             self._buffer += block
 
     def close(self) -> None:
@@ -236,6 +242,7 @@ class OtherComputer:
         self._stop = threading.Event()
         self._wake = threading.Event()
         self._thread: threading.Thread | None = None
+        self._tunnel = SshTunnel()
 
     # ---- is it there? ------------------------------------------------------------------
     def start(self) -> None:
@@ -246,6 +253,7 @@ class OtherComputer:
     def stop(self) -> None:
         self._stop.set()
         self._wake.set()
+        self._tunnel.stop()
 
     def recheck(self) -> None:
         if self.on():
@@ -265,6 +273,7 @@ class OtherComputer:
     def check(self) -> str:
         if not self.on():
             self.state, self.error, self.about = "off", "", {}
+            self._tunnel.stop()
         elif not self._code.is_set():
             self.state, self.error = "down", "No pairing code yet."
         else:
@@ -346,11 +355,16 @@ class OtherComputer:
         on_output: Callable[[str], None] | None = None, stop_flag: Any = None,
     ) -> dict[str, Any]:
         settings = self._settings()
-        host, _, port = str(settings.get(f"other_computer_address{self._slot}") or "").rpartition(":")
-        if not is_cable_address(f"{host}:{port}"):
+        address = str(settings.get(f"other_computer_address{self._slot}") or "")
+        if not is_cable_address(address):
             raise LinkError("The other computer's address isn't valid.")
+        host, _, port = address.rpartition(":")
         try:
+            if is_ssh_address(address):
+                host, port = self._tunnel.open(address)
             sock = socket.create_connection((host, int(port)), timeout=CONNECT_SECONDS)
+        except TunnelError as error:
+            raise LinkError(str(error)) from error
         except OSError as error:
             raise LinkError(f"{self.label} isn't reachable. Is it on, connected, and is its helper running?") from error
         try:
@@ -360,7 +374,13 @@ class OtherComputer:
             raise LinkError("The pairing code can't be read.") from error
         pinger = None
         try:
-            channel.greet()
+            try:
+                channel.greet()
+            except LostError as error:
+                if not is_ssh_address(address):
+                    raise
+                # Through SSH the connection opens even when nobody listens over there.
+                raise LinkError(f"SSH works, but the helper on {self.label} didn't answer. Is its window open?") from error
             # This computer's keep-out list counts there too.
             channel.send({"k": "call", "call": name, "args": args, "keep_out": str(settings.get("computer_keep_out") or "")})
             pinger = Pinger(channel)

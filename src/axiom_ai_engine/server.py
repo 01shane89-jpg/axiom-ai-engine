@@ -2255,6 +2255,8 @@ class AppServer:
 
     def stop(self) -> None:
         self.services.face.stop()
+        for other in self.services.folders.others:
+            other.stop()
         self.services.prefsync.stop()
         self.services.sealed.app_closing()
         self.services.artifact_pages.stop()
