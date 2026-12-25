@@ -207,7 +207,8 @@ class Services:
             ask_sam=lambda messages: self.model_client(self.settings.load()).chat(messages).get("content") or "",
             # About 3 characters to a token for code and JSON, less the room her answer needs.
             sam_chars=lambda: max(4000, (self.settings.load()["context_size"] - self.settings.load()["max_output_tokens"] - 1000) * 3),
-            tests=lambda: load_tests(self.tests_folder())[0], scores=lambda: self.evals.results(),
+            # Sealed cases (casebench.py) sit in a folder of their own: the daily check never runs them, and the room refuses them too.
+            tests=lambda: load_tests(self.tests_folder())[0] + load_tests(self.tests_folder() / "sealed")[0], scores=lambda: self.evals.results(),
             project_folder=lambda: self.claude.status()["folder"])
         self.projects = ProjectStore(home)
         self.memory = MemoryStore(home, vault)
