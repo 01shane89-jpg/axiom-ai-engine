@@ -969,11 +969,13 @@ class AgentTeam:
                 # A model that can't call a tool may still write one out as text ("<tool_call>
                 # <function=read_file ..."). That is not an answer: cut it off, and if nothing is left,
                 # ask once with no tools at all.
-                cut = re.search(r"<tool_call>|<function=", reply["content"] or "")
-                if cut:
-                    reply = {**reply, "content": reply["content"][: cut.start()].rstrip()}
+                # Other templates write it differently: K2-style models start with "<ifm|tool_calls>".
+                def cut_written_call(reply: dict[str, Any]) -> dict[str, Any]:
+                    cut = re.search(r"<tool_call>|<function=|<ifm\|", reply["content"] or "")
+                    return {**reply, "content": reply["content"][: cut.start()].rstrip()} if cut else reply
+                reply = cut_written_call(reply)
                 if reply["tool_calls"] or not (reply["content"] or "").strip():
-                    reply = call([])
+                    reply = cut_written_call(call([]))
             assistant: dict[str, Any] = {"role": "assistant", "content": reply["content"]}
             if reply["tool_calls"]:
                 assistant["tool_calls"] = [
