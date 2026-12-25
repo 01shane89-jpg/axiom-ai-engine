@@ -393,6 +393,11 @@ reaches the assistant's own chats or memory.
   Claude. A copy of each room (what was said, and only the names of what you shared) goes in its `rooms`
   folder. It is on once that folder is set. A switch in the room turns it off and deletes the copies.
   The app never reads that folder back, and nothing in a copy counts as your approval.
+- **Your Claude project can ask the room**, once you switch on "It can ask questions here". It puts a file
+  `<name>.json` with `{"text": "..."}` in a `questions` folder beside `rooms` (`"seats"` and `"room"` are
+  optional). The question gets a room of its own, marked Project, and one answer from each. What became of
+  it is in `questions/done`. At most 6 a day, never in safe mode, and never while someone is being answered.
+  It can't keep a proposal, add to your rooms or speak for you.
 - Both companies' terms forbid using their answers to train another model, so don't train on a room.
 - Safe mode closes the room. Other people can't open it. You can from [your phone](#on-your-phone-and-for-people-you-trust-off-by-default).
 

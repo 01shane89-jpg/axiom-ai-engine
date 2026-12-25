@@ -267,6 +267,7 @@ class Services:
         self.selfcheck.start_schedule()
         self._closing = threading.Event()
         threading.Thread(target=self._lesson_loop, name="lessons", daemon=True).start()
+        threading.Thread(target=self._question_loop, name="room-questions", daemon=True).start()
         self.prefsync = PrefSync(home, self.settings, self.audit.record)
         self.system_info = SystemInfo()
         self.people = People(home)
@@ -521,6 +522,16 @@ class Services:
             try:
                 self.draft_lesson()
             except Exception:  # learning must never get in the way of the app
+                pass
+
+    def _question_loop(self, every: float = 10) -> None:
+        """Questions the owner's Claude project left for the room (room.py). They wait while someone is
+        being answered, so they never slow the owner down."""
+        while not self._closing.wait(every):
+            try:
+                if not self.answering() and not self.arbiter.busy_with() and not self.evals.busy():
+                    self.room.take_question()
+            except Exception:  # a bad file must never get in the way of the app
                 pass
 
     def _lesson_must_wait(self) -> bool:

@@ -17,6 +17,7 @@ dialog.room-dialog { width: min(1240px, 96vw); height: min(860px, 94vh); padding
 .room-dialog [data-seat="sam"] { --who: var(--accent); }
 .room-dialog [data-seat="claude"] { --who: var(--warn); }
 .room-dialog [data-seat="chatgpt"] { --who: var(--ok); }
+.room-dialog [data-seat="project"] { --who: color-mix(in srgb, var(--bad) 50%, var(--accent)); }
 .room-msg { --tint: color-mix(in srgb, var(--who) 9%, var(--panel)); box-sizing: border-box; width: min(100%, 82ch); background: var(--tint); border: 1px solid var(--line-soft); border-left: 5px solid var(--who); border-radius: 10px; padding: 0 14px 8px; }
 .room-msg.mine { align-self: flex-end; width: fit-content; max-width: min(88%, 78ch); border-left-width: 1px; border-right: 5px solid var(--who); }
 .room-badge { display: inline-grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; background: var(--who); color: var(--paper); font-weight: 600; flex: none; }

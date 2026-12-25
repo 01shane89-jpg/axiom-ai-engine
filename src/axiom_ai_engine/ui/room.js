@@ -76,17 +76,22 @@ function drawRoomFiles() {
     el("p", { class: "hint", text: "The development model, your notes and build documents for this room, the test scores, what was said in every room here, and this app's own code. Nothing else: no chats with Sam, settings, folders or keys. Each answer shows what was opened. What Claude or ChatGPT opens goes to its company." }))];
 }
 
-// The owner's Claude project isn't a seat: it never answers here, it can only read a copy.
+// The owner's Claude project isn't a seat: it never answers here. It can read a copy, and ask when that is on.
 function drawRoomProject() {
   const project = room.status?.project;
   if (!project?.available) return [];
   const toggle = el("input", { type: "checkbox", checked: project.on, onchange: () => roomDo(async () => {
     try { room.status = await api("POST", "/api/room/seat", { seat: project.id, on: toggle.checked }); } finally { drawRoom(); }
   }) });
+  const asks = el("input", { type: "checkbox", checked: project.ask.on, disabled: !project.on, onchange: () => roomDo(async () => {
+    try { room.status = await api("POST", "/api/room/seat", { seat: project.ask.id, on: asks.checked }); } finally { drawRoom(); }
+  }) });
   return [el("div", { class: "room-seat", "data-seat": project.id },
     el("label", { class: "choice" }, toggle, el("strong", { text: "Your Claude project can read this" })),
     el("p", { class: "hint", text: "Keeps a copy of every room in your answers folder, so you don't have to paste anything into the project. What it reads goes to Anthropic. Switching this off deletes the copies." }),
-    project.problem ? el("p", { class: "room-problem", text: project.problem }) : null)];
+    project.problem ? el("p", { class: "room-problem", text: project.problem }) : null,
+    el("label", { class: "choice" }, asks, el("strong", { text: "It can ask questions here" })),
+    el("p", { class: "hint", text: `Each question gets a room of its own, marked Project, and one answer from everyone who is switched on. At most ${project.ask.limit} a day (${project.ask.today} today), and each answer counts toward the limits above. It can't keep a proposal or speak for you.` }))];
 }
 
 function drawRoomLeaves() {

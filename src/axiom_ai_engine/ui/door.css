@@ -98,6 +98,7 @@ body[data-view="room"] .chat { display: none; }
 .room [data-seat="sam"] { --who: var(--accent); }
 .room [data-seat="claude"] { --who: var(--warn); }
 .room [data-seat="chatgpt"] { --who: var(--ok); }
+.room [data-seat="project"] { --who: color-mix(in srgb, var(--bad) 50%, var(--accent)); }
 .room-msg { --tint: color-mix(in srgb, var(--who) 10%, var(--surface)); background: var(--tint); border: 1px solid var(--line); border-left: 5px solid var(--who); border-radius: 12px; padding: 0 12px 10px; }
 .messages > .room-msg.own { width: fit-content; max-width: 88%; margin-right: 0; border-left-width: 1px; border-right: 5px solid var(--who); }
 .room-by { position: sticky; top: -16px; z-index: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; margin: 0; padding: 8px 0 6px; background: var(--tint); }
