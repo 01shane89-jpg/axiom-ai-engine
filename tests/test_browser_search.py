@@ -221,8 +221,23 @@ def test_a_page_that_refuses_a_plain_request_is_read_in_her_window(parts, web, m
     (("http://router.example/admin", [], "Admin page"), {}),
     (("https://shop.bad.example/", [], "Admin page"), {"assist_risky_sites": "bad.example"}),
     (("", [], "Verify you are human. Admin page"), {}),
+    (("", [], "Our servers\nError: 429, Too many requests. Admin page"), {}),
     (("", [], "Admin page"), {"url": "https://example.org/other"}),  # not from the search
 ])
 def test_pages_she_must_not_read_that_way(parts, web, monkeypatch, page, more):
     told, browser = open_page(parts, web, monkeypatch, page, **more)
     assert "Admin page" not in told and "403" in told and not browser.now
+
+
+def test_a_site_that_asked_for_quiet_is_left_alone(parts, web, monkeypatch):
+    told, browser = open_page(parts, web, monkeypatch, ("", [], "The article"), answered=("The site answered 429 Too Many Requests.", True))
+    assert "429" in told and len(browser.opened) == 1
+
+
+def test_a_page_that_fills_in_late_is_waited_for(monkeypatch):
+    monkeypatch.setattr(desktop_module, "SEARCH_SECONDS", 5)
+    browser = Browser()
+    texts = ["Menu", "Menu", "Naha 20 degrees. " * 60]
+    browser.pages["example.org"] = ("", [], "")
+    browser.read = lambda window: ([], texts.pop(0))
+    assert "20 degrees" in make(browser).read_page(PAGE, "c1")["text"] and browser.closed == 1

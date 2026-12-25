@@ -60,6 +60,7 @@ CALL_TIMEOUT = 25.0
 OPEN_SECONDS = 6.0
 START_SECONDS = 20.0  # for a browser's very first start
 SEARCH_SECONDS = 9.0  # for a results page to show its results
+FULL_PAGE_CHARS = 800  # text on a page's first screen once it has filled in
 
 
 class DesktopError(ValueError):
@@ -692,13 +693,19 @@ class Desktop:
         with self._lock:
             backend = self._may_look_up(chat, stop)
             with self._looking(backend, clean_url(url), lambda address: address.startswith(("https://", "http://")), stop) as window:
-                _controls, text = backend.read(window)
+                text, deadline = "", time.monotonic() + SEARCH_SECONDS
+                while True:  # many pages show their menu first and fill in the rest
+                    text = max(text, backend.read(window)[1], key=len)
+                    self._ready(stop)
+                    if len(text) >= FULL_PAGE_CHARS or time.monotonic() > deadline:
+                        break
+                    time.sleep(0.5)
                 address = self._shown_address(backend, window)
                 self._not_kept_out(address)  # it may have sent her on
-                if len(text) < 1500 and browser_search.ROBOT_CHECK.search(text):
+                if len(text) < FULL_PAGE_CHARS and browser_search.ROBOT_CHECK.search(text):
                     raise DesktopError("The page wants proof that a person is there, and I don't answer those.")
-                if not text.strip():
-                    raise DesktopError("The page showed no text.")
+                if not text.strip() or (len(text) < FULL_PAGE_CHARS and browser_search.ERROR_PAGE.search(text)):
+                    raise DesktopError("The page showed an error or no text.")
                 title = next((item.title for item in backend.windows() if item.handle == window.handle), "")
                 return {"url": address, "title": title, "text": text}
 

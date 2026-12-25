@@ -45,6 +45,7 @@ ENGINES = (
 NOT_A_TITLE = re.compile(r"›|://|^(?:read more|continue reading|sources?:)", re.I)
 # A page that wants proof of a person. She never answers one.
 ROBOT_CHECK = re.compile(r"captcha|unusual traffic|(?:are|you['\u2019]re) (?:a )?human|not a robot|bots use|complete the following challenge|verify (?:that )?you|one last step", re.I)
+ERROR_PAGE = re.compile(r"\berror\b[^\n]{0,40}\b[45]\d\d\b|\b[45]\d\d\b[^\n]{0,20}\b(?:error|forbidden|not found)|too many requests|access denied|can['\u2019]t be reached", re.I)
 
 
 def target(engine: Engine, address: str) -> str:

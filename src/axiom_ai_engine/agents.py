@@ -1418,7 +1418,10 @@ class AgentTeam:
 
     def _page_in_browser(self, url: str, text: str, is_error: bool, run: Run) -> tuple[str, bool]:
         """Many sites refuse a plain request or fill the page in afterwards. A page the search
-        returned is then read in her own browser window; if that fails too, the first answer stands."""
+        returned is then read in her own browser window; if that fails too, the first answer stands.
+        A site that says "too many requests" (429) has asked for quiet, and gets it."""
+        if is_error and "answered 429" in text:
+            return text, True
         screen = self.desktop or self.computer
         if url not in run.web_found or not (is_error or len(text) < THIN_PAGE) or self.read_only or screen is None or not screen.can_search:
             return text, is_error
