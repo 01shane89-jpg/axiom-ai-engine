@@ -494,6 +494,16 @@ def _overflow_tokens(error: Exception) -> int | None:
     return int(match.group(1)) if match.group(1) else 0
 
 
+def history_budget(context_size: int, max_output_tokens: int) -> int:
+    """How much the prompt may hold, in the same units as _trim's total(): about 3.5 per real token,
+    since _calibrate scales the character count to the model server's own token count.
+    The window minus the reply's room minus a small margin. The old 0.7 x window minus the reply
+    counted at 4 characters a token left 6.8K of 16K tokens for the prompt (so every step trimmed
+    all it could) and 18K of 32K (bench, 25 Dec: the same file read, trimmed and re-read 29 times)."""
+    margin = max(512, context_size // 16)
+    return int(max(context_size // 4, context_size - max_output_tokens - margin) * 3.5)
+
+
 REMOVED_RESULT = "[Older tool result removed to save memory. Run the tool again if you need it.]"
 
 
@@ -614,7 +624,7 @@ class AgentTeam:
 
         # counted in estimated tokens, not characters: Russian, Thai or Chinese text costs far more
         # tokens per character than English, and a character count let such a file overflow the model
-        budget_chars = int((int(self.settings["context_size"] * 0.7 * 3.5) - self.settings["max_output_tokens"] * 4) * squeeze)
+        budget_chars = int(history_budget(self.settings["context_size"], self.settings["max_output_tokens"]) * squeeze)
         def total() -> int:
             return int((tool_chars + _message_chars(messages)) * scale)
         # Shortening an old message makes llama-server re-read everything after it (its prompt cache

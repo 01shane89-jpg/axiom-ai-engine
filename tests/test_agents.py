@@ -211,7 +211,18 @@ def test_trimming_never_drops_the_persons_message(parts):
     assert roles[2] == "assistant"  # steps go whole: never a tool result without its call
     assert roles[-1] == "tool"
     total = sum(len(str(m.get("content") or "")) + len(json.dumps(m.get("tool_calls") or [])) for m in messages)
-    assert total <= int(4096 * 0.7 * 3.5) - 512 * 4 or len(messages) - 2 <= 4
+    from axiom_ai_engine.agents import history_budget
+    assert total <= history_budget(4096, 512) or len(messages) - 2 <= 4
+
+
+def test_the_prompt_may_use_the_window_less_the_reply_and_a_margin():
+    from axiom_ai_engine.agents import history_budget
+    for context, reply in ((16384, 4096), (32768, 4096), (16384, 8192)):
+        tokens = history_budget(context, reply) / 3.5
+        assert tokens + reply <= context  # never more than fits
+        assert tokens >= context - reply - context // 16 - 1  # and no large share left idle
+    assert history_budget(16384, 4096) / 3.5 > 11000 and history_budget(32768, 4096) / 3.5 > 26000
+    assert history_budget(4096, 4096) > 0  # a reply cap as big as the window still leaves some room
 
 
 def test_non_latin_files_are_read_in_smaller_parts_and_not_escaped(parts, workspace):
@@ -464,7 +475,7 @@ def test_trimming_counts_the_tool_descriptions_and_the_servers_real_count(parts)
     def fresh():
         return [{"role": "system", "content": "rules"}, {"role": "user", "content": "fix it"}] + [
             m for i in range(6) for m in ({"role": "assistant", "content": "", "tool_calls": [{"id": str(i), "type": "function", "function": {"name": "read_file", "arguments": "{}"}}]},
-                                         {"role": "tool", "tool_call_id": str(i), "content": "y" * 2500})]
+                                         {"role": "tool", "tool_call_id": str(i), "content": "y" * 3800})]
     plain = fresh(); team._trim(plain)
     with_tools = fresh(); team._trim(with_tools, tool_chars=7500)
     scaled = fresh(); team._trim(scaled, scale=1.8)
