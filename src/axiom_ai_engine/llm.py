@@ -5,6 +5,7 @@ computers on a private address: see remote.py."""
 from __future__ import annotations
 
 import json
+import time
 import urllib.error
 import urllib.request
 from typing import Any, Callable
@@ -108,7 +109,7 @@ class ChatClient:
         try:
             with opener.open(request, timeout=self.timeout) as response:
                 if on_text is not None and "text/event-stream" in (response.headers.get("Content-Type") or ""):
-                    reply = _read_stream(response, on_text)
+                    reply = _read_stream(response, on_text, sock=_socket_of(response))
                     self._check_cut_off(reply["content"], reply["tool_calls"], reply.pop("finish_reason"))
                     return reply
                 payload = json.loads(response.read().decode("utf-8"))
@@ -159,11 +160,42 @@ def _tool_calls(raw: list[Any]) -> list[dict[str, Any]]:
 
 MAX_STREAM_BYTES = 8 * 1024 * 1024
 TOOL_CALL_TOKENS = 4096
+# Once a whole tool call has arrived, how long the stream may stay silent before the answer is
+# taken as done. On 25 Dec, 10 of 23 answers that hit the length cap in four coding runs had sent
+# one complete, usable call and then kept the model writing to the cap (4,096 or 8,192 tokens,
+# about 70 s or 150 s on the Nitro) with nothing more reaching the stream. A second call starts
+# showing within a few tokens, far inside this wait.
+TOOL_CALL_SETTLE = 3.0
 
 
-def _read_stream(response: Any, on_text: Callable[[str], None]) -> dict[str, Any]:
+def _socket_of(response: Any) -> Any:
+    """The connection under an http.client response, so a read can be given a time limit.
+    None if it can't be found; then the answer is read to the end as before."""
+    raw = getattr(getattr(response, "fp", None), "raw", None)
+    sock = getattr(raw, "_sock", None)
+    return sock if hasattr(sock, "settimeout") else None
+
+
+def _calls_complete(calls: dict[int, dict[str, Any]]) -> bool:
+    if not calls:
+        return False
+    for call in calls.values():
+        if not call["function"]["name"]:
+            return False
+        try:
+            if not isinstance(json.loads(call["function"]["arguments"] or "{}"), dict):
+                return False
+        except json.JSONDecodeError:
+            return False
+    return True
+
+
+def _read_stream(response: Any, on_text: Callable[[str], None], *, sock: Any = None, settle: float = TOOL_CALL_SETTLE) -> dict[str, Any]:
     """Read an OpenAI-style server-sent event stream. Text pieces go to on_text; tool
-    calls arrive in pieces keyed by index and are joined here."""
+    calls arrive in pieces keyed by index and are joined here. With sock, once every call
+    so far is whole, a silence of settle seconds ends the answer there (the caller then closes
+    the connection, which tells llama-server to stop writing). Lines that carry nothing new
+    (empty deltas, keep-alives) count as silence too."""
 
     content: list[str] = []
     calls: dict[int, dict[str, Any]] = {}
@@ -171,7 +203,22 @@ def _read_stream(response: Any, on_text: Callable[[str], None]) -> dict[str, Any
     timings: dict[str, Any] = {}  # llama-server's own: prompt tokens read, from cache, and how long each part took
     finish = None
     total = 0
-    for raw_line in response:
+    armed = False
+    progress = time.monotonic()
+    lines = iter(response)
+    while True:
+        try:
+            raw_line = next(lines)
+        except StopIteration:
+            break
+        except (TimeoutError, OSError):
+            if not armed:
+                raise
+            finish = "tool_calls"
+            break
+        if armed and time.monotonic() - progress > settle:
+            finish = "tool_calls"
+            break
         total += len(raw_line)
         if total > MAX_STREAM_BYTES:
             raise LLMError("The model's answer was too long.")
@@ -196,9 +243,11 @@ def _read_stream(response: Any, on_text: Callable[[str], None]) -> dict[str, Any
             delta = choice.get("delta") or {}
             piece = delta.get("content")
             if isinstance(piece, str) and piece:
+                progress = time.monotonic()
                 content.append(piece)
                 on_text(piece)
             for part in delta.get("tool_calls") or []:
+                progress = time.monotonic()
                 index = int(part.get("index") or 0)
                 slot = calls.setdefault(index, {"id": None, "function": {"name": "", "arguments": ""}})
                 if part.get("id"):
@@ -206,4 +255,10 @@ def _read_stream(response: Any, on_text: Callable[[str], None]) -> dict[str, Any
                 function = part.get("function") or {}
                 slot["function"]["name"] += str(function.get("name") or "")
                 slot["function"]["arguments"] += str(function.get("arguments") or "")
+        if sock is not None and not armed and finish is None and _calls_complete(calls):
+            try:
+                sock.settimeout(settle)
+                armed = True
+            except OSError:
+                pass
     return {"content": "".join(content), "tool_calls": _tool_calls([calls[key] for key in sorted(calls)]), "usage": usage, "timings": timings, "finish_reason": finish}
