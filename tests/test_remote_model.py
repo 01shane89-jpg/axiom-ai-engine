@@ -420,3 +420,26 @@ def test_nothing_of_a_private_chat_goes_to_the_other_computer(home, monkeypatch)
     finally:
         server.stop()
         services.remote.stop()
+
+
+def test_the_watcher_learns_how_big_a_window_the_other_computer_serves(home, monkeypatch):
+    props = {"default_generation_settings": {"n_ctx": 32768}}
+
+    def fake_get(url, timeout=3, headers=None):
+        return 200, props if url.endswith("/props") else {"data": [{"id": "qwen3.5-9b"}]}
+
+    key = ModelKey(home)
+    watcher = RemoteModel(lambda: {"remote_model_url": NITRO}, key, get=fake_get)
+    monkeypatch.setattr(remote_module, "reachable", lambda url, seconds=1.5: True)
+    assert watcher.check() == "up" and watcher.context == 32768
+    props["default_generation_settings"]["n_ctx"] = "nonsense"
+    assert watcher.check() == "up" and watcher.context == 0  # unknown: the setting is used
+
+
+def test_after_falling_back_the_window_is_this_computers_own_again():
+    remote_side = _Broken()
+    remote_side.context_size = 32768
+    client = FallbackClient(remote_side, lambda: ScriptedClient([answer("here")]), lambda why: None)
+    assert client.context_size == 32768
+    client.chat([{"role": "user", "content": "hi"}])
+    assert client.used == "local" and client.context_size == 0

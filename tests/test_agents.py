@@ -520,3 +520,21 @@ def test_turn_record_counts_a_too_big_retry(parts, workspace):
     run = Run("c000000000000")
     _finish(make_team(parts, _TooBigOnce(reads + [answer("found it")], refuse_over=30_000), context_size=16384, max_output_tokens=1024), run)
     assert turn_record(run, max_steps=30)["overflow_retries"] == 1
+
+
+def test_trimming_follows_the_window_of_the_model_answering_now(parts):
+    from conftest import make_team as _make
+    def fresh():
+        return [{"role": "system", "content": "rules"}, {"role": "user", "content": "fix it"}] + [
+            m for i in range(8) for m in ({"role": "assistant", "content": "", "tool_calls": [{"id": str(i), "type": "function", "function": {"name": "read_file", "arguments": "{}"}}]},
+                                         {"role": "tool", "tool_call_id": str(i), "content": "y" * 4000})]
+    kept = lambda ms: sum(1 for m in ms if m.get("role") == "tool" and len(m["content"]) > 300)  # noqa: E731
+    small = _make(parts, ScriptedClient([]), context_size=16384, max_output_tokens=4096)
+    here = fresh(); small._trim(here)
+    big = ScriptedClient([]); big.context_size = 32768
+    wide = _make(parts, big, context_size=16384, max_output_tokens=4096)
+    there = fresh(); wide._trim(there)
+    assert kept(here) < 8 and kept(there) == 8
+    big.context_size = 0  # fell back to this computer's model: its own setting again
+    again = fresh(); wide._trim(again)
+    assert kept(again) == kept(here)

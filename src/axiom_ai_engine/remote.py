@@ -148,6 +148,7 @@ class RemoteModel:
         self.error = ""
         self.url = ""
         self.model = ""
+        self.context = 0  # the other computer's served context per request (llama-server /props), 0 = unknown
         self.checked_at = 0.0
         self._stop = threading.Event()
         self._wake = threading.Event()
@@ -208,6 +209,7 @@ class RemoteModel:
         if wanted and wanted not in names:
             return self._set("down", f"The other computer has no model called {wanted!r}.")
         self.model = wanted or (names[0] if names else "local")
+        self.context = served_context(getter, url, self.headers())
         self._learn_card(urlsplit(url).hostname or "")
         return self._set("up", "")
 
@@ -329,6 +331,17 @@ def must_stay(messages: list[dict[str, Any]]) -> bool:
     return any(KEEP_HERE in str(item.get("content") or "") for item in messages)
 
 
+def served_context(getter: Callable[..., tuple[int, Any]], url: str, headers: dict[str, str]) -> int:
+    """How much one request may hold on that server: llama-server's /props n_ctx (per slot).
+    0 when it doesn't say, and the setting's own context_size is used instead."""
+    try:
+        code, payload = getter(f"{url}/props", headers=headers)
+        n_ctx = int(((payload or {}).get("default_generation_settings") or {}).get("n_ctx") or 0) if code == 200 else 0
+    except (TypeError, ValueError, AttributeError, OSError):
+        return 0
+    return n_ctx if 2048 <= n_ctx <= 262144 else 0
+
+
 class FallbackClient:
     """Ask the other computer first. If it fails before any words arrive, mark it down
     and answer with this computer's model (when that one is running)."""
@@ -339,6 +352,12 @@ class FallbackClient:
         self._on_fail = on_fail
         self.model = getattr(primary, "model", "")
         self.used = "remote"
+
+    @property
+    def context_size(self) -> int:
+        """The other computer's window while it answers; once this computer's model has taken
+        over, 0, so the conversation is trimmed to this computer's own setting again."""
+        return int(getattr(self.primary, "context_size", 0) or 0) if self.used == "remote" else 0
 
     def chat(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None = None, on_text: Callable[[str], None] | None = None, **options: Any) -> dict[str, Any]:
         from .llm import LLMError

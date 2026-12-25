@@ -290,6 +290,8 @@ class Services:
 
         if self.remote.up():
             primary = self.client_factory(self.remote.url, self.remote.model or "local", settings)
+            if self.remote.context and hasattr(primary, "context_size"):
+                primary.context_size = self.remote.context
             return FallbackClient(primary, local, self.remote.mark_down)
         return self.client_factory(self.engine.base_url, self.engine.model_name or "local", settings)
 

@@ -696,7 +696,7 @@ class AgentTeam:
 
         # counted in estimated tokens, not characters: Russian, Thai or Chinese text costs far more
         # tokens per character than English, and a character count let such a file overflow the model
-        budget_chars = int((int(self.settings["context_size"] * 0.7 * 3.5) - self.settings["max_output_tokens"] * 4) * squeeze)
+        budget_chars = int((int(self._context_size() * 0.7 * 3.5) - self.settings["max_output_tokens"] * 4) * squeeze)
         def total() -> int:
             return int((tool_chars + _message_chars(messages)) * scale)
         # Shortening an old message makes llama-server re-read everything after it (its prompt cache
@@ -867,6 +867,12 @@ class AgentTeam:
             return text
         self.audit.record("claude_claim_corrected", run_id=run.id, conversation_id=run.conversation_id)
         return f"{text}\n\n{NOT_SENT_NOTE}"
+
+    def _context_size(self) -> int:
+        """The window of the model answering now: the other computer's when it serves a bigger one
+        (bench, 25 Dec: the 9B at 32K solved 7 of 20 coding tasks against 5 of 20 at 16K), else the setting."""
+        served = getattr(self.client, "context_size", 0)
+        return served if isinstance(served, int) and served >= 2048 else int(self.settings["context_size"])
 
     def _client(self, run: Run) -> Any:
         """The model for the next step. A private chat is never sent to another computer."""
