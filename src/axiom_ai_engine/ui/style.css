@@ -140,6 +140,10 @@ details.steps > summary { cursor: pointer; padding: 8px 12px; color: var(--muted
 .approval .actions { display: flex; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
 .approval.risky { border-color: var(--bad); }
 .approval-warn { margin: 6px 0 0; font-size: var(--fs-3); color: var(--bad); }
+.lesson-card { margin: 0 22px 10px; max-height: 45vh; overflow: auto; }
+.lesson-card label { display: block; margin-top: 8px; font-size: var(--fs-2); }
+.lesson-card textarea, .lesson-card input { display: block; width: 100%; margin-top: 4px; padding: 7px 9px; font: inherit; color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: 8px; }
+.convo-stage:not([hidden]) ~ .lesson-card { display: none; }
 .approval.answered { opacity: .7; border-color: var(--line); background: var(--panel); }
 .changes { border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; }
 .changes li { display: flex; gap: 10px; align-items: center; justify-content: space-between; font-size: var(--fs-2); }

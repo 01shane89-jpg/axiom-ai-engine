@@ -70,6 +70,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # After a check, she may try one better version of one of YOUR playbooks and keeps it
     # only if it clearly scores better (undo in Settings). App code never changes itself.
     "self_improve": True,
+    # After a job you corrected, she may write one short lesson and show it to you (lessons.py).
+    # Nothing is kept or used until you approve it. Private chats and coding jobs are left out.
+    "learn_lessons": False,
     "memory_vault": "",
     # Sam's live face: a folder on this computer with the face runtime (Ditto, its model
     # files and her picture), for example C:\\AXIOM\\avatar-ditto. Nothing of it is in this
@@ -265,7 +268,7 @@ def validate_settings(value: dict[str, Any]) -> dict[str, Any]:
         raise SettingsError("auto_context must be true or false.")
     if not isinstance(result["engine_autostart"], bool):
         raise SettingsError("engine_autostart must be true or false.")
-    for key in ("self_check", "self_improve", "remote_frees_gpu", "share_preferences"):
+    for key in ("self_check", "self_improve", "learn_lessons", "remote_frees_gpu", "share_preferences"):
         if not isinstance(result[key], bool):
             raise SettingsError(f"{key} must be true or false.")
     try:

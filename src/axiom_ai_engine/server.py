@@ -60,6 +60,7 @@ from .llm import ChatClient, LLMError
 from .lookup import SearchKey
 from .plugins import PluginBroker, PluginError
 from .courses import CourseDesk, CourseError, courses_line, shown_with
+from .lessons import GaveWay, LessonBook, LessonError
 from .skills import SkillError, SkillLibrary
 from .models import ModelError, ModelLibrary, default_search_folders, find_gguf_files, find_llama_server
 from .evals import EvalError, EvalRunner, EvalCase, load_tests
@@ -125,6 +126,7 @@ RAW_UPLOAD_ROUTES = {"/api/voice/transcribe": ("audio/wav", MAX_AUDIO_BYTES), "/
 DOCUMENT_ROUTES = {"/api/attachments", "/api/room/document"}  # of those, the ones that take a file and not a recording
 
 PRIVATE_KEEP_SECONDS = 15 * 60
+LESSON_IDLE_SECONDS = 120  # nobody has used her for this long before she writes a lesson
 
 
 class ApiError(Exception):
@@ -215,6 +217,7 @@ class Services:
         self.brain = FileIndex(home, self.folders, vault)
         self.library = ModelLibrary(home)
         self.skills = SkillLibrary(home)
+        self.lessons = LessonBook(home, self.skills, conversation=self.conversations.get, memory=self.memory.load, audit=self.audit.record)
         self.courses = CourseDesk(home)
         self.plugins = PluginBroker(home)
         self.search_key = SearchKey(home)
@@ -260,8 +263,10 @@ class Services:
             settings=self.settings.load, health=self.health_checks, load_tests=lambda: load_tests(self.tests_folder())[0],
             run_tests=self._run_tests_now, stop_tests=self.evals.stop, editable_skills=self._own_skills,
             ask_model=lambda messages: self.model_client(self.settings.load()).chat(messages).get("content") or "",
-            can_run=self.idle_for_self_check, audit=self.audit.record))
+            can_run=self.idle_for_self_check, audit=self.audit.record, check_lesson=self.lessons.check_one))
         self.selfcheck.start_schedule()
+        self._closing = threading.Event()
+        threading.Thread(target=self._lesson_loop, name="lessons", daemon=True).start()
         self.prefsync = PrefSync(home, self.settings, self.audit.record)
         self.system_info = SystemInfo()
         self.people = People(home)
@@ -271,6 +276,7 @@ class Services:
     def stop_work(self, wait: float = 5.0) -> None:
         """The app is closing: end every answer and what it started, so no command or scan
         carries on with no window and no Stop button."""
+        self._closing.set()
         for run in list(self.runs.values()):
             run.stop.set()
         self.room.stop()
@@ -507,7 +513,33 @@ class Services:
     # ---- self-check (see selfcheck.py) ----------------------------------------------------
     def _own_skills(self) -> dict[str, Path]:
         """The person's own playbooks: the only thing the self-check may change."""
-        return {skill.name: Path(skill.path) for skill in self.skills.list() if skill.source == "yours" and skill.enabled}
+        return {skill.name: Path(skill.path) for skill in self.skills.list() if skill.source == "yours" and skill.enabled and skill.kind != "lesson"}
+
+    # ---- lessons from everyday work (see lessons.py) -----------------------------------------
+    def _lesson_loop(self, every: float = 30) -> None:
+        while not self._closing.wait(every):
+            try:
+                self.draft_lesson()
+            except Exception:  # learning must never get in the way of the app
+                pass
+
+    def _lesson_must_wait(self) -> bool:
+        return (self._closing.is_set() or self.guard.locked() or not self.settings.load().get("learn_lessons") or not self.chat_ready() or self.evals.busy() or self.selfcheck.busy()
+                or self.answering() or bool(self.arbiter.busy_with()) or time.monotonic() - max(self.last_activity, self.opened) < LESSON_IDLE_SECONDS)
+
+    def draft_lesson(self) -> str:
+        """Write one waiting lesson if nobody needs her. It stops the moment somebody does."""
+        if self._lesson_must_wait() or not self.lessons.has_work():
+            return "waits"
+
+        def ask(messages: list[dict[str, str]]) -> str:
+            def on_text(_piece: str) -> None:
+                if self._lesson_must_wait():
+                    raise GaveWay
+
+            return self.model_client(self.settings.load()).chat(messages, on_text=on_text).get("content") or ""
+
+        return self.lessons.draft_next(ask)
 
     def _run_tests_now(self, tests: list[EvalCase], override: dict[str, str] | None, label: str) -> dict[str, Any]:
         state = self.evals.start(tests, lambda case, stop: self.answer_test(case, stop, override), self.grade_test,
@@ -627,7 +659,7 @@ class Services:
         run = Run("test")
         run.request_approval = lambda request, agent: "deny"  # type: ignore[method-assign]
         passages = self.context_for(team, settings, case.task)
-        worker = threading.Thread(target=run_turn, args=(team, run, [], case.task, lambda finished, history: None), kwargs={"memory": self.instructions(), "passages": passages, "skills": self.skills_for(case.task, skill_override), "exact_note": self.skills.exact_note(case.task)}, daemon=True)
+        worker = threading.Thread(target=run_turn, args=(team, run, [], case.task, lambda finished, history: None), kwargs={"memory": self.instructions(), "passages": passages, "skills": (matched := self.skills_for(case.task, skill_override)), "lessons": (skills or self.skills).lessons_for(case.task, [name for name, _body in matched]), "exact_note": self.skills.exact_note(case.task)}, daemon=True)
         worker.start()
         while worker.is_alive():
             if stop.is_set():
@@ -723,6 +755,7 @@ class Services:
             "memory": self.memory.load(),
             "brain": self.brain.status(),
             "jobs": self.jobs.list()[:20],
+            "lessons_waiting": self.lessons.count_waiting(),
             "switching": dict(self.switching),
         }
 
@@ -875,11 +908,17 @@ class Services:
                 # Flight record: what Sam did and how it ended, for finding recurring failures. Kept on
                 # this computer in the audit log; no words from the chat or from files. Private chats: none.
                 self.audit.record("turn_record", conversation_id=conversation_id, **turn_record(finished, settings["max_steps_per_turn"]))
+                if not finished.stop.is_set():
+                    try:
+                        self.lessons.finished(conversation, turn, learn=bool(self.settings.load().get("learn_lessons")))
+                    except Exception:  # the answer is saved; a lesson is only extra
+                        self.audit.record("lesson_error", conversation_id=conversation_id)
 
         language = self.turn_language.pop(conversation_id, None) if voice else None
         if voice and not away:  # a phone names the chat it speaks for, so the window's voice stays as it is
             self.speaking_language = language or self.spoken_language.get(conversation_id)
-        thread = threading.Thread(target=run_turn, args=(team, run, list(conversation.get("history") or []), text, on_done), kwargs={"voice": voice, "memory": memory, "passages": passages, "skills": self.skills_for(text), "language": language, "exact_note": self.skills.exact_note(text, [str(item.get("content") or "") for item in conversation.get("history") or [] if item.get("role") == "user"]), "quote_check": self.skills.exact_check(text), "files": [item["id"] for item in added], "artifacts": artifacts_note(self.artifacts.list(conversation_id))}, daemon=True)
+        matched = self.skills_for(text)
+        thread = threading.Thread(target=run_turn, args=(team, run, list(conversation.get("history") or []), text, on_done), kwargs={"voice": voice, "memory": memory, "passages": passages, "skills": matched, "lessons": self.skills.lessons_for(text, [name for name, _body in matched]), "language": language, "exact_note": self.skills.exact_note(text, [str(item.get("content") or "") for item in conversation.get("history") or [] if item.get("role") == "user"]), "quote_check": self.skills.exact_check(text), "files": [item["id"] for item in added], "artifacts": artifacts_note(self.artifacts.list(conversation_id))}, daemon=True)
         thread.start()
         return run
 
@@ -1354,7 +1393,7 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
     def selfcheck_status(body: dict, query: dict) -> Any:
         status = services.selfcheck.status()
         # The list shows summaries; a report's test answers stay in its eval result.
-        status["reports"] = [{key: report.get(key) for key in ("id", "trigger", "started", "tests", "previous_score", "change", "improvement", "stopped", "error", "health")}
+        status["reports"] = [{key: report.get(key) for key in ("id", "trigger", "started", "tests", "previous_score", "change", "lesson", "improvement", "stopped", "error", "health")}
                              for report in services.selfcheck.reports()[:20]]
         return status
 
@@ -1628,6 +1667,40 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
             raise ApiError(400, str(error)) from error
         services.audit.record("skill_switched", skill=name, enabled=skill.enabled)
         return asdict(skill)
+
+    def lesson_errors(work: Callable[[], Any]) -> Any:
+        try:
+            work()
+        except (LessonError, SkillError) as error:
+            raise ApiError(400, str(error)) from error
+        return services.lessons.overview()
+
+    @route("GET", "/api/lessons")
+    def lessons_overview(body: dict, query: dict) -> Any:
+        return services.lessons.overview()
+
+    @route("POST", "/api/lessons")
+    def lesson_propose(body: dict, query: dict) -> Any:
+        """A coached lesson, put on the same card. It still waits for the person."""
+        return lesson_errors(lambda: services.lessons.propose(body.get("lesson"), body.get("when"), body.get("triggers"), playbook=str(body.get("playbook") or ""),
+                                                              origin="coached", learned_from=str(body.get("learned_from") or "")))
+
+    @route("POST", "/api/lessons/drafts/(?P<draft_id>d[0-9a-f]{8})")
+    def lesson_decide(body: dict, query: dict, draft_id: str) -> Any:
+        """The person's decision. Sam has no tool that reaches this."""
+        if body.get("keep") is True:
+            return lesson_errors(lambda: services.lessons.approve(draft_id, lesson=body.get("lesson"), triggers=body.get("triggers")))
+        if body.get("keep") is False:
+            return lesson_errors(lambda: services.lessons.reject(draft_id))
+        raise ApiError(400, "Say whether to keep it.")
+
+    @route("POST", "/api/lessons/(?P<name>lesson-[0-9a-f]{8})")
+    def lesson_switch(body: dict, query: dict, name: str) -> Any:
+        return lesson_errors(lambda: services.lessons.switch(name, body.get("enabled") is True))
+
+    @route("DELETE", "/api/lessons/(?P<name>lesson-[0-9a-f]{8})")
+    def lesson_remove(body: dict, query: dict, name: str) -> Any:
+        return lesson_errors(lambda: services.lessons.remove(name))
 
     @route("POST", "/api/plugins")
     def plugin_add(body: dict, query: dict) -> Any:

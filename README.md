@@ -479,6 +479,15 @@ under `people`), then stop sharing in Tailscale.
   `SKILL.md` in the app's `skills` folder. The assistant loads one when a task matches it. A
   header line like `triggers: sitrep, situation report` hands the skill over with any message that
   contains one of those words, so a small model doesn't have to remember to load it.
+- **Lessons from everyday work.** Off until you switch it on (Settings > Rules and checks). After a
+  job you corrected, or one where a step failed twice and then worked, the assistant writes one short
+  lesson about how to do that kind of job, while nobody is using it. A card asks you to keep, change or
+  reject it; nothing is used before you do. A kept lesson is a one-line skill in the `skills` folder,
+  handed over with messages that contain its words, and the step list says when one was used. Private
+  chats, chats with recorded network traffic, safe mode, courses and coding jobs are left out. The daily
+  self-check tests a lesson that at least two of your tests apply to, with and without it, and switches
+  it off when answers get worse or when two checks show no difference. Switch off or remove lessons
+  under Skills & plugins.
 - **Tests.** A folder of test notes, each with `## Task`, `## Ideal answer`, `## Must include` and
   `## Must not include` sections (see `src/axiom_ai_engine/evals.py`). "Run the tests" answers every
   task as a fresh, read-only chat, scores the plain checks and asks the model for a 1-5 grade
