@@ -65,6 +65,15 @@ def _phrase(text: str) -> str:
     return " ".join(_NON_WORD.sub(" ", str(text or "").lower()).split())
 
 
+def _singular(text: str) -> str:
+    return " ".join(word[:-1] if len(word) > 4 and word.endswith("s") and not word.endswith("ss") else word for word in _phrase(text).split())
+
+
+def has_phrase(text: str, phrase: str) -> bool:
+    """Whole words only; one source and many sources count as the same."""
+    return bool(_phrase(phrase)) and f" {_singular(phrase)} " in f" {_singular(text)} "
+
+
 _COUNT = re.compile(r"\[\s*(\d+)\s*(?:(-)\s*(\d+)?|(\+))?\s*\]\s*$")
 
 
@@ -192,10 +201,9 @@ class SkillLibrary:
     def lessons_for(self, text: str, playbooks: list[str] | tuple[str, ...] = ()) -> list[tuple[str, str]]:
         """(name, instruction) of the switched-on lessons that fit this message or belong to one of
         these playbooks, best match first."""
-        words = " " + _phrase(text) + " "
         found = []
         for lesson in self.lessons():
-            hits = [trigger for trigger in lesson.triggers if f" {_phrase(trigger)} " in words]
+            hits = [trigger for trigger in lesson.triggers if has_phrase(text, trigger)]
             score = sum(len(hit) for hit in hits) + (100 if lesson.playbook and lesson.playbook in playbooks else 0)
             if score and (body := self.lesson_text(lesson)):
                 found.append((score, lesson.name, body))

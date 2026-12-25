@@ -17,7 +17,7 @@ from test_memory import ready, send
 from test_server import app, request  # noqa: F401  (fixture)
 
 LESSON = "Trace each article to its original source before counting it as separate."
-REPLY = f"LESSON: {LESSON}\nWHEN: counting how many sources back a claim\nWORDS: how many sources, sources"
+REPLY = f"PROBLEM: METHOD\nLESSON: {LESSON}\nWHEN: counting how many sources back a claim\nWORDS: how many sources, sources"
 STEP = {"type": "step", "tool": "find_passages", "ok": True, "summary": "Looked"}
 
 
@@ -123,11 +123,26 @@ def test_unsafe_or_personal_drafts_are_refused(lesson):
 
 
 def test_replies_that_are_no_lesson(home):
-    assert parse_draft("NONE") is None and parse_draft("LESSON: only this") is None
+    for kind in ("FACT", "WISH"):  # even when it writes a lesson all the same
+        assert parse_draft(REPLY.replace("METHOD", kind)) is None
+    assert parse_draft("NONE") is None and parse_draft(REPLY.split("\n", 1)[1]) is None and parse_draft("LESSON: only this") is None
     box = Book(home)
-    for reply, result in (("NONE", "no lesson"), (REPLY.replace("how many sources, sources", "weather, forecast"), "refused: its words don't fit the job")):
+    for reply, result in (("NONE", "no lesson"), ("PROBLEM: METHOD\nLESSON: Name the weakest link in the chain first.\nWHEN: rating a chain\nWORDS: weather, forecast", "refused: its words don't fit the job")):
         box.corrected()
         assert box.draft(reply) == result and box.book.drafts() == []
+
+
+def test_trigger_words_come_from_the_request_not_the_correction(home):
+    box = Book(home)
+    box.corrected()
+    box.draft(REPLY.replace("how many sources, sources", "wire, counted, source, forecast"))  # "wire" and "counted" are only in the correction
+    assert box.book.drafts()[0]["triggers"] == ["source"]
+    skill = box.book.approve(box.book.drafts()[0]["id"])
+    assert box.skills.lessons_for("Are these sources good?")[0][0] == skill.name and box.skills.lessons_for("the resourceful one") == []
+    # None of its words fit: the words its description shares with the request are used.
+    box.corrected("c2", before=turn("r1", "Compare the thefts in both towns"), now=turn("r2", "No, you compared totals"))
+    assert box.draft("PROBLEM: METHOD\nLESSON: Work out figures per person first.\nWHEN: compare groups of unequal size\nWORDS: per capita, density") == "drafted"
+    assert box.book.drafts()[0]["triggers"] == ["compare"]
 
 
 def test_tool_results_never_reach_the_lesson_writer(home):
