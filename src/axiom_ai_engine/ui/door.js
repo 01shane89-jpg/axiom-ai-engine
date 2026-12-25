@@ -8,12 +8,12 @@ const now = { me: null, chat: "", run: "", mode: "idle", joining: false };
 
 async function api(method, path, body) {
   const options = { method };
-  if (method !== "GET") { options.headers = { "Content-Type": "application/json" }; options.body = JSON.stringify(body || {}); }
+  if (method !== "GET") { const file = body instanceof Blob; options.headers = { "Content-Type": file ? "application/octet-stream" : "application/json" }; options.body = file ? body : JSON.stringify(body || {}); }
   let response;
   try { response = await fetch(path, options); }
   catch (error) { throw Object.assign(new Error(`Can't reach ${name()}. Check that Tailscale is on and that the computer is awake.`), { away: true }); }
   const data = await response.json().catch(() => ({}));
-  if (data.closed) { location.replace("/?closed"); throw new Error(data.error); }  // the starter's page (starter.py)
+  if (data.closed) { location.replace(`/?closed${location.hash}`); throw new Error(data.error); }  // the starter's page (starter.py)
   if (response.status === 401) { start(); throw new Error("Sign in again."); }
   if (!response.ok) throw Object.assign(new Error(data.error || `${name()} isn't answering (${response.status}). Is the app open on the computer?`), { away: response.status >= 502 });
   return data;
@@ -79,6 +79,7 @@ function gate(title, text, { form = false, code = false, retry = false } = {}) {
   now.run = "";
   DoorTalk.end();
   DoorLook.off();
+  DoorRoom.close();
   $("app").hidden = true;
   $("gate").hidden = false;
   $("gate-title").textContent = title;
@@ -113,6 +114,7 @@ async function start() {
   DoorLook.offer(now.me.look, name());
   if (wide.matches) blank(); else show("list");
   loadChats();
+  DoorRoom.offer(now.me.role === "owner");
 }
 
 $("gate-form").addEventListener("submit", async (event) => {
@@ -130,7 +132,10 @@ $("gate-retry").addEventListener("click", start);
 $("sign-out").addEventListener("click", async () => { try { await api("POST", "/api/sign-out"); } catch (error) { /* shown by start */ } start(); });
 
 // ---- chats --------------------------------------------------------------------------------
-function show(view) { document.body.dataset.view = view; }
+function show(view) {
+  document.body.dataset.view = view;
+  if (view !== "room") DoorRoom.close();
+}
 
 function when(iso) {
   const date = new Date(iso);
@@ -323,5 +328,6 @@ async function follow(runId, voice = null) {
 
 DoorTalk.wire();
 DoorLook.wire();
+DoorRoom.wire();
 document.addEventListener("visibilitychange", () => { if (!document.hidden && now.me?.signed_in && !now.run && document.body.dataset.view === "list") loadChats(); });
 start();

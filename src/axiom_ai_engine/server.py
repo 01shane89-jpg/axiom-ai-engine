@@ -1508,8 +1508,8 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
     def claude_line_messages(body: dict, query: dict) -> Any:
         return {"ready": services.claude.ready(), "messages": services.claude.messages()}
 
-    # The room with outside models (room.py). Not in LOCKED_ROUTES, and the door has no such
-    # routes: only the owner, in their own window, while it is unlocked.
+    # The room with outside models (room.py). Not in LOCKED_ROUTES: only the owner, while the
+    # window is unlocked. The door has a few routes of its own for the owner's phone (door.py).
     @route("GET", "/api/room")
     def room_status(body: dict, query: dict) -> Any:
         return {**services.room.status(check=True), "rooms": services.room.list(), "shareable": services.room.shareable()}

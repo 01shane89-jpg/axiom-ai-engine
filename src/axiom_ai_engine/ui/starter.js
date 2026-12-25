@@ -12,6 +12,8 @@ function say(title, text, button = "") {
   $("say-open").hidden = !button;
 }
 
+// The part after # names what to open (#room), so it is kept.
+const goOn = () => (location.search ? location.replace(`/${location.hash}`) : location.reload());
 const pause = (ms) => new Promise((done) => setTimeout(done, ms));
 const seen = () => new Promise((done) => {
   // Browsers load pages ahead of time. Only a page someone is looking at may open the app.
@@ -38,7 +40,7 @@ async function openApp() {
     }
     for (const until = Date.now() + GIVE_UP_MS; Date.now() < until;) {
       await pause(1500);
-      if (await appAnswers()) { location.replace("/"); return; }
+      if (await appAnswers()) { goOn(); return; }
     }
     say(`${assistant} didn't open`, "Look at the computer, or try again.", "Try again");
   } catch (error) {
@@ -50,11 +52,11 @@ async function start() {
   let state;
   try {
     const response = await fetch("/api/starter");
-    if (response.status === 404) { location.replace("/"); return; }  // the app has opened meanwhile
+    if (response.status === 404) { goOn(); return; }  // the app has opened meanwhile
     if (!response.ok) throw new Error();
     state = await response.json();
   } catch (error) {
-    if (await appAnswers()) { location.replace("/"); return; }
+    if (await appAnswers()) { goOn(); return; }
     say("Not connected", "Check that Tailscale is on and that the computer is awake.", "Try again");
     return;
   }
@@ -66,6 +68,6 @@ async function start() {
   openApp();
 }
 
-$("say-open").addEventListener("click", () => ($("say-open").textContent === `Open ${assistant}` ? openApp() : location.replace("/")));
+$("say-open").addEventListener("click", () => ($("say-open").textContent === `Open ${assistant}` ? openApp() : goOn()));
 AxiomAvatar.mount($("swarm"), () => (working ? "thinking" : "idle"));
 start();

@@ -10,7 +10,7 @@ import time
 
 import pytest
 
-from axiom_ai_engine.door import EVENT_KEYS, ROUTES, MemberDesk
+from axiom_ai_engine.door import EVENT_KEYS, OWNER_ONLY, ROUTES, MemberDesk
 from axiom_ai_engine.people import People, PeopleError
 from axiom_ai_engine.server import LOCKED_ROUTES
 from conftest import ScriptedClient, answer, tool_call
@@ -256,7 +256,7 @@ def test_nothing_from_the_app_window_is_reachable(house):
             path = re.sub(r"\(\?P<\w+>([a-z])?[^)]*\)", lambda match: f"{match[1] or 'x'}000000000000", path).replace("\\\\", "")
             status, _ = phone.call(method, path, {}, **{"X-Axiom-Token": server.token})
             assert status == 404, (method, path)
-    assert len(ROUTES) == 13  # a new route here is a new thing people can reach: think, then change this
+    assert len(ROUTES) == 21  # a new route here is a new thing people can reach: think, then change this
 
 
 def test_member_cannot_answer_an_approval(house, workspace):
@@ -333,6 +333,98 @@ def test_events_carry_only_what_the_page_shows(house, workspace):
     holder["client"] = ScriptedClient([tool_call("read_file", folder_id=folder["id"], path="notes.txt"), answer("ok")])
     events = owner.follow(owner.say(owner.call("POST", "/api/chats")[1]["id"], "look"))
     assert all(set(event) == {"type", *EVENT_KEYS[event["type"]]} for event in events)
+
+
+# ---- the room with outside models, the owner's only ---------------------------------------------
+@pytest.fixture
+def room(house):
+    """The room as the app has it, with stand-ins for Claude and ChatGPT."""
+    from test_room import FakeSeat
+
+    _, services, holder, _, _ = house
+    services.room.seats = {"claude": FakeSeat("claude", "claude says"), "chatgpt": FakeSeat("chatgpt", "gpt says")}
+    services.room.switch("claude", True)
+    holder["client"] = ScriptedClient([answer("Sam says.")])
+    return services.room
+
+
+def until_quiet(phone, room_id, after=0):
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        status, page = phone.call("GET", f"/api/rooms/{room_id}?after={after}")
+        assert status == 200, page
+        if not page["working"]:
+            return page
+        time.sleep(0.05)
+    raise AssertionError("still answering")
+
+
+def test_the_owner_uses_the_room_from_the_phone(house, room):
+    _, _, _, owner, _ = house
+    status, page = owner.call("GET", "/api/rooms")
+    assert status == 200 and [(seat["id"], seat["on"]) for seat in page["seats"]] == [("sam", True), ("claude", True), ("chatgpt", False)]
+    room_id = owner.call("POST", "/api/rooms")[1]["id"]
+    path = f"/api/rooms/{room_id}"
+    assert owner.call("POST", "/api/rooms/model", {"seat": "claude", "model": "small", "level": "low"})[0] == 200
+    status, page = owner.call("POST", f"{path}/messages?after=0", {"text": "Ideas?", "seats": ["sam", "claude"], "rounds": 1})
+    assert status == 200 and [message["text"] for message in page["messages"]][:1] == ["Ideas?"]
+    page = until_quiet(owner, room_id, after=1)  # only what the phone doesn't have yet
+    assert page["count"] == 3 and [(message["from"], message["text"]) for message in page["messages"]] == [("Sam", "Sam says."), ("Claude", "claude says")]
+    assert page["messages"][1]["model"] == "Small, Light" and room.seats["claude"].asked == [("small", "low")]
+    assert owner.call("POST", "/api/rooms/stop")[0] == 200
+
+
+def test_a_document_from_the_phone_shows_by_name_and_size(house, room):
+    _, services, _, owner, _ = house
+    path = f"/api/rooms/{owner.call('POST', '/api/rooms')[1]['id']}"
+
+    def add(name, data, kind="application/octet-stream", who=owner):
+        connection = http.client.HTTPConnection("127.0.0.1", services.door.port, timeout=30)
+        connection.request("POST", f"{path}/documents?name={name}", body=data, headers={"Host": ADDRESS, "Tailscale-User-Login": who.login, "Cookie": who.cookie, "Origin": f"https://{ADDRESS}", "Content-Type": kind})
+        response = connection.getresponse()
+        return response.status, json.loads(response.read())
+
+    status, page = add("plan.md", b"SECRET PLAN")
+    assert status == 200 and page["shared"] == [{"name": "documents/plan.md", "chars": 11, "sam_reads": 100}]
+    assert "SECRET PLAN" not in json.dumps(owner.call("GET", path)[1])  # the phone gets its name, not all of it again
+    assert add("plan.md", b"x", kind="application/json")[0] == 403
+    assert add("passwords.txt", b"x")[0] == 400
+    assert add("key.txt", ("sk-" + "ant-" + "a" * 30).encode())[0] == 400
+    assert add("other.md", b"x", who=house[4])[0] == 404
+    assert owner.call("POST", f"{path}/unshare", {"name": "documents/plan.md"})[1]["shared"] == []
+
+
+def test_a_member_a_stranger_and_another_page_get_no_room(house, room):
+    _, services, _, owner, member = house
+    room_id = owner.call("POST", "/api/rooms")[1]["id"]
+    nobody = Phone(services, OWNER)  # the owner's phone, not signed in
+    routes = [(method, pattern.pattern.strip("^$").replace("(?P<room>m[0-9a-f]{12})", room_id)) for method, pattern, name in ROUTES if name in OWNER_ONLY]
+    assert len(routes) == 8 and any(room_id in path for _, path in routes)
+    for method, path in routes:
+        kind = {"Content-Type": "application/octet-stream"} if path.endswith("/documents") else {}
+        assert member.call(method, path, {}, **kind) == (404, {"error": "Not found."}), path
+        assert nobody.call(method, path, {}, **kind)[0] == 401, path
+        if method != "GET":
+            assert owner.call(method, path, {}, **kind, Origin="https://elsewhere.example")[0] == 403, path
+    assert not room.get(room_id)["messages"] and len(room.list()) == 1
+
+
+def test_an_outside_seat_is_switched_on_at_the_computer_only(house, room):
+    _, _, _, owner, _ = house
+    room_id = owner.call("POST", "/api/rooms")[1]["id"]
+    assert owner.call("POST", f"/api/rooms/{room_id}/messages", {"text": "hi", "seats": ["chatgpt"], "rounds": 1})[0] == 400
+    assert owner.call("POST", "/api/rooms/seat", {"seat": "chatgpt", "on": True})[0] == 404
+    assert not room.seats["chatgpt"].heard
+
+
+def test_safe_mode_closes_the_room_on_the_phone_too(house, room):
+    server, _, _, owner, _ = house
+    room_id = owner.call("POST", "/api/rooms")[1]["id"]
+    request(server, "POST", "/api/guard/on", {"pin": "4821"})
+    request(server, "POST", "/api/guard/lock", {})
+    assert owner.call("GET", "/api/rooms")[0] == 423 and owner.call("GET", f"/api/rooms/{room_id}")[0] == 423
+    assert owner.call("POST", f"/api/rooms/{room_id}/messages", {"text": "hi", "seats": ["claude"], "rounds": 1})[0] == 423
+    assert not room.seats["claude"].heard
 
 
 # ---- kids' safe mode -----------------------------------------------------------------------------

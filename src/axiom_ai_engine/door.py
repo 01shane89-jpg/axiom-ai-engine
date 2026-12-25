@@ -24,6 +24,10 @@ remembered names, and the owner's own cloned voice never speaks for a member.
 
 The assistant's own pictures and movement clips, chosen on the computer, are shown to the owner only.
 
+The owner can also use the room with outside models (room.py) from the phone: read it, add documents,
+pick who answers and with which model, and send. Switching an outside seat on, sharing the app's own
+notes or code, and deleting a room stay on the computer, and safe mode closes the room here too.
+
 Settings, folders, models, safe mode and this list itself have no route here at all.
 """
 
@@ -42,6 +46,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 from urllib.parse import parse_qs, urlsplit
 
+from .attachments import MAX_UPLOAD_BYTES, clean_name
 from .mathtext import plain_maths
 from .agents import VOICE_RULES, DraftStream, Run, voice_note
 from .avatar import CLIPS, SLOTS
@@ -71,6 +76,7 @@ FILES = {
     "/door_talk.js": ("door_talk.js", "text/javascript; charset=utf-8"),
     "/door_face.js": ("door_face.js", "text/javascript; charset=utf-8"),
     "/door_look.js": ("door_look.js", "text/javascript; charset=utf-8"),
+    "/door_room.js": ("door_room.js", "text/javascript; charset=utf-8"),
     "/moves.js": ("moves.js", "text/javascript; charset=utf-8"),
     "/assist_core.js": ("assist_core.js", "text/javascript; charset=utf-8"),
     "/logo.png": ("logo.png", "image/png"),
@@ -98,6 +104,8 @@ def _row(chat: dict[str, Any], working: bool) -> dict[str, Any]:
     return {"id": chat["id"], "title": chat["title"], "updated_at": chat["updated_at"], "working": working}
 
 
+SEAT_KEYS = ("id", "name", "company", "on", "problem", "answers", "limit", "models", "model", "level", "levels")
+MESSAGE_KEYS = ("from", "seat", "at", "text", "error", "cut", "model")
 COURSE_EVENTS = ("links", "picture", "choices")
 
 
@@ -177,6 +185,61 @@ class OwnerDesk:
 
     def look_file(self, name: str) -> tuple[bytes, str]:
         return self.services.closeup.file(name) if name in CLOSEUP else self.services.avatar.away_file(name)
+
+    # -- the room with outside models ---------------------------------------------------------
+    def _room(self) -> Any:
+        if self.services.guard.locked():
+            raise DoorError(423, "Safe mode is on at the computer, so the room is closed.")
+        return self.services.room
+
+    @staticmethod
+    def _room_seats(status: dict[str, Any]) -> dict[str, Any]:
+        return {"seats": [{key: seat[key] for key in SEAT_KEYS if key in seat} for seat in status["seats"]], "working": status["working"],
+                "max_rounds": status["max_rounds"], "project": bool(status["project"]["on"])}
+
+    def _room_page(self, room: dict[str, Any], after: int = 0) -> dict[str, Any]:
+        """Only what is new since the phone last looked, and what is shared by name and size: the
+        whole of it can be long, and the phone asks again every few seconds."""
+        view = self.services.room.view(room)
+        return {"id": room["id"], "title": room["title"], "count": len(room["messages"]),
+                "messages": [{key: message[key] for key in MESSAGE_KEYS if key in message} for message in room["messages"][max(0, after):]],
+                "shared": [{"name": item["name"], "chars": len(item["text"]), "sam_reads": item["sam_reads"]} for item in view["shared"]],
+                **self._room_seats(self.services.room.status())}
+
+    def rooms(self) -> dict[str, Any]:
+        room = self._room()
+        return {**self._room_seats(room.status(check=True)), "rooms": room.list()}
+
+    def room_create(self) -> dict[str, Any]:
+        return self._room_page(self._room().create())
+
+    def room_get(self, room_id: str, after: int) -> dict[str, Any]:
+        return self._room_page(self._room().get(room_id), after)
+
+    def room_send(self, room_id: str, body: dict[str, Any], after: int) -> dict[str, Any]:
+        seats, rounds = body.get("seats"), body.get("rounds")
+        if not isinstance(seats, list) or not isinstance(rounds, int):
+            raise DoorError(400, "Pick who should answer.")
+        return self._room_page(self._room().send(room_id, str(body.get("text") or ""), [str(seat) for seat in seats], rounds), after)
+
+    def room_stop(self) -> dict[str, Any]:
+        self.services.room.stop()  # stopping always works, also in safe mode
+        return {"stopping": True}
+
+    def room_model(self, body: dict[str, Any]) -> dict[str, Any]:
+        room = self._room()
+        room.choose(str(body.get("seat") or ""), str(body.get("model") or ""), str(body.get("level") or ""))
+        return self._room_seats(room.status())
+
+    def room_unshare(self, room_id: str, name: str, after: int) -> dict[str, Any]:
+        return self._room_page(self._room().unshare(room_id, name), after)
+
+    def room_document(self, room_id: str, name: str, data: bytes, after: int) -> dict[str, Any]:
+        room, name = self._room(), clean_name(name)
+        refused = self.services.folders.computer.secret_name(name)
+        if refused:
+            raise DoorError(400, f"{name}: {refused}")
+        return self._room_page(room.add_document(room_id, name, data), after)
 
     def run(self, run_id: str) -> Run:
         run = self.services.runs.get(run_id)
@@ -515,9 +578,20 @@ ROUTES = [(method, re.compile(f"^{pattern}$"), name) for method, pattern, name i
     ("POST", "/api/runs/(?P<run>r[0-9a-f]{12})/stop", "stop"),
     ("POST", "/api/runs/(?P<run>r[0-9a-f]{12})/approvals/(?P<approval>a[0-9a-f]{10})", "answer"),
     ("GET", "/api/courses/(?P<course>[a-z0-9][a-z0-9-]{0,39})/pictures/(?P<file>[A-Za-z0-9_-]{1,81}[.](?:png|jpg))", "picture"),
+    # The owner's only (OWNER_ONLY), so the server refuses a member and not just the page.
+    ("GET", "/api/rooms", "rooms"),
+    ("POST", "/api/rooms", "room_create"),
+    ("POST", "/api/rooms/stop", "room_stop"),
+    ("POST", "/api/rooms/model", "room_model"),
+    ("GET", "/api/rooms/(?P<room>m[0-9a-f]{12})", "room_get"),
+    ("POST", "/api/rooms/(?P<room>m[0-9a-f]{12})/messages", "room_send"),
+    ("POST", "/api/rooms/(?P<room>m[0-9a-f]{12})/documents", "room_document"),
+    ("POST", "/api/rooms/(?P<room>m[0-9a-f]{12})/unshare", "room_unshare"),
 ]]
+OWNER_ONLY = {name for _, _, name in ROUTES if name.startswith("room")}
 
 HEAR_PATH = next(pattern for _, pattern, name in ROUTES if name == "hear")
+DOCUMENT_PATH = next(pattern for _, pattern, name in ROUTES if name == "room_document")
 
 
 def make_door_handler(door: Door) -> type[BaseHTTPRequestHandler]:
@@ -573,8 +647,8 @@ def make_door_handler(door: Door) -> type[BaseHTTPRequestHandler]:
                 name, kind = FILES[parts.path]
                 self._send(HTTPStatus.OK, resources.files("axiom_ai_engine").joinpath("ui", name).read_bytes(), kind)
                 return
-            # A recording is the one thing that isn't JSON, and only where a recording belongs.
-            kind = "audio/wav" if method == "POST" and HEAR_PATH.match(parts.path) else "application/json"
+            # Only a recording and a document aren't JSON, and only where each belongs.
+            kind = "audio/wav" if HEAR_PATH.match(parts.path) else "application/octet-stream" if DOCUMENT_PATH.match(parts.path) else "application/json"
             if method != "GET":
                 own_page(people, self.headers, kind)
             token = session_token(self.headers)
@@ -603,6 +677,11 @@ def make_door_handler(door: Door) -> type[BaseHTTPRequestHandler]:
                 return
             for route_method, pattern, name in ROUTES:
                 match = pattern.match(parts.path) if route_method == method else None
+                if match and name in OWNER_ONLY:
+                    if person["role"] != "owner":
+                        break
+                    self._json(self._room_answer(person, OwnerDesk(door.services), name, match.groupdict().get("room", ""), parse_qs(parts.query)))
+                    return
                 if match and name == "picture":
                     self._send(HTTPStatus.OK, *door.desk(person).picture(match["course"], match["file"]))
                     return
@@ -649,6 +728,29 @@ def make_door_handler(door: Door) -> type[BaseHTTPRequestHandler]:
                 raise DoorError(503, "Speech isn't working on the computer right now. Look at Settings > Voice there." if person["role"] == "owner" else "Speech isn't working right now. You can still type.") from error
             finally:
                 turn.release()
+
+        def _room_answer(self, person: dict[str, Any], desk: OwnerDesk, name: str, room_id: str, query: dict[str, list[str]]) -> Any:
+            text = (query.get("after") or ["0"])[0]
+            after = int(text) if text.isdecimal() else 0
+            if name in ("rooms", "room_create", "room_stop"):
+                return getattr(desk, name)()
+            if name == "room_get":
+                return desk.room_get(room_id, after)
+            if name == "room_document":
+                turn = door.one_at_a_time(person["id"], name)
+                if not turn.acquire(blocking=False):
+                    raise DoorError(409, "Still reading the last document.")
+                try:
+                    data = self.rfile.read(self._length(MAX_UPLOAD_BYTES, f"That is too big. The limit is {MAX_UPLOAD_BYTES // 1024 ** 2} MB."))
+                    return desk.room_document(room_id, (query.get("name") or [""])[0], data, after)
+                finally:
+                    turn.release()
+            body = self._body()
+            if name == "room_model":
+                return desk.room_model(body)
+            if name == "room_unshare":
+                return desk.room_unshare(room_id, str(body.get("name") or ""), after)
+            return desk.room_send(room_id, body, after)
 
         def _desk_answer(self, desk: OwnerDesk | MemberDesk, name: str, ids: dict[str, str], query: dict[str, list[str]]) -> Any:
             if name == "chats":
