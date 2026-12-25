@@ -721,7 +721,7 @@ class Room:
                     raise RoomError(f"That is {DAILY_LIMIT} answers today, the limit set here to protect your plan. It opens again tomorrow.")
                 self.empty.mkdir(parents=True, exist_ok=True)
                 if any(self.empty.iterdir()):
-                    raise RoomError(f"The folder {self.empty} has to be empty.")
+                    raise RoomError("The folder room-seat/empty in the data folder has to be empty.")
                 conversation, _ = self.conversation(room, MAX_ROOM_CHARS * 2)
                 self._record("room_sent", room=room_id, seat=seat_id, company=seat.company, chars=len(conversation))
                 self._count(seat_id, answers=1)  # counted before it runs: a failed answer can use the plan too

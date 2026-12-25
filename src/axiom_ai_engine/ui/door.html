@@ -29,6 +29,7 @@
 <div id="app" class="app" hidden>
   <nav id="list" class="list" aria-label="Chats">
     <header><h1 id="list-title"></h1><button class="primary" id="new">New chat</button></header>
+    <button id="open-room" class="room-link" type="button" hidden><span>Room with Claude and ChatGPT</span><span aria-hidden="true">›</span></button>
     <ul id="chats"></ul>
     <footer><span id="me"></span><button id="sign-out" class="plain">Sign out</button></footer>
   </nav>
@@ -60,6 +61,35 @@
       <button id="stop" type="button" hidden>Stop</button>
     </form>
   </main>
+  <main class="room" aria-label="Room">
+    <header>
+      <button id="room-back" class="plain" aria-label="Back to chats">‹ Chats</button>
+      <select id="room-pick" aria-label="Room"></select>
+      <button id="room-new" class="plain" type="button">New</button>
+    </header>
+    <p id="room-leaves" class="room-leaves" role="status"></p>
+    <div id="room-messages" class="messages" aria-live="polite"></div>
+    <details id="room-more" class="room-more">
+      <summary id="room-sum"></summary>
+      <ul id="room-shared"></ul>
+      <button id="room-add" type="button">Add documents</button>
+      <input id="room-files" type="file" multiple hidden>
+      <div id="room-models"></div>
+    </details>
+    <p id="room-error" class="error" role="alert"></p>
+    <form id="room-form">
+      <div class="room-who">
+        <fieldset id="room-who" aria-label="Who answers"></fieldset>
+        <label class="sr-only" for="room-rounds">Rounds</label>
+        <select id="room-rounds"></select>
+      </div>
+      <div class="room-write">
+        <textarea id="room-text" rows="1" maxlength="8000" aria-label="Message to the room" placeholder="What should they work out?"></textarea>
+        <button id="room-send" class="primary">Send</button>
+        <button id="room-stop" type="button" hidden>Stop</button>
+      </div>
+    </form>
+  </main>
 </div>
 <script src="/avatar.js"></script>
 <script src="/vad.js"></script>
@@ -68,6 +98,7 @@
 <script src="/moves.js"></script>
 <script src="/door_look.js"></script>
 <script src="/door_talk.js"></script>
+<script src="/door_room.js"></script>
 <script src="/door.js"></script>
 </body>
 </html>

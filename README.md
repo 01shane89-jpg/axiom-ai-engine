@@ -381,7 +381,7 @@ reaches the assistant's own chats or memory.
   folder. It is on once that folder is set. A switch in the room turns it off and deletes the copies.
   The app never reads that folder back, and nothing in a copy counts as your approval.
 - Both companies' terms forbid using their answers to train another model, so don't train on a room.
-- Safe mode closes the room, and phones and other people can't open it.
+- Safe mode closes the room. Other people can't open it. You can from [your phone](#on-your-phone-and-for-people-you-trust-off-by-default).
 
 Another model is one more class in `room.py` (`outside_seats`).
 
@@ -399,10 +399,11 @@ to be on with the app open. Nothing is put on the open internet.
 | Commands and other risky steps | she asks, you allow each one on the phone | no | no |
 | Talking out loud and hearing the answer | yes | yes, but never in your own cloned voice | no |
 | The assistant's own pictures and movement clips | yes | no, the plain swarm | no |
+| The room with Claude and ChatGPT | yes, with the seats switched on at the computer | no | no |
 | Your screen, network scans, recordings | no, only at the computer | no | no |
 | Settings, folders, models, who is on the list | no, only at the computer | no | no |
 
-The phone page is a separate, small web server (`door.py`) with thirteen routes of its own. The app
+The phone page is a separate, small web server (`door.py`) with 21 routes of its own. The app
 window's server can't be reached through it. A member's chats go to the model with no tools at all.
 Everyone's chats are stored on this computer, so its owner could open a member's files there.
 
@@ -429,6 +430,11 @@ quiet loop, both made smaller, and a few seconds of talking made once from a fix
 The lips move while there is sound but don't match the words, and answers wait for nothing. The copy is made
 when the live face is on in the window, and again if the face changes. Until there is one, the phone shows the
 full-body clips from Settings > Avatar (up to 12 MB each, without the working-at-a-screen ones), or the still picture.
+
+**The room with Claude and ChatGPT:** it is at the top of the chat list, and `https://<that name>:8444/#room`
+opens it directly. You can read and start rooms, add documents, pick who answers, the model and the thinking
+level, and send. A bar says which companies the room goes to before you press Send. Switching a seat on,
+sharing the app's own notes and code, and deleting a room stay on the computer.
 
 **Talking:** press the microphone once and just talk. When you pause, your words go to this computer,
 the answer is spoken, and it listens again until you press End or say "goodbye". Cut in stops an answer.
