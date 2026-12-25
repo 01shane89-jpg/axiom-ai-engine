@@ -167,6 +167,10 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "other_computer": False,
     "other_computer_address": "",
     "other_computer_name": "",
+    # And one more, the same way.
+    "other_computer_2": False,
+    "other_computer_address_2": "",
+    "other_computer_name_2": "",
 }
 
 VOICE_PATH_KEYS = ("voice_stt_path", "voice_stt_model", "voice_piper_path", "voice_piper_model", "voice_indonesian_model", "voice_kokoro_model", "voice_kokoro_voices", "voice_voicea_python", "voice_voicea_folder", "voice_turn_model", "voice_talkover_model")
@@ -330,7 +334,7 @@ def validate_settings(value: dict[str, Any]) -> dict[str, Any]:
         raise SettingsError("The assist window goes on the left or the right.")
     if result["assist_autonomy"] not in ("risky", "every"):
         raise SettingsError("Assist mode asks before risky steps or before every step.")
-    for key in ("assist_need_name", "assist_show", "assist_show_her", "whole_computer", "other_computer"):
+    for key in ("assist_need_name", "assist_show", "assist_show_her", "whole_computer", "other_computer", "other_computer_2"):
         if not isinstance(result[key], bool):
             raise SettingsError(f"{key} must be true or false.")
     result["assist_blocked"] = str(result["assist_blocked"] or "").strip()
@@ -341,12 +345,16 @@ def validate_settings(value: dict[str, Any]) -> dict[str, Any]:
         raise SettingsError("The list of folders to keep out of is too long.")
     from .other_computer import is_cable_address
 
-    result["other_computer_address"] = str(result["other_computer_address"] or "").strip()
-    if result["other_computer_address"] and not is_cable_address(result["other_computer_address"]):
-        raise SettingsError("The other computer's address must be a home-network number and a port, like 192.168.50.2:8095.")
-    result["other_computer_name"] = " ".join(str(result["other_computer_name"] or "").split())
-    if not re.fullmatch(r"[\w .'-]{0,40}", result["other_computer_name"]):
-        raise SettingsError("The other computer's name can be up to 40 letters and digits.")
+    for slot in ("", "_2"):
+        address = result[f"other_computer_address{slot}"] = str(result[f"other_computer_address{slot}"] or "").strip()
+        if address and not is_cable_address(address):
+            raise SettingsError("The other computer's address must be a home-network or Tailscale number and a port, like 192.168.50.2:8095.")
+        name = result[f"other_computer_name{slot}"] = " ".join(str(result[f"other_computer_name{slot}"] or "").split())
+        if not re.fullmatch(r"[\w .'-]{0,40}", name):
+            raise SettingsError("The other computer's name can be up to 40 letters and digits.")
+    for what in ("address", "name"):
+        if result[f"other_computer_{what}"] and result[f"other_computer_{what}"].lower() == result[f"other_computer_{what}_2"].lower():
+            raise SettingsError(f"Your two other computers can't have the same {what}.")
     result["assist_risky_sites"] = str(result["assist_risky_sites"] or "").strip()
     if len(result["assist_risky_sites"]) > 4000:
         raise SettingsError("The high-risk website list is too long.")

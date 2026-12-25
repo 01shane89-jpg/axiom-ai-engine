@@ -1,15 +1,16 @@
 """Use another computer of yours (a second laptop on a cable, say) while it is connected.
+There is room for two, each with its own switch, address and pairing code.
 
 Off by default. On that computer runs the helper (helper.py). It applies the same file and
 command rules there as computer.py does here: this side only passes on what was asked, shows
 the person the card when the helper says a step needs a yes, and shows a command's output in
 the terminal window.
 
-The link: one numeric home-network address, one port. Both sides know a pairing code that the
+The link: one numeric home-network or Tailscale address, one port. Both sides know a pairing code that the
 person types once. The code is never sent: each side proves it knows it, and every line of a
 call is signed with a key made for that call alone, so nothing can be replayed, changed on the
 way or sent by another machine. What is sent can be read by someone tapping the cable, just
-like the chat with a model on that computer.
+like the chat with a model on that computer. Between Tailscale addresses, Tailscale encrypts it.
 """
 
 from __future__ import annotations
@@ -26,12 +27,11 @@ import threading
 import time
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import urlsplit
 
 from .commands import CommandRequest, Terminal, _EitherStop
 from .computer import FileRequest
-from .folders import OTHER_ID, FolderError, FolderGrant
-from .remote import HOME_NETWORKS, ModelKey, is_remote_model_url, private_host
+from .folders import OTHER_ID, SECOND_OTHER_ID, FolderError, FolderGrant
+from .remote import ModelKey, is_remote_model_url
 
 CHECK_SECONDS = 15
 CONNECT_SECONDS = 1.5
@@ -76,24 +76,16 @@ def clean_code(text: str) -> str:
 class PairingCode(ModelKey):
     """In its own file in the data folder: never in the settings, shown, logged or sent."""
 
-    def __init__(self, home: Path) -> None:
-        self.path = home / "pairing_code"
+    def __init__(self, home: Path, second: bool = False) -> None:
+        self.path = home / ("pairing_code_2" if second else "pairing_code")
 
     def set(self, key: str) -> None:
         super().set(clean_code(key))
 
 
 def is_cable_address(address: str) -> bool:
-    """host:port on a home network. Not Tailscale: this is for a cable or your own network at home."""
-    if not is_remote_model_url(f"http://{address}") or "/" in address:
-        return False
-    return home_host(urlsplit(f"http://{address}").hostname)
-
-
-def home_host(host: str | None) -> bool:
-    import ipaddress
-
-    return private_host(host) and ipaddress.IPv4Address(host or "") not in HOME_NETWORKS[-1]
+    """host:port as a number: on a cable, on your own network at home, or on Tailscale."""
+    return is_remote_model_url(f"http://{address}") and "/" not in address
 
 
 class Channel:
@@ -232,7 +224,9 @@ class Pinger:
 class OtherComputer:
     """This side of the link. FileTools and CommandRunner hand over what is asked for there."""
 
-    def __init__(self, settings: Callable[[], dict[str, Any]], code: PairingCode, locked: Callable[[], bool] = lambda: False) -> None:
+    def __init__(self, settings: Callable[[], dict[str, Any]], code: PairingCode, locked: Callable[[], bool] = lambda: False, second: bool = False) -> None:
+        self.id = SECOND_OTHER_ID if second else OTHER_ID
+        self._slot = "_2" if second else ""  # how its settings end
         self._settings = settings
         self._code = code
         self._locked = locked
@@ -246,7 +240,7 @@ class OtherComputer:
     # ---- is it there? ------------------------------------------------------------------
     def start(self) -> None:
         if self._thread is None:
-            self._thread = threading.Thread(target=self._loop, name="other-computer", daemon=True)
+            self._thread = threading.Thread(target=self._loop, name=self.id, daemon=True)
             self._thread.start()
 
     def stop(self) -> None:
@@ -266,7 +260,7 @@ class OtherComputer:
 
     def on(self) -> bool:
         settings = self._settings()
-        return settings.get("other_computer") is True and bool(settings.get("other_computer_address"))
+        return settings.get(f"other_computer{self._slot}") is True and bool(settings.get(f"other_computer_address{self._slot}"))
 
     def check(self) -> str:
         if not self.on():
@@ -286,16 +280,16 @@ class OtherComputer:
 
     @property
     def label(self) -> str:
-        return str(self._settings().get("other_computer_name") or "") or "The other computer"
+        return str(self._settings().get(f"other_computer_name{self._slot}") or "") or ("The second other computer" if self._slot else "The other computer")
 
     def status(self) -> dict[str, Any]:
-        return {"state": self.state, "error": self.error, "name": self.label, "code_set": self._code.is_set()}
+        return {"id": self.id, "state": self.state, "error": self.error, "name": self.label, "code_set": self._code.is_set()}
 
     def grant(self) -> FolderGrant | None:
         """The other computer as one folder, only while it is on, connected and nothing is locked."""
         if self.state != "up" or not self.about or not self.on() or self._locked():
             return None
-        return FolderGrant(id=OTHER_ID, path=self.about["root"], mode="code", label=self.label, created_at="")
+        return FolderGrant(id=self.id, path=self.about["root"], mode="code", label=self.label, created_at="")
 
     # ---- asking it something -------------------------------------------------------------
     def file_tool(self, name: str, args: dict[str, Any], approver: Callable[[Any], str] | None = None) -> dict[str, Any]:
@@ -352,7 +346,7 @@ class OtherComputer:
         on_output: Callable[[str], None] | None = None, stop_flag: Any = None,
     ) -> dict[str, Any]:
         settings = self._settings()
-        host, _, port = str(settings.get("other_computer_address") or "").rpartition(":")
+        host, _, port = str(settings.get(f"other_computer_address{self._slot}") or "").rpartition(":")
         if not is_cable_address(f"{host}:{port}"):
             raise LinkError("The other computer's address isn't valid.")
         try:
@@ -405,7 +399,7 @@ class OtherComputer:
             return False
         if name == "run_command":
             # The card shows the command from this side, so what the person allows is what was asked.
-            request: Any = CommandRequest(OTHER_ID, self.label, str(item.get("cwd") or ""), str(args["command"]).strip(), int(item.get("timeout") or 0))
+            request: Any = CommandRequest(self.id, self.label, str(item.get("cwd") or ""), str(args["command"]).strip(), int(item.get("timeout") or 0))
         else:
-            request = FileRequest(command=str(item.get("text") or ""), folder_label=self.label, folder_id=OTHER_ID)
+            request = FileRequest(command=str(item.get("text") or ""), folder_label=self.label, folder_id=self.id)
         return approver(request) in ("allow", "allow_session") and not self._locked()

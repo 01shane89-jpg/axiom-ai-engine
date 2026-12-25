@@ -68,6 +68,8 @@ VAULT_ID = "vault"
 CHANGE_ID = re.compile(r"c\d{1,20}[0-9a-f]{6}")
 COMPUTER_ID = "computer"  # the whole computer, when the person switched that on (computer.py)
 OTHER_ID = "other-computer"  # another computer of the person's, while it is connected (other_computer.py)
+SECOND_OTHER_ID = "other-computer-2"  # and one more
+OTHER_IDS = (OTHER_ID, SECOND_OTHER_ID)
 NAME_SEARCH_SECONDS = 8.0
 # Windows marks files that are only in the cloud (OneDrive): offline, recall on open, recall on data access.
 ONLINE_ONLY = 0x1000 | 0x40000 | 0x400000
@@ -79,14 +81,18 @@ SEARCH_FIRST = ("documents", "desktop", "onedrive", "downloads", "pictures", "vi
 
 
 class FolderRegistry:
-    def __init__(self, home: Path, vault: Callable[[], str] | None = None, computer: Any = None, other: Any = None) -> None:
+    def __init__(self, home: Path, vault: Callable[[], str] | None = None, computer: Any = None, others: tuple[Any, ...] = ()) -> None:
         self.computer = computer
-        self.other = other
+        self.others = others
         self.path = home / "folders.json"
         self._lock = threading.Lock()
         # The memory vault (an Obsidian vault, Settings > Memory). The AI may read it
         # like a read-only folder; it is not listed in the sidebar's folders.
         self._vault = vault or (lambda: "")
+
+    def other(self, folder_id: str) -> Any:
+        """The other computer with this folder id, connected or not."""
+        return next((other for other in self.others if other.id == folder_id), None)
 
     def vault_grant(self, grants: list[FolderGrant] | None = None) -> FolderGrant | None:
         vault = str(self._vault() or "").strip()
@@ -101,9 +107,9 @@ class FolderRegistry:
 
     def for_agents(self) -> list[FolderGrant]:
         """The folders the AI may use: the approved folders, the memory vault and, when the
-        person switched it on, the whole computer and another one that is connected."""
+        person switched it on, the whole computer and the other ones that are connected."""
         grants = self.list()
-        more = (self.vault_grant(grants), self.computer.grant() if self.computer else None, self.other.grant() if self.other else None)
+        more = (self.vault_grant(grants), self.computer.grant() if self.computer else None, *(other.grant() for other in self.others))
         return grants + [grant for grant in more if grant]
 
     def _load(self) -> list[FolderGrant]:
@@ -211,20 +217,21 @@ def _looks_binary(sample: bytes) -> bool:
 
 
 def _there_too(tool: Callable[..., dict[str, Any]]) -> Callable[..., dict[str, Any]]:
-    """For the other computer, hand the step to the helper there: it applies these same rules on its side."""
+    """For another computer, hand the step to the helper there: it applies these same rules on its side."""
     signature = inspect.signature(tool)
 
     @functools.wraps(tool)
     def step(self: "FileTools", folder_id: str, *args: Any, **kwargs: Any) -> dict[str, Any]:
-        if folder_id != OTHER_ID or self.registry.other is None:
+        other = self.registry.other(folder_id)
+        if other is None:
             return tool(self, folder_id, *args, **kwargs)
         given = dict(signature.bind(self, folder_id, *args, **kwargs).arguments)
         for name in ("self", "folder_id"):
             given.pop(name)
         run_id, approver = given.pop("run_id", ""), given.pop("approver", None)
-        result = self.registry.other.file_tool(tool.__name__, given, approver)
+        result = other.file_tool(tool.__name__, given, approver)
         if "change_id" in result:
-            self._note_change_there(run_id, result)
+            self._note_change_there(run_id, folder_id, result)
         return result
 
     return step
@@ -240,7 +247,7 @@ class FileTools:
     # ---- helpers -------------------------------------------------------------------
     def _grant(self, folder_id: str, *, need: str = "read") -> tuple[FolderGrant, Path]:
         grant = self.registry.get(folder_id)
-        if grant.id == OTHER_ID:
+        if grant.id in OTHER_IDS:
             raise FolderError(f"That doesn't work on {grant.label}. Use the file tools or run_command there.")
         root = Path(grant.path)
         if not root.is_dir():
@@ -611,12 +618,12 @@ class FileTools:
             result["note"] = note
         return result
 
-    def _note_change_there(self, run_id: str, result: dict[str, Any]) -> None:
+    def _note_change_there(self, run_id: str, folder_id: str, result: dict[str, Any]) -> None:
         """The backup is on the other computer. Here, only a line, so Undo can ask for it."""
         change_id = str(result["change_id"])
         if not CHANGE_ID.fullmatch(change_id):
             raise FolderError("The other computer sent something unexpected. The file was changed; its backup is there.")
-        record = {"change_id": change_id, "run_id": run_id, "folder_id": OTHER_ID, "path": str(result.get("path") or ""),
+        record = {"change_id": change_id, "run_id": run_id, "folder_id": folder_id, "path": str(result.get("path") or ""),
                   "existed": not result.get("created"), "time": datetime.now(timezone.utc).isoformat()}
         store = self.backups_home / change_id
         store.mkdir(parents=True, exist_ok=True)
@@ -648,10 +655,11 @@ class FileTools:
         record = json.loads(record_path.read_text(encoding="utf-8"))
         if record.get("undone"):
             raise FolderError("That change was already undone.")
-        if record["folder_id"] == OTHER_ID:
-            if self.registry.other is None:
+        if record["folder_id"] in OTHER_IDS:
+            other = self.registry.other(record["folder_id"])
+            if other is None:
                 raise FolderError("Unknown change.")
-            result = self.registry.other.file_tool("undo_change", {"change_id": change_id})
+            result = other.file_tool("undo_change", {"change_id": change_id})
             record["undone"] = datetime.now(timezone.utc).isoformat()
             atomic_write_json(record_path, record)
             return result

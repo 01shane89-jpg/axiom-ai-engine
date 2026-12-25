@@ -71,7 +71,7 @@ def make_team(parts, client, **overrides) -> AgentTeam:
 
 
 def auto_answer(run: Run, decision: str) -> threading.Thread:
-    """Answer the first command approval the run asks for."""
+    """Answer every approval the run asks for."""
 
     def worker() -> None:
         seen = 0
@@ -80,7 +80,6 @@ def auto_answer(run: Run, decision: str) -> threading.Thread:
                 seen = event["seq"]
                 if event["type"] == "approval_needed":
                     run.answer(event["approval_id"], decision)
-                    return
             if run.done:
                 return
 
