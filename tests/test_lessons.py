@@ -46,7 +46,7 @@ class Book:
 
 @pytest.mark.parametrize("text, yes", [
     ("No, you counted the same wire story twice", True), ("That's wrong", True), ("You missed the second report", True),
-    ("Next time start from the original", True), ("You put your own words in quote marks", True), ("Which one would you use?", False), ("no problem, thanks", False), ("Thanks, now make it shorter", False), ("How do you know?", False),
+    ("Next time start from the original", True), ("You put your own words in quote marks", True), ("You mixed the statements up", True), ("You helped a lot", False), ("Which one would you use?", False), ("no problem, thanks", False), ("Thanks, now make it shorter", False), ("How do you know?", False),
 ])
 def test_what_counts_as_a_correction(text, yes):
     assert is_correction(text) is yes
