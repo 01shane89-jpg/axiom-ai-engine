@@ -1385,7 +1385,7 @@ $("settings-form").addEventListener("keydown", async (event) => {
   if (!(field instanceof HTMLInputElement) || ["checkbox", "radio", "button", "submit"].includes(field.type)) return;
   event.preventDefault();
   if (field.id.startsWith("guard")) return;  // PIN boxes: their own buttons, never a Settings save
-  if (field.id.startsWith("door-")) { if (field.id === "door-address") return; $("door-add").click(); return; }
+  if (field.id.startsWith("door-")) { if (field.id === "door-address") return; if (field.id === "door-site") { $("door-site-save").click(); return; } $("door-add").click(); return; }
   if (field.id === "model-path") { $("model-add").click(); return; }
   const slot = OTHERS.find(({ key, box }) => [`pairing-code${box}`, `other_computer_address${key}`, `other_computer_name${key}`].includes(field.id));
   if (slot) { $(`pairing-save${slot.box}`).click(); return; }

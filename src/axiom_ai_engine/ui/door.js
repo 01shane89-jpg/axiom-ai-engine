@@ -75,7 +75,7 @@ function extras(shown, live) {
 }
 
 // ---- signing in ------------------------------------------------------------------------
-function gate(title, text, { form = false, code = false, retry = false } = {}) {
+function gate(title, text, { form = false, code = false, retry = false, allow = false } = {}) {
   now.run = "";
   DoorTalk.end();
   DoorLook.off();
@@ -85,6 +85,7 @@ function gate(title, text, { form = false, code = false, retry = false } = {}) {
   $("gate-title").textContent = title;
   $("gate-text").textContent = text;
   $("gate-form").hidden = !form;
+  $("gate-allow").hidden = !allow;
   $("code-row").hidden = !code;
   $("code").required = code;
   $("password-label").textContent = code ? "Choose a password (10 characters or more)" : "Password";
@@ -104,6 +105,8 @@ async function start() {
   $("who").value = now.me.name;
   if (now.joining) { gate(`Hi ${now.me.name}`, "Type the one-time code you were given, then choose your own password.", { form: true, code: true }); return; }
   if (!now.me.signed_in) { gate(`Hi ${now.me.name}`, `Sign in to talk with ${name()}.`, { form: true }); return; }
+  // Opened by the frame on the owner's own website (reel.js), which can't sign in by itself.
+  if (location.hash === "#reel" && window.opener && now.me.role === "owner") { gate("Connect the reel page", "Claude and ChatGPT will answer there for you in this browser.", { allow: true }); return; }
   $("gate").hidden = true;
   $("app").hidden = false;
   $("list-title").textContent = name();
@@ -129,6 +132,13 @@ $("gate-form").addEventListener("submit", async (event) => {
   $("gate-go").disabled = false;
 });
 $("gate-retry").addEventListener("click", start);
+$("gate-allow").addEventListener("click", async () => {
+  try {
+    const { code } = await api("POST", "/api/reel/link");
+    window.opener.postMessage({ type: "sam-reel-code", code }, location.origin);  // only this app's own frame can receive it
+    window.close();
+  } catch (error) { $("gate-error").textContent = error.message; }
+});
 $("sign-out").addEventListener("click", async () => { try { await api("POST", "/api/sign-out"); } catch (error) { /* shown by start */ } start(); });
 
 // ---- chats --------------------------------------------------------------------------------

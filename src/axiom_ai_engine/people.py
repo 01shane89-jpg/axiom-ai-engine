@@ -27,6 +27,7 @@ from .fileio import atomic_write_json, read_text_shared
 ROLES = ("owner", "member")
 LOGIN = re.compile(r"^[^\s@]{1,100}@[^\s@]{1,150}$")
 ADDRESS = re.compile(r"^(?=.{8,259}$)([a-z0-9]([a-z0-9-]*[a-z0-9])?\.){2,}ts\.net(:[1-9][0-9]{1,4})?$")
+SITE = re.compile(r"^https://(?=.{4,253}$)([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$")
 CODE_LETTERS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"  # no look-alikes
 CODE_SECONDS = 72 * 3600
 SESSION_SECONDS = 30 * 86400
@@ -68,7 +69,7 @@ class People:
             data = {}
         data = data if isinstance(data, dict) else {}
         people = data.get("people")
-        return {"on": data.get("on") is True, "address": str(data.get("address") or ""),
+        return {"on": data.get("on") is True, "address": str(data.get("address") or ""), "site": str(data.get("site") or ""),
                 "people": [item for item in people if isinstance(item, dict) and item.get("role") in ROLES] if isinstance(people, list) else []}
 
     # -- the switch and the address ---------------------------------------------------
@@ -77,6 +78,19 @@ class People:
 
     def address(self) -> str:
         return self._load()["address"]
+
+    def site(self) -> str:
+        """The owner's own website that may show the reel room in a frame (reel.py). '' for none."""
+        return self._load()["site"]
+
+    def set_site(self, site: str) -> None:
+        site = str(site or "").strip().lower().rstrip("/")
+        if site and not SITE.match(site):
+            raise PeopleError("Give only the website's own address, like https://www.example.com.")
+        with self._lock:
+            data = self._load()
+            data["site"] = site
+            atomic_write_json(self.path, data)
 
     def set_up(self, *, on: bool, address: str) -> None:
         address = re.sub(r"^https://", "", str(address or "").strip().lower()).rstrip("/")
@@ -171,11 +185,17 @@ class People:
                 raise PeopleError(f"Too many tries. Wait {WAIT_SECONDS} seconds.")
             self._tries[person_id] = [*tries, now]
 
-    def _open_session(self, person: dict[str, Any]) -> str:
+    def _open_session(self, person: dict[str, Any], only: str = "") -> str:
+        """only: what the session is good for, when that isn't everything."""
         token, now = secrets.token_urlsafe(32), self._clock()
         live = [item for item in person.get("sessions") or [] if item["until"] > now]
-        person["sessions"] = [*live, {"hash": _session_hash(token), "until": now + SESSION_SECONDS}][-MAX_SESSIONS:]
+        same = [item for item in live if item.get("only", "") == only]
+        person["sessions"] = [*(item for item in live if item not in same), *same[-(MAX_SESSIONS - 1):], {"hash": _session_hash(token), "until": now + SESSION_SECONDS, **({"only": only} if only else {})}]
         return token
+
+    def open_narrow_session(self, person_id: str, only: str) -> str:
+        """For someone who is signed in already (door.py checks that)."""
+        return self._change(person_id, lambda person: self._open_session(person, only))
 
     def join(self, person_id: str, code: Any, password: Any) -> str:
         password = str(password or "")
@@ -208,9 +228,9 @@ class People:
         self._tries.pop(person_id, None)
         return token
 
-    def signed_in(self, person: dict[str, Any], token: str) -> bool:
+    def signed_in(self, person: dict[str, Any], token: str, only: str = "") -> bool:
         wanted, now = _session_hash(token or ""), self._clock()
-        return any(hmac.compare_digest(item["hash"], wanted) and item["until"] > now for item in person.get("sessions") or [])
+        return any(hmac.compare_digest(item["hash"], wanted) and item["until"] > now and item.get("only", "") == only for item in person.get("sessions") or [])
 
     def sign_out(self, person_id: str, token: str) -> None:
         def change(person: dict[str, Any]) -> None:
