@@ -498,6 +498,12 @@ under `people`), then stop sharing in Tailscale.
   answers. Keep the cases that decide whether coaching worked in a `sealed` folder inside the tests folder:
   `--sealed` saves only totals for them, and the room refuses their text. What Claude or ChatGPT writes may
   become an instruction if you approve it, but never training data for a model: their terms rule that out.
+- **Proving a skill.** `python -m axiom_ai_engine.codebench` can hand her a skill, a lesson or a plain past
+  fix with every coding task (`--skill`, `--lesson`, `--example`), and each result records the program,
+  tasks, memory size and limits it was run with. `python -m axiom_ai_engine.benchcompare` then says whether
+  the skill made the difference: it needs runs without the skill from before and after the skill runs, counts
+  each task once however often it ran, and refuses results whose setup differs. `--sealed` keeps only pass or
+  fail for tasks that still have to measure something.
 
 ## Your data
 
