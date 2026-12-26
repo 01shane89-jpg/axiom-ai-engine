@@ -98,3 +98,37 @@ def test_stream_keeps_llama_server_timings():
     got = []
     reply = _read_stream(iter(lines), got.append)
     assert reply["content"] == "Hi." and reply["timings"] == {"prompt_n": 12, "prompt_ms": 30.5}
+
+
+def test_stream_stops_a_tool_call_that_keeps_repeating():
+    import json as _json
+    from axiom_ai_engine.llm import _read_stream, _repeating_tail
+    head = '{"path": "a.js", "old_text": "x", "new_text": "const a = 1;\\n'
+    pieces = [head] + ["return [];\\n"] * 400  # the same line forever
+    lines = [("data: " + _json.dumps({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "c1", "function": {"name": "edit_file", "arguments": p}}]}}]}) + "\n").encode() for p in pieces]
+    lines.append(b"data: [DONE]\n")
+    consumed = []
+
+    def feed():
+        for line in lines:
+            consumed.append(line)
+            yield line
+
+    reply = _read_stream(feed(), lambda _: None)
+    call = reply["tool_calls"][0]
+    assert call.get("looped") is True and reply["finish_reason"] == "tool_calls"
+    assert len(consumed) < 200  # stopped well before the end
+    assert _repeating_tail("abc" * 500) == 3
+
+
+def test_stream_keeps_a_long_ordinary_tool_call():
+    import json as _json
+    from axiom_ai_engine.llm import _read_stream
+    body = "".join(f"line {n}: value {n * 7}\\n" for n in range(400))  # long but never the same twice
+    args = '{"path": "a.txt", "content": "' + body + '"}'
+    pieces = [args[i:i + 40] for i in range(0, len(args), 40)]
+    lines = [("data: " + _json.dumps({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "c1", "function": {"name": "write_file", "arguments": p}}]}}]}) + "\n").encode() for p in pieces]
+    lines += [b'data: {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]}\n', b"data: [DONE]\n"]
+    reply = _read_stream(iter(lines), lambda _: None)
+    call = reply["tool_calls"][0]
+    assert "looped" not in call and call["arguments"] == args

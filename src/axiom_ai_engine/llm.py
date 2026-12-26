@@ -149,16 +149,35 @@ def _tool_calls(raw: list[Any]) -> list[dict[str, Any]]:
     calls = []
     for index, call in enumerate(raw):
         function = call.get("function") or {}
-        calls.append({
+        entry = {
             "id": call.get("id") or f"call_{index}",
             "name": str(function.get("name") or ""),
             "arguments": function.get("arguments") or "{}",
-        })
+        }
+        if call.get("looped"):
+            entry["looped"] = True
+        calls.append(entry)
     return calls
 
 
 MAX_STREAM_BYTES = 8 * 1024 * 1024
 TOOL_CALL_TOKENS = 4096
+LOOP_COVER = 1200   # characters of exact repetition at the end of a tool call's arguments
+LOOP_PERIOD = 400   # longest repeating unit looked for
+LOOP_EVERY = 256    # check after this many new argument characters
+
+
+def _repeating_tail(text: str, cover: int = LOOP_COVER, longest: int = LOOP_PERIOD) -> int:
+    """The length of the unit that repeats exactly over the last `cover` characters, or 0.
+    A model stuck in a loop inside a tool call writes the same few characters until it hits
+    its answer limit; real file contents almost never repeat exactly for this long."""
+    if len(text) < cover + 1:
+        return 0
+    tail = text[-cover:]
+    for period in range(1, min(longest, len(text) - cover) + 1):
+        if text[-cover - period:-period] == tail:
+            return period
+    return 0
 
 
 def _read_stream(response: Any, on_text: Callable[[str], None]) -> dict[str, Any]:
@@ -171,6 +190,8 @@ def _read_stream(response: Any, on_text: Callable[[str], None]) -> dict[str, Any
     timings: dict[str, Any] = {}  # llama-server's own: prompt tokens read, from cache, and how long each part took
     finish = None
     total = 0
+    checked: dict[int, int] = {}
+    looped = False
     for raw_line in response:
         total += len(raw_line)
         if total > MAX_STREAM_BYTES:
@@ -206,4 +227,15 @@ def _read_stream(response: Any, on_text: Callable[[str], None]) -> dict[str, Any
                 function = part.get("function") or {}
                 slot["function"]["name"] += str(function.get("name") or "")
                 slot["function"]["arguments"] += str(function.get("arguments") or "")
+                grown = len(slot["function"]["arguments"])
+                if grown - checked.get(index, 0) >= LOOP_EVERY:
+                    checked[index] = grown
+                    if _repeating_tail(slot["function"]["arguments"]):
+                        slot["looped"] = True
+                        looped = True
+        if looped:
+            # Stop reading: closing the stream ends the generation, so the loop costs
+            # seconds instead of running on to the answer limit.
+            finish = "tool_calls"
+            break
     return {"content": "".join(content), "tool_calls": _tool_calls([calls[key] for key in sorted(calls)]), "usage": usage, "timings": timings, "finish_reason": finish}

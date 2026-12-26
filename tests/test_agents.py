@@ -59,6 +59,24 @@ def test_bad_tool_and_bad_json_are_reported_not_crashing(parts, workspace):
     assert run.final == "ok"
 
 
+def test_a_looping_tool_call_is_refused_with_a_smaller_edit_hint(parts, workspace):
+    registry, *_ = parts
+    grant = registry.add(str(workspace), "code")
+    (workspace / "a.txt").write_text("one\n", encoding="utf-8")
+    looping = '{"folder_id": "%s", "path": "a.txt", "old_text": "one", "new_text": "' % grant.id + "two\\n" * 500
+    client = ScriptedClient([
+        {"content": "", "tool_calls": [{"id": "1", "name": "edit_file", "arguments": looping, "looped": True}], "usage": {}},
+        answer("ok"),
+    ])
+    run = Run("c000000000000")
+    history = _finish(make_team(parts, client), run)
+    tool_message = next(item for item in history if item["role"] == "tool")
+    assert "repeating the same text" in tool_message["content"] and "small edit_file" in tool_message["content"]
+    step = next(event for event in run.events if event["type"] == "step")
+    assert step["ok"] is False and "repeating" in step["summary"]
+    assert (workspace / "a.txt").read_text(encoding="utf-8") == "one\n"
+
+
 def test_step_limit_ends_the_turn(parts, workspace):
     registry, *_ = parts
     grant = registry.add(str(workspace), "read")
