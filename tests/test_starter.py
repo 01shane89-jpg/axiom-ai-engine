@@ -188,6 +188,42 @@ def test_another_program_on_the_port_is_left_alone(app):  # noqa: F811
         assert services.door.httpd is None and "already in use" in services.door.problem
 
 
+def test_the_app_tries_again_when_the_port_was_taken_as_it_opened(app, monkeypatch):  # noqa: F811
+    """The starter can hold the port and not answer yet. The phone pages used to stay shut then."""
+    monkeypatch.setattr("axiom_ai_engine.door.TRY_AGAIN_SECONDS", 0.05)
+    _, services, _ = app
+    door = services.door
+    other = socket.socket()
+    try:
+        other.bind(("127.0.0.1", 0))
+        other.listen()
+        door.port = other.getsockname()[1]
+        services.people.set_up(on=True, address=ADDRESS)
+        door.apply()
+        assert door.httpd is None and door.problem
+        other.close()
+        assert until(lambda: door.httpd is not None) and door.problem == ""
+        door.close()
+        door._apply()  # a try that was already waiting when the app closed
+        assert door.httpd is None
+    finally:
+        other.close()
+        door.close()
+
+
+def test_the_app_stops_trying_after_a_while(app, monkeypatch):  # noqa: F811
+    monkeypatch.setattr("axiom_ai_engine.door.TRY_AGAIN_SECONDS", 0.05)
+    monkeypatch.setattr("axiom_ai_engine.door.STOP_TRYING_SECONDS", 0.2)
+    _, services, _ = app
+    with socket.socket() as other:
+        other.bind(("127.0.0.1", 0))
+        other.listen()
+        services.door.port = other.getsockname()[1]
+        services.people.set_up(on=True, address=ADDRESS)
+        services.door.apply()
+        assert until(lambda: services.door._trying is None) and services.door.httpd is None and "already in use" in services.door.problem
+
+
 def test_the_command_is_fixed(monkeypatch):
     seen = []
     monkeypatch.setattr(module.subprocess, "Popen", lambda command, **more: seen.append(command))

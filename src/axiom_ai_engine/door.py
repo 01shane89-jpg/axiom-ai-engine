@@ -71,6 +71,7 @@ MAX_MESSAGE = 20_000
 MAX_SOUND = 3 * 1024 * 1024  # about 95 seconds of 16 kHz mono speech
 MAX_SPOKEN = 1000  # one piece; the page sends an answer a sentence or two at a time
 SPEAK_WAIT_SECONDS = 30.0
+TRY_AGAIN_SECONDS, STOP_TRYING_SECONDS = 2.0, 120.0  # when something else holds the port as the app opens
 FILES = {
     "/": ("door.html", "text/html; charset=utf-8"),
     "/door.js": ("door.js", "text/javascript; charset=utf-8"),
@@ -496,6 +497,8 @@ class Door:
         self.port = port
         self.problem = ""
         self.httpd: DoorServer | None = None
+        self._trying: threading.Timer | None = None
+        self._try_until = 0.0
         self.reel_codes = reel.Codes()
         self._desks: dict[str, MemberDesk] = {}
         self._talking: dict[tuple[str, str], threading.Lock] = {}
@@ -504,13 +507,28 @@ class Door:
     # -- open and shut ------------------------------------------------------------------
     def apply(self) -> None:
         """Open or shut the door to match the switch."""
+        self._try_until = time.monotonic() + STOP_TRYING_SECONDS
+        self._apply()
+
+    def _apply(self) -> None:
         with self._lock:
+            if self._trying is not None:
+                self._trying.cancel()
+                self._trying = None
+            if not self._try_until:  # closed while this try was waiting
+                return
             wanted = self.people.on()
             if wanted and self.httpd is None:
                 try:
                     self.httpd = self._take_port()
                 except OSError as error:
                     self.problem = f"Port {self.port} is already in use on this computer ({type(error).__name__})."
+                    # The starter can be halfway through taking the port, too early to be asked for
+                    # it. Without another try the phone pages stayed shut until the next restart.
+                    if time.monotonic() < self._try_until:
+                        self._trying = threading.Timer(TRY_AGAIN_SECONDS, self._apply)
+                        self._trying.daemon = True
+                        self._trying.start()
                     return
                 self.port = int(self.httpd.server_address[1])
                 self.problem = ""
@@ -537,7 +555,11 @@ class Door:
             self.httpd = None
 
     def close(self) -> None:
+        self._try_until = 0.0
         with self._lock:
+            if self._trying is not None:
+                self._trying.cancel()
+                self._trying = None
             self._shut()
         self.stop_answers()
 
