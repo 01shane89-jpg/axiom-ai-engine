@@ -297,6 +297,10 @@
       <span class="row"><input id="model-path" type="text" placeholder="Full path to a .gguf file"><button id="model-browse" type="button" class="ghost">Browse…</button><button id="model-add" type="button" class="ghost">Add</button></span>
       <button id="model-scan" type="button" class="link">Find models on this computer</button>
       <ul id="scan-results" class="scan-results"></ul>
+      <h3>Your own model</h3>
+      <label>For your own chats on this computer<select id="owner_model_id"><option value="">None</option></select></label>
+      <label class="check"><input id="owner_model_on" type="checkbox"> Use it now</label>
+      <p class="hint">Only for your own chats here, while the other computer answers the rest. Kids' safe mode, private and recording chats, your phone page and other people always keep the usual model. Untick to switch back at once. Sam's Allow steps and limits stay the same whichever model answers.</p>
     </section>
     <section class="card grid" data-tab="Chat model">
       <h3>Tuning</h3>

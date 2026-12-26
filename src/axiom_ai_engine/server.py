@@ -224,6 +224,9 @@ class Services:
         self.engine = EngineManager(home, self.library)
         self.model_key = ModelKey(home)
         self.engine.key = self.model_key.get
+        # A second model for the owner's own chats (settings owner_model_*). Separate process,
+        # so switching back to the usual model is instant.
+        self.owner_engine = EngineManager(home, self.library)
         self.remote = RemoteModel(self.settings.load, self.model_key)
         self.remote.on_check = self._remote_checked
         self._computer_name = computer_name()
@@ -303,11 +306,35 @@ class Services:
             return FallbackClient(primary, local, self.remote.mark_down)
         return self.client_factory(self.engine.base_url, self.engine.model_name or "local", settings)
 
+    def owner_client(self, settings: dict[str, Any], usual: Any) -> Any:
+        """The owner's own model, for the owner's own chats, when it is switched on and the
+        other computer is answering (so this computer's card is free). Anything else, or a
+        model that won't load, gives the usual client back."""
+        wanted = settings.get("owner_model_id") or ""
+        if not (settings.get("owner_model_on") and wanted):
+            if self.owner_engine.status()["state"] in ("starting", "ready"):
+                self.owner_engine.stop()
+            return usual
+        if not self.remote.up() or self.engine.status()["state"] in ("starting", "ready"):
+            return usual
+        if self.owner_engine.status()["state"] not in ("starting", "ready"):
+            self.owner_engine.start({**settings, "engine_mode": "managed", "active_model_id": wanted})
+        deadline = time.monotonic() + 180
+        while self.owner_engine.status()["state"] == "starting" and time.monotonic() < deadline:
+            time.sleep(0.25)
+        status = self.owner_engine.status()
+        if status["state"] != "ready":
+            self.audit.record("owner_model_unavailable", error=(status.get("error") or "")[:200])
+            self.owner_engine.stop()
+            return usual
+        return self.client_factory(self.owner_engine.base_url, self.owner_engine.model_name or "local", settings)
+
     def private_client(self, settings: dict[str, Any]) -> Any:
         """This computer's own model, for chats that must not leave it. Loads it when it was
         put away for the other computer's, and keeps it for a while."""
         self.private_until = time.monotonic() + PRIVATE_KEEP_SECONDS
         self.parked_for_remote = False
+        self.owner_engine.stop()  # one model on the card
         self.engine.start(settings)
         deadline = time.monotonic() + 180
         while self.engine.status()["state"] == "starting" and time.monotonic() < deadline:
@@ -337,6 +364,7 @@ class Services:
             return self.engine.status()["state"] == "ready"
         if self.parked_for_remote:
             self.parked_for_remote = False
+            self.owner_engine.stop()  # one model on the card: the usual one comes first
             self.engine.start(self.settings.load())
             self.audit.record("engine_reloaded_after_remote")
         if not wait:
@@ -886,6 +914,8 @@ class Services:
         client = self.model_client(settings)
         if safe:
             return self._start_safe_turn(run, conversation, text, client, settings, voice)
+        if not (run.private or run.packets or away or self.guard.locked()):
+            client = self.owner_client(settings, client)
         def remember(fact: str, scope: str) -> str:
             # Facts are the person's own corrections; only their length goes in the log.
             saved = self.memory.add(fact) if scope == "always" else self.conversations.add_memory(conversation_id, fact)
