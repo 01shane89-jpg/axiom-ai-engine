@@ -693,13 +693,14 @@ class Room:
             atomic_write_json(self.setup_path, setup)
 
     # ---- what goes in ------------------------------------------------------------------
-    def _allow(self, text: str) -> str:
-        """Everything in a room can leave this computer, so it is checked on the way in."""
+    def _allow(self, text: str, held_out: list[str] | None = None) -> str:
+        """Everything in a room can leave this computer, so it is checked on the way in. held_out
+        saves reading the tests again for each of many files."""
         if SECRETS.search(text):
             raise RoomError("That text looks like it contains a key or token, so it can't go in the room.")
         if KEEP_HERE in text:
             raise RoomError("That text has to stay on this computer.")
-        if _held_out(text, held_out_lines(self._tests())):
+        if _held_out(text, held_out_lines(self._tests()) if held_out is None else held_out):
             raise RoomError("That is from the held-out tests. Models that have seen a test can't be measured with it.")
         return text
 
@@ -726,22 +727,30 @@ class Room:
     def _files_on(self) -> bool:
         return (self._setup().get("on") or {}).get(FILES, True) is True
 
-    def _names(self) -> list[str]:
+    def _evidence(self, limit: int) -> Evidence:
+        """For one answer. The folders and the tests are read once, not again for every file."""
+        files, held_out = self._files(), held_out_lines(self._tests())
+        return Evidence(self._names(files), lambda name: self._evidence_text(name, files, held_out), limit)
+
+    def _names(self, found: dict[str, Path]) -> list[str]:
         """Everything a seat can open, what matters most first."""
-        files = sorted(self._files(), key=lambda name: name.startswith("code/"))
+        files = sorted(found, key=lambda name: name.startswith("code/"))
         code = next((number for number, name in enumerate(files) if name.startswith("code/")), len(files))
         rooms = [f"rooms/{item['id']}" for item in self.list() if item["title"] != NEW_ROOM]
         return [*([PLAN_NAME, DECISIONS_NAME] if self._has_plan() else []), *(["test scores"] if self._scores() else []), *files[:code], *rooms, *files[code:]]
 
-    def _evidence_text(self, name: str) -> str | None:
+    def _evidence_text(self, name: str, files: dict[str, Path], held_out: list[str]) -> str | None:
         """The same checks as sharing by hand. None: it can't be opened here."""
         try:
             if name.startswith("rooms/"):
-                return self._allow(self._room_text(self.get(name[6:])))
+                return self._allow(self._room_text(self.get(name[6:])), held_out)
             if name in (PLAN_NAME, DECISIONS_NAME):
                 plan = self.plan.load()
-                return self._allow(plan["text"] if name == PLAN_NAME else self.plan.decisions(plan))
-            return self._shareable_text(name, self._files().get(name))
+                return self._allow(plan["text"] if name == PLAN_NAME else self.plan.decisions(plan), held_out)
+            path = files.get(name)
+            if path is not None and is_link_or_junction(path):  # swapped since it was listed
+                return None
+            return self._shareable_text(name, path, held_out)
         except (RoomError, PlanError):
             return None
 
@@ -809,7 +818,7 @@ class Room:
         rows = [f"{row.get('started')}: score {row.get('score')}, checks {row.get('checks')}, grade {row.get('grade')}, {row.get('count')} tests, model {row.get('model')}" for row in self._scores()[:20]]
         return "Test runs, newest first (scores are 0 to 1, grades 1 to 5):\n" + "\n".join(rows)
 
-    def _shareable_text(self, name: str, path: Path | None) -> str:
+    def _shareable_text(self, name: str, path: Path | None, held_out: list[str] | None = None) -> str:
         if name == "test scores":
             text = self._score_text()
         else:
@@ -821,7 +830,7 @@ class Room:
                 raise RoomError("That file can't be read as text.") from error
         if len(text) > MAX_SHARED_CHARS:
             raise RoomError(f"{name} is too long to share whole ({len(text):,} characters, the limit is {MAX_SHARED_CHARS:,}). Paste the part that matters.")
-        return self._allow(text)
+        return self._allow(text, held_out)
 
     def share(self, room_id: str, name: str) -> dict[str, Any]:
         return self._add(room_id, name, self._shareable_text(name, self._files().get(name)))
@@ -924,7 +933,7 @@ class Room:
         used = 0
         try:
             limit = self._sam_chars() if seat is None else MAX_ROOM_CHARS * 2
-            evidence = Evidence(self._names(), self._evidence_text, limit) if self._files_on() else None
+            evidence = self._evidence(limit) if self._files_on() else None
             for look in range(MAX_LOOKS, -1, -1):
                 reply = self._ask(room_id, seat, message, evidence, look, stop)
                 used += reply.tokens

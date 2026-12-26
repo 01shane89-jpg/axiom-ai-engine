@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -79,7 +80,7 @@ def test_a_linked_document_is_not_offered(built, tmp_path):
         (built.folder / "link.md").symlink_to(tmp_path / "private.md")
     except OSError:
         pytest.skip("links need a privilege here")
-    assert "build/link.md" not in built.room._names()
+    assert "build/link.md" not in built.room._names(built.room._files())
 
 
 def test_looking_ends(built):
@@ -167,6 +168,15 @@ def test_earlier_rooms_can_be_read_without_errors_or_what_was_shared_there(built
 def test_a_private_chat_with_the_assistant_is_not_on_the_list(app):  # noqa: F811
     server, services, holder = app
     chat = services.conversations.create() if hasattr(services.conversations, "create") else None
-    names = services.room._names()
+    names = services.room._names(services.room._files())
     assert names and all(name.split("/")[0] in ("code", "plan", "notes", "build", "rooms", "test scores") for name in names)
     assert chat is None or not any(str(chat.get("id") if isinstance(chat, dict) else chat) in name for name in names)
+
+
+def test_the_folders_and_the_tests_are_read_once_an_answer(built, monkeypatch):
+    listed, tests = [], []
+    files = built.room._files
+    monkeypatch.setattr(built.room, "_files", lambda: listed.append(1) or files())
+    monkeypatch.setattr(built.room, "_tests", lambda: tests.append(1) or [])
+    built.room._answer(built.id, "claude", threading.Event())
+    assert len(listed) == 1 and len(tests) < 5
