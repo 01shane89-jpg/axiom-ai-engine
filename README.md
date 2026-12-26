@@ -191,16 +191,22 @@ to ("look up the ferry times online"), or tick **Settings > Computer and network
 up** and she does it by herself. If she answers "I don't know" without having looked, the app sends
 her back once to search. The step shows what she searched for, and the answer links the pages.
 
-- Only the search words leave this computer. They go to [Tavily](https://tavily.com), a search
-  service, which can keep them and pass them to other search indexes.
+- She searches on this computer, in a Chrome or Edge window of her own that opens and closes by
+  itself: DuckDuckGo first, Bing when that shows no results. It has its own profile folder, apart from
+  your browser and its sign-ins, and that folder keeps its own history. She presses
+  nothing there. A page from the results that won't open the plain way is read in the same window.
+  If the site asks her to prove that a person is searching, she doesn't answer and says so.
+- The search site gets the search words and your internet address, like when you search yourself. If
+  neither works, the same words go to [Tavily](https://tavily.com), a search service, which can keep them.
+  That service is also the way in when you talk to her from your phone, or without Windows.
 - With the box off, every search asks first and shows its words. With it on, she still asks when the
   chat has your files, screen or another tool's results in it, and when the words hold a name or
   number from your notes or memory that you didn't type. Words that look like a key are refused.
 - With the box on, she opens a page without asking only if the search returned its address.
 - Off in chats that stay on this computer, chats with recorded network traffic, safe mode, courses,
   helpers and test runs.
-- It works without an account, with a limit on how often. A free key from Tavily (1,000 searches a
-  month) goes in the same Settings box and is kept in its own file.
+- It needs no account or key. With a free key from Tavily (1,000 searches a month) in the same
+  Settings box, she uses that service first and no window opens. The key is kept in its own file.
 - To stop it completely, switch off the **Web** plugin in **Skills & plugins**.
 
 ## Waking the other computer
