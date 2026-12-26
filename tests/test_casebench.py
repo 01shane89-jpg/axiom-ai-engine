@@ -37,6 +37,7 @@ def bench(tmp_path, monkeypatch):
     for name in ("C1", "C2"):
         (cases / f"{name}.md").write_text(NOTE.format(id=name), encoding="utf-8")
     (tmp_path / "claim-check.md").write_text("---\nname: claim-check\n---\nTrace each claim.\n", encoding="utf-8")
+    (tmp_path / "lesson.md").write_text("---\nname: lesson-1a2b3c4d\nkind: lesson\n---\nCount the origin once.\n", encoding="utf-8")
 
     def run(replies, *extra):
         client = ScriptedClient([answer(text) for text in replies])
@@ -102,3 +103,22 @@ def test_the_apps_room_refuses_sealed_cases(home):
             services.room.send(services.room.create()["id"], "Document for C1: the roads agency closed the bridge at six in the morning.", ["sam"])
     finally:
         services.remote.stop()
+
+
+def test_lessons_are_tried_beside_runs_without_them_and_reach_her_as_in_a_chat(bench):
+    lesson = ("--lesson", str(bench.folder / "lesson.md"), "--sealed", "--runs", "2")
+    _code, saved, client = bench([RIGHT, WRONG, RIGHT, RIGHT] * 2, *lesson)
+    result = json.loads(saved.read_text(encoding="utf-8"))
+    assert result["verdict"] == {"keep": True, "gain": 0.25} and result["lessons"] == ["lesson-1a2b3c4d"]
+    given = ["(Lessons from earlier jobs like this one, approved by the person. Follow each one that fits:)\\n- Count the origin once." in json.dumps(call["messages"]) for call in client.calls]
+    assert given == [False, False, True, True] * 2
+    # One coached run that is no better than a run without: not kept.
+    _code, saved, _client = bench([RIGHT, WRONG, RIGHT, RIGHT, RIGHT, WRONG, RIGHT, WRONG], *lesson)
+    assert json.loads(saved.read_text(encoding="utf-8"))["verdict"]["keep"] is False
+
+
+def test_too_few_runs_or_a_missing_answer_give_no_verdict(bench):
+    lesson = ("--lesson", str(bench.folder / "lesson.md"))
+    for replies, runs in (([RIGHT, WRONG, RIGHT, RIGHT], "1"), ([RIGHT, WRONG, RIGHT, ""] + [RIGHT] * 4, "2")):
+        _code, saved, _client = bench(replies, "--runs", runs, *lesson)
+        assert "keep" not in json.loads(saved.read_text(encoding="utf-8"))["verdict"]

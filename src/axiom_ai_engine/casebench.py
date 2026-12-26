@@ -7,7 +7,13 @@ no memory, no chats. Her real playbooks and settings are never touched.
 
     python -m axiom_ai_engine.casebench --cases practice --playbook claim-check/SKILL.md
         --model-url http://192.168.1.50:8080 --key-file <model_key> --review review.md
-    python -m axiom_ai_engine.casebench --cases <tests folder>/sealed --sealed --runs 3 --label before ...
+    python -m axiom_ai_engine.casebench --cases <tests folder>/sealed --sealed --runs 3 --label coached
+        --lesson skills/lesson-1a2b3c4d/SKILL.md ...
+
+With --lesson every run is done twice, without the lessons and then with them, so both sides
+have the same model, computer and program. The lessons reach her as they do in a real chat.
+They are worth keeping only if every run with them beats every run without, and the average
+rises by at least MARGIN.
 
 --review writes her answers with the cases but without the right answers, for coaches to read.
 --sealed keeps only totals: no answer, no case name. A case that people or models have
@@ -32,7 +38,9 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .evals import EvalCase, check, load_tests
-from .skills import parse_skill
+from .skills import MAX_LESSONS_A_TURN, parse_skill
+
+MARGIN = 0.05
 
 
 def digest(*texts: str) -> str:
@@ -70,6 +78,17 @@ def totals(rows: list[dict[str, Any]]) -> dict[str, Any]:
             "seconds": round(sum(row["seconds"] for row in rows), 1)}
 
 
+def verdict(without: list[dict[str, Any]], coached: list[dict[str, Any]]) -> dict[str, Any]:
+    """Whether the lessons are worth keeping, or why these runs can't say."""
+    if len(without) < 2 or len(coached) < 2:
+        return {"why": "It takes at least two runs of each to tell."}
+    if any(run["errors"] for run in [*without, *coached]):
+        return {"why": "Some cases got no answer, so this doesn't count. Run it again."}
+    old, new = ([run["score"] for run in runs] for runs in (without, coached))
+    gain = round(sum(new) / len(new) - sum(old) / len(old), 3)
+    return {"keep": min(new) > max(old) and gain >= MARGIN, "gain": gain}
+
+
 def engine_digest() -> str:
     folder = Path(__file__).resolve().parent
     return digest(*(path.read_text(encoding="utf-8") for path in sorted(folder.glob("*.py"))))
@@ -83,7 +102,7 @@ def review_pack(cases: list[EvalCase], rows: list[dict[str, Any]]) -> str:
     return "\n\n".join(parts) + "\n"
 
 
-def make_ask(args: argparse.Namespace, home: Path, playbook: tuple[str, str], rules: str) -> tuple[Callable[[EvalCase], str], Callable[[], None]]:
+def make_ask(args: argparse.Namespace, home: Path, playbook: tuple[str, str], rules: str) -> tuple[Callable[..., str], Callable[[], None]]:
     from .agents import Run, run_turn
     from .config import DEFAULT_SETTINGS
     from .llm import ChatClient
@@ -96,12 +115,12 @@ def make_ask(args: argparse.Namespace, home: Path, playbook: tuple[str, str], ru
                         api_key=key, remote=not args.model_url.startswith(("http://127.", "http://localhost")))
     services = Services(home, client_factory=lambda url, model, s: client)
 
-    def ask(case: EvalCase) -> str:
+    def ask(case: EvalCase, lessons: list[tuple[str, str]]) -> str:
         team = services.make_team(client, settings, None, read_only=True, screen=False)
         run = Run("case")
         run.request_approval = lambda request, agent: "deny"  # type: ignore[method-assign]
         worker = threading.Thread(target=run_turn, args=(team, run, [], case.task, lambda finished, history: None),
-                                  kwargs={"memory": rules_block(rules), "skills": [playbook]}, daemon=True)
+                                  kwargs={"memory": rules_block(rules), "skills": [playbook], "lessons": lessons}, daemon=True)
         worker.start()
         worker.join(args.max_seconds)
         if worker.is_alive():
@@ -117,6 +136,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m axiom_ai_engine.casebench", description="Measure Sam on worked cases.")
     parser.add_argument("--cases", required=True, help="Folder of test notes.")
     parser.add_argument("--playbook", required=True, help="The SKILL.md she works from.")
+    parser.add_argument("--lesson", action="append", default=[], help="A lesson's SKILL.md. Runs everything without and with the lessons.")
     parser.add_argument("--rules", default="", help="Her rules note.")
     parser.add_argument("--model-url", required=True)
     parser.add_argument("--model", default="")
@@ -131,6 +151,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.sealed and args.review:
         parser.error("Sealed cases can't be written out for review.")
+    if len(args.lesson) > MAX_LESSONS_A_TURN:
+        parser.error(f"At most {MAX_LESSONS_A_TURN} lessons: a question never gets more than that.")
     if args.runs < 1:
         parser.error("--runs has to be 1 or more.")
 
@@ -140,20 +162,23 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{len(problems)} case(s) can't be used." if args.sealed else "\n".join(problems) or "There are no cases in that folder.")
         return 2
     playbook = read_skill(args.playbook)
+    lessons = [read_skill(path) for path in args.lesson]
     rules = Path(args.rules).read_text(encoding="utf-8") if args.rules else ""
 
     home = Path(tempfile.mkdtemp(prefix="casebench-"))
     close: Callable[[], None] = lambda: None
-    runs = []
+    runs: list[dict[str, Any]] = []
+    coached: list[dict[str, Any]] = []
     try:
         ask, close = make_ask(args, home, playbook, rules)
         for number in range(1, args.runs + 1):
-            rows = run_once(cases, ask)
-            total = totals(rows)
-            print(f"Run {number}: {total['score']:.3f}, {total['all_right']} of {total['cases']} cases fully right, {total['errors']} without an answer, {total['seconds']} s", flush=True)
-            if number == 1 and args.review:
-                Path(args.review).write_text(review_pack(cases, rows), encoding="utf-8")
-            runs.append(total if args.sealed else {**total, "rows": rows})
+            for given, kept in (([], runs), (lessons, coached)) if lessons else (([], runs),):
+                rows = run_once(cases, lambda case: ask(case, given))
+                total = totals(rows)
+                print(f"Run {number}{' with lessons' if given else ''}: {total['score']:.3f}, {total['all_right']} of {total['cases']} cases fully right, {total['errors']} without an answer, {total['seconds']} s", flush=True)
+                if number == 1 and args.review and not given:
+                    Path(args.review).write_text(review_pack(cases, rows), encoding="utf-8")
+                kept.append(total if args.sealed else {**total, "rows": rows})
     finally:
         close()
         shutil.rmtree(home, ignore_errors=True)
@@ -161,6 +186,10 @@ def main(argv: list[str] | None = None) -> int:
               "model": args.model, "model_url": args.model_url, "context": args.context,
               "cases_digest": digest(*(f"{case.id}\n{case.task}\n{case.must}\n{case.must_not}" for case in cases)),
               "playbook_digest": digest(*playbook, rules), "engine_digest": engine_digest(), "runs": runs}
+    if lessons:
+        result.update(lessons=[name for name, _body in lessons], lessons_digest=digest(*(text for lesson in lessons for text in lesson)), coached=coached, verdict=verdict(runs, coached))
+        found = result["verdict"]
+        print(found["why"] if "why" in found else f"{'KEEP' if found['keep'] else 'DROP'} the lessons: {found['gain']:+.3f} on average.")
     safe = "".join(letter if letter.isalnum() or letter in "-_" else "-" for letter in args.label)[:40]
     out = Path(args.out) / f"casebench-{safe}-{datetime.now().strftime('%Y%m%d-%H%M%S')}.json"
     out.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")

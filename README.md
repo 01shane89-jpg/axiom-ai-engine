@@ -515,7 +515,8 @@ under `people`), then stop sharing in Tailscale.
 - **Coaching.** `python -m axiom_ai_engine.casebench` runs a folder of cases against one playbook and
   scores the plain checks only. `--review` writes the cases and answers out for coaches, without the right
   answers. Keep the cases that decide whether coaching worked in a `sealed` folder inside the tests folder:
-  `--sealed` saves only totals for them, and the room refuses their text. What Claude or ChatGPT writes may
+  `--sealed` saves only totals for them, and the room refuses their text. `--lesson` runs the cases without
+  and with a lesson and says whether to keep it: every run with it has to beat every run without. What Claude or ChatGPT writes may
   become an instruction if you approve it, but never training data for a model: their terms rule that out.
 - **Proving a skill.** `python -m axiom_ai_engine.codebench` can hand her a skill, a lesson or a plain past
   fix with every coding task (`--skill`, `--lesson`, `--example`), and each result records the program,
