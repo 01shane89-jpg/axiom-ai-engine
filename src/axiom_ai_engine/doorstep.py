@@ -16,6 +16,7 @@ from .people import People
 
 DOOR_PORT = 8791
 COOKIE = "__Host-sam"
+REEL_COOKIE = "__Host-sam-reel"  # opens the reel page's frame (reel.py) and nothing else
 LET_GO = "/starter/let-go"
 STARTER = "SamStarter"
 HEADERS = {
@@ -64,9 +65,9 @@ def own_page(people: People, headers: Message, kind: str = "application/json") -
         raise DoorError(403, "Wrong page.")
 
 
-def session_token(headers: Message) -> str:
+def session_token(headers: Message, cookie: str = COOKIE) -> str:
     try:
-        found = SimpleCookie(one(headers, "Cookie")).get(COOKIE)
+        found = SimpleCookie(one(headers, "Cookie")).get(cookie)
     except CookieError:
         return ""
     return found.value if found else ""

@@ -28,6 +28,9 @@ The owner can also use the room with outside models (room.py) from the phone: re
 pick who answers and with which model, and send. Switching an outside seat on, sharing the app's own
 notes or code, and deleting a room stay on the computer, and safe mode closes the room here too.
 
+The owner's own website can show a room about one reel in a frame (reel.py), once the owner names that
+site on the computer. The frame has a session that opens those routes only.
+
 Settings, folders, models, safe mode and this list itself have no route here at all.
 """
 
@@ -52,7 +55,8 @@ from .agents import VOICE_RULES, DraftStream, Run, voice_note
 from .avatar import CLIPS, SLOTS
 from .closeup import FILES as CLOSEUP
 from .courses import CourseDesk, courses_line, shown_with
-from .doorstep import COOKIE, DOOR_PORT, HEADERS, DoorError, DoorServer, caller, let_go, one, own_page, session_token
+from . import reel
+from .doorstep import COOKIE, DOOR_PORT, HEADERS, REEL_COOKIE, DoorError, DoorServer, caller, let_go, one, own_page, session_token
 from .gesture_plan import gesture_header
 from .llm import LLMError
 from .people import SESSION_SECONDS, People, PeopleError
@@ -76,6 +80,8 @@ FILES = {
     "/door_talk.js": ("door_talk.js", "text/javascript; charset=utf-8"),
     "/door_face.js": ("door_face.js", "text/javascript; charset=utf-8"),
     "/door_look.js": ("door_look.js", "text/javascript; charset=utf-8"),
+    "/reel.js": ("reel.js", "text/javascript; charset=utf-8"),
+    "/reel.css": ("reel.css", "text/css; charset=utf-8"),
     "/door_room.js": ("door_room.js", "text/javascript; charset=utf-8"),
     "/moves.js": ("moves.js", "text/javascript; charset=utf-8"),
     "/assist_core.js": ("assist_core.js", "text/javascript; charset=utf-8"),
@@ -490,6 +496,7 @@ class Door:
         self.port = port
         self.problem = ""
         self.httpd: DoorServer | None = None
+        self.reel_codes = reel.Codes()
         self._desks: dict[str, MemberDesk] = {}
         self._talking: dict[tuple[str, str], threading.Lock] = {}
         self._lock = threading.Lock()
@@ -548,7 +555,7 @@ class Door:
         return any(desk.answering() for desk in list(self._desks.values()))
 
     def status(self) -> dict[str, Any]:
-        return {"on": self.people.on(), "open": self.httpd is not None, "problem": self.problem, "address": self.people.address(), "port": self.port, "people": self.people.list()}
+        return {"on": self.people.on(), "open": self.httpd is not None, "problem": self.problem, "address": self.people.address(), "site": self.people.site(), "port": self.port, "people": self.people.list()}
 
     # -- desks ----------------------------------------------------------------------------
     def desk(self, person: dict[str, Any]) -> OwnerDesk | MemberDesk:
@@ -638,8 +645,8 @@ def make_door_handler(door: Door) -> type[BaseHTTPRequestHandler]:
                 raise DoorError(413, too_long)
             return length
 
-        def _body(self) -> dict[str, Any]:
-            length = self._length(MAX_BODY, "That message is too long.")
+        def _body(self, most: int = MAX_BODY) -> dict[str, Any]:
+            length = self._length(most, "That message is too long.")
             if not length:
                 return {}
             try:
@@ -661,6 +668,9 @@ def make_door_handler(door: Door) -> type[BaseHTTPRequestHandler]:
             kind = "audio/wav" if HEAR_PATH.match(parts.path) else "application/octet-stream" if DOCUMENT_PATH.match(parts.path) else "application/json"
             if method != "GET":
                 own_page(people, self.headers, kind)
+            if parts.path == "/reel" or parts.path.startswith("/api/reel"):
+                self._reel(person, method, parts.path, parse_qs(parts.query))
+                return
             token = session_token(self.headers)
             signed_in = people.signed_in(person, token)
             if (method, parts.path) == ("GET", "/api/me"):
@@ -705,6 +715,45 @@ def make_door_handler(door: Door) -> type[BaseHTTPRequestHandler]:
                     self._json(self._desk_answer(door.desk(person), name, match.groupdict(), parse_qs(parts.query)))
                     return
             raise DoorError(404, "Not found.")
+
+        def _reel(self, person: dict[str, Any], method: str, path: str, query: dict[str, list[str]]) -> None:
+            """The room for one reel, in a frame on the owner's own website (reel.py)."""
+            site = people.site()
+            if person["role"] != "owner" or not site:
+                raise DoorError(404, "Not found.")
+            if (method, path) == ("GET", "/reel"):
+                page = resources.files("axiom_ai_engine").joinpath("ui", "reel.html").read_text(encoding="utf-8").replace("{{SITE}}", site)
+                self._send(HTTPStatus.OK, page.encode("utf-8"), "text/html; charset=utf-8", more={"Content-Security-Policy": HEADERS["Content-Security-Policy"].replace("frame-ancestors 'none'", f"frame-ancestors {site}")})
+                return
+            if (method, path) == ("POST", reel.LINK):  # from the app's own page, with its full session
+                if not people.signed_in(person, session_token(self.headers)):
+                    raise DoorError(401, "Sign in first.")
+                self._json({"code": door.reel_codes.make(person["id"])})
+                return
+            if (method, path) == ("POST", reel.SIGN_IN):
+                if not door.reel_codes.use(person["id"], self._body().get("code")):
+                    audit.record("door_sign_in_failed", person=person["id"])
+                    raise DoorError(403, "That took too long. Press Connect again.")
+                token = people.open_narrow_session(person["id"], reel.SESSION)
+                audit.record("door_signed_in", person=person["id"], only=reel.SESSION)
+                # In a frame on another site a cookie has to be SameSite=None. Partitioned ties it to that site.
+                self._json({"ok": True}, cookie=f"{REEL_COOKIE}={token}; Path=/; Max-Age={SESSION_SECONDS}; Secure; HttpOnly; SameSite=None; Partitioned")
+                return
+            if not people.signed_in(person, session_token(self.headers, REEL_COOKIE), reel.SESSION):
+                raise DoorError(401, "Connect first.")
+            name, desk = reel.ROUTES.get((method, path)), reel.ReelDesk(door.services)
+            text = (query.get("after") or ["0"])[0]
+            after = int(text) if text.isdecimal() else 0
+            if name == "page":
+                self._json(desk.page((query.get("reel") or [""])[0], after, check=query.get("check") == ["1"]))
+            elif name == "send":
+                self._json(desk.send(self._body(reel.MAX_REEL_BODY), after))
+            elif name == "model":
+                self._json(desk.model(self._body()))
+            elif name == "stop":
+                self._json(desk.stop())
+            else:
+                raise DoorError(404, "Not found.")
 
         def _look(self, data: bytes, kind: str) -> None:
             """A clip or picture. The phone may keep it, but asks (signed in) each time if it still counts."""

@@ -11,6 +11,7 @@ async function doorDo(method, path, body) {
 
 function doorShow(status) {
   if (document.activeElement !== $("door-address")) $("door-address").value = status.address;
+  if (document.activeElement !== $("door-site")) $("door-site").value = status.site;
   $("door-switch").textContent = status.on ? "Turn off" : "Turn on";
   $("door-switch").dataset.on = status.on ? "1" : "";
   $("door-status").textContent = status.problem || (status.on ? `On. Open https://${status.address} on a device signed in to Tailscale.` : "Off. Nothing outside this computer can reach Sam.");
@@ -31,6 +32,7 @@ function doorShow(status) {
 }
 
 $("door-switch").addEventListener("click", () => doorDo("POST", "/api/door", { on: !$("door-switch").dataset.on, address: $("door-address").value }));
+$("door-site-save").addEventListener("click", () => doorDo("POST", "/api/door/site", { site: $("door-site").value }));
 $("door-add").addEventListener("click", async () => {
   if (await doorDo("POST", "/api/door/people", { name: $("door-name").value, login: $("door-login").value, role: $("door-role").value })) { $("door-name").value = ""; $("door-login").value = ""; }
 });

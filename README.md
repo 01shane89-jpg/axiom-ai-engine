@@ -384,6 +384,8 @@ reaches the assistant's own chats or memory.
   (`claude auth login`) and Codex (`codex login`). A sign-in with an API key is refused, because it
   would bill every answer. Both start with their tools off, in an empty folder, and are stopped if they
   start one anyway. They do send the folder's path and your time zone along.
+- Claude is stopped when your plan's limit is used up and it would go on with paid credits. Codex doesn't say
+  when it does that, so if you bought ChatGPT credits it can use them once your plan's limit is reached.
 - Each has at most 40 answers a day here, a look at files counts as one, and the room shows how many tokens of your plan it used.
 - Pick the **model and thinking level** for each one. ChatGPT offers the models Codex lists for your
   sign-in and starts on GPT-6.3 Astra, Medium. Each answer says which model gave it; for ChatGPT that
@@ -422,7 +424,7 @@ to be on with the app open. Nothing is put on the open internet.
 | Your screen, network scans, recordings | no, only at the computer | no | no |
 | Settings, folders, models, who is on the list | no, only at the computer | no | no |
 
-The phone page is a separate, small web server (`door.py`) with 21 routes of its own. The app
+The phone page is a separate, small web server (`door.py`) with 23 routes of its own, and 7 more for a reel's room if you name a website. The app
 window's server can't be reached through it. A member's chats go to the model with no tools at all.
 Everyone's chats are stored on this computer, so its owner could open a member's files there.
 
@@ -454,6 +456,21 @@ full-body clips from Settings > Avatar (up to 12 MB each, without the working-at
 opens it directly. You can read and start rooms, add documents, pick who answers, the model and the thinking
 level, and send. A bar says which companies the room goes to before you press Send. Switching a seat on,
 sharing the app's own notes and code, and deleting a room stay on the computer.
+
+**A reel's room on your own website:** if your site has a page for working on a reel, that page can show a
+small room with Claude and ChatGPT beside the script (`reel.py`). It runs on your own plans, so nothing is
+billed by the answer. Put the site's address under Settings > Phones and other people, and let the site show
+`https://<that name>:8444/reel` in a frame. Your browser loads the frame from this computer over Tailscale;
+the website's server never reaches this computer and never sees a sign-in.
+
+- Press Connect once in each browser. A window of the app's own page opens, where you sign in as usual and
+  press Allow. The frame then has a session that opens reel rooms and nothing else.
+- When you press Send, the page hands over the reel's script and sources as they are at that moment, and they
+  go to the companies named above the message box. The website can't read the answers.
+- Each reel has its own room. Your notes, the development model, your files and other rooms can't go in.
+- Only you can use it. Without an address in Settings there is no such page.
+- The site's page answers `{type: "sam-reel-want"}` from the frame with
+  `{type: "sam-reel", id, title, documents: [{name, text}]}`, checking the frame's origin and naming it in the reply.
 
 **Talking:** press the microphone once and just talk. When you pause, your words go to this computer,
 the answer is spoken, and it listens again until you press End or say "goodbye". Cut in stops an answer.

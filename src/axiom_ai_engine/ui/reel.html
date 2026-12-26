@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en" data-site="{{SITE}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Claude and ChatGPT</title>
+<link rel="stylesheet" href="/door.css">
+<link rel="stylesheet" href="/reel.css">
+</head>
+<body class="room">
+<main id="connect" hidden>
+  <p id="connect-text" hidden></p>
+  <button id="connect-go" class="primary" type="button">Connect</button>
+</main>
+<main id="talk-page" hidden>
+  <section id="messages" class="messages" role="log" aria-label="Messages" tabindex="0"></section>
+  <p id="problem" class="error" role="alert"></p>
+  <form id="ask">
+    <details id="models"><summary id="who"></summary><div id="picks"></div></details>
+    <div class="room-write">
+      <label class="sr-only" for="words">Message</label>
+      <textarea id="words" rows="1" maxlength="8000" placeholder="Ask about this reel"></textarea>
+      <button id="send" class="primary">Send</button>
+      <button id="stop" type="button" hidden>Stop</button>
+    </div>
+  </form>
+</main>
+<script src="/reel.js"></script>
+</body>
+</html>

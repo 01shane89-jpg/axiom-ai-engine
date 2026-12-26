@@ -1633,6 +1633,12 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
         services.audit.record("door_switched", on=body.get("on") is True)
         return services.door.status()
 
+    @route("POST", "/api/door/site")
+    def door_site(body: dict, query: dict) -> Any:
+        services.people.set_site(str(body.get("site") or ""))
+        services.audit.record("door_site", on=bool(services.people.site()))
+        return services.door.status()
+
     @route("POST", "/api/door/people")
     def door_add(body: dict, query: dict) -> Any:
         person, code = services.people.add(body.get("name"), body.get("login"), str(body.get("role") or "member"))
