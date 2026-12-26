@@ -557,6 +557,7 @@
   <div class="room">
     <aside class="room-side" aria-label="Rooms">
       <button id="room-new" class="primary wide" type="button">+ New room</button>
+      <button id="room-plan" class="ghost wide" type="button">Development model</button>
       <ul id="room-list" class="side-list"></ul>
     </aside>
     <section class="room-main" aria-label="Conversation">
@@ -593,6 +594,18 @@
       <p class="hint">Your chats, memory, vault and other files stay out. Notes in the room-notes folder beside Sam's data are shared in every new room; remove any you don't want there.</p>
     </aside>
   </div>
+</dialog>
+
+<dialog id="plan-dialog" class="wide-dialog" aria-labelledby="plan-title">
+  <h2 id="plan-title">Development model</h2>
+  <p class="hint">Everyone in the room works from this text and gets it with each question. They can only propose changes, which you keep or reject in the room. You can also change it here.</p>
+  <label class="sr-only" for="plan-text">Development model</label>
+  <textarea id="plan-text" rows="18" maxlength="20000"></textarea>
+  <p id="plan-error" class="error" role="alert"></p>
+  <div class="room-decide"><button id="plan-save" class="primary" type="button">Save</button><button id="plan-close" class="ghost" type="button">Close</button><span id="plan-said" class="hint" role="status"></span></div>
+  <h3>What you decided</h3>
+  <p id="plan-none" class="hint">Nothing yet.</p>
+  <ul id="plan-decisions" class="plan-decisions"></ul>
 </dialog>
 
 <dialog id="activity-dialog" aria-labelledby="activity-title" class="wide-dialog">

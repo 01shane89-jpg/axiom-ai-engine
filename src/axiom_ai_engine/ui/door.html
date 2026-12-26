@@ -74,6 +74,7 @@
       <ul id="room-shared"></ul>
       <button id="room-add" type="button">Add documents</button>
       <input id="room-files" type="file" multiple hidden>
+      <details id="room-plan" class="room-plan"><summary>Development model</summary><div id="room-plan-text"></div></details>
       <div id="room-models"></div>
     </details>
     <p id="room-error" class="error" role="alert"></p>
@@ -84,6 +85,7 @@
         <select id="room-rounds"></select>
       </div>
       <div class="room-write">
+        <button id="room-attach" type="button" aria-label="Add documents">+</button>
         <textarea id="room-text" rows="1" maxlength="8000" aria-label="Message to the room" placeholder="What should they work out?"></textarea>
         <button id="room-send" class="primary">Send</button>
         <button id="room-stop" type="button" hidden>Stop</button>

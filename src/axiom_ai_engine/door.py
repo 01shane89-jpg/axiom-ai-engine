@@ -105,7 +105,7 @@ def _row(chat: dict[str, Any], working: bool) -> dict[str, Any]:
 
 
 SEAT_KEYS = ("id", "name", "company", "on", "problem", "answers", "limit", "models", "model", "level", "levels")
-MESSAGE_KEYS = ("from", "seat", "at", "text", "error", "cut", "model")
+MESSAGE_KEYS = ("from", "seat", "at", "text", "error", "cut", "model", "opened", "proposals")
 COURSE_EVENTS = ("links", "picture", "choices")
 
 
@@ -195,7 +195,7 @@ class OwnerDesk:
     @staticmethod
     def _room_seats(status: dict[str, Any]) -> dict[str, Any]:
         return {"seats": [{key: seat[key] for key in SEAT_KEYS if key in seat} for seat in status["seats"]], "working": status["working"],
-                "max_rounds": status["max_rounds"], "project": bool(status["project"]["on"])}
+                "max_rounds": status["max_rounds"], "project": bool(status["project"]["on"]), "files": status["files"]["on"]}
 
     def _room_page(self, room: dict[str, Any], after: int = 0) -> dict[str, Any]:
         """Only what is new since the phone last looked, and what is shared by name and size: the
@@ -230,6 +230,14 @@ class OwnerDesk:
         room = self._room()
         room.choose(str(body.get("seat") or ""), str(body.get("model") or ""), str(body.get("level") or ""))
         return self._room_seats(room.status())
+
+    def room_plan(self) -> dict[str, Any]:
+        return self._room().view_plan()
+
+    def room_proposal(self, room_id: str, body: dict[str, Any], after: int) -> dict[str, Any]:
+        if not isinstance(body.get("keep"), bool):
+            raise DoorError(400, "Keep it or reject it.")
+        return self._room_page(self._room().decide(room_id, str(body.get("proposal") or ""), body["keep"], str(body.get("reason") or "")), after)
 
     def room_unshare(self, room_id: str, name: str, after: int) -> dict[str, Any]:
         return self._room_page(self._room().unshare(room_id, name), after)
@@ -583,7 +591,9 @@ ROUTES = [(method, re.compile(f"^{pattern}$"), name) for method, pattern, name i
     ("POST", "/api/rooms", "room_create"),
     ("POST", "/api/rooms/stop", "room_stop"),
     ("POST", "/api/rooms/model", "room_model"),
+    ("GET", "/api/rooms/plan", "room_plan"),
     ("GET", "/api/rooms/(?P<room>m[0-9a-f]{12})", "room_get"),
+    ("POST", "/api/rooms/(?P<room>m[0-9a-f]{12})/proposals", "room_proposal"),
     ("POST", "/api/rooms/(?P<room>m[0-9a-f]{12})/messages", "room_send"),
     ("POST", "/api/rooms/(?P<room>m[0-9a-f]{12})/documents", "room_document"),
     ("POST", "/api/rooms/(?P<room>m[0-9a-f]{12})/unshare", "room_unshare"),
@@ -732,7 +742,7 @@ def make_door_handler(door: Door) -> type[BaseHTTPRequestHandler]:
         def _room_answer(self, person: dict[str, Any], desk: OwnerDesk, name: str, room_id: str, query: dict[str, list[str]]) -> Any:
             text = (query.get("after") or ["0"])[0]
             after = int(text) if text.isdecimal() else 0
-            if name in ("rooms", "room_create", "room_stop"):
+            if name in ("rooms", "room_create", "room_stop", "room_plan"):
                 return getattr(desk, name)()
             if name == "room_get":
                 return desk.room_get(room_id, after)
@@ -748,6 +758,8 @@ def make_door_handler(door: Door) -> type[BaseHTTPRequestHandler]:
             body = self._body()
             if name == "room_model":
                 return desk.room_model(body)
+            if name == "room_proposal":
+                return desk.room_proposal(room_id, body, after)
             if name == "room_unshare":
                 return desk.room_unshare(room_id, str(body.get("name") or ""), after)
             return desk.room_send(room_id, body, after)

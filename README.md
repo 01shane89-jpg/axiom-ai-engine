@@ -352,16 +352,30 @@ ever claims a message was sent when it wasn't, the app adds a correction.
 
 The two speech bubbles in the left rail open a room for working out how to improve the assistant.
 You ask, then each seat you picked answers in turn and reads the others. After one to three rounds
-they stop and wait for you. What they say is a proposal: no seat has any tool, and nothing said there
+they stop and wait for you. What they say is a proposal: no seat can change or run anything, and nothing said there
 reaches the assistant's own chats or memory.
 
 - Claude and ChatGPT are off until you switch each one on in the room. When one answers, **everything
   in that room** goes to its company. A bar at the top says so before you press Send.
-- Only the room can leave: what you type, what you share, and what was said. In the room the assistant
-  reads nothing else, so she can't pass on your chats, memory, vault or files. Notes in the
+- **They can open files** while they answer: your `room-notes` and `build-documents` folders in the data
+  folder, the test scores, and this app's own code. A seat asks by name, line range or search word, and
+  the app looks it up in that fixed list, at most twice an answer. Nothing else can be opened: no private chats,
+  settings, folders or keys. Each answer shows what was opened. What Claude or ChatGPT opens goes to its
+  company. The switch is in the room, and it is on until you turn it off. Put write-ups of what was built,
+  tested and measured in `build-documents` (`.md` or `.txt`), so they don't propose it again.
+- **They work from one development model.** Everyone gets its current text with each question. They can only
+  propose a change, which shows as a card with **Keep** and **Reject** (on the phone too). Nothing changes
+  until you press Keep, and your reason is there for them to read next time. **Development model** in the
+  room lets you read and edit it. To start from a file, put `room-plan.md` in the data folder before the
+  first change.
+- **They can read their earlier rooms**, so they can check what was already said. Turn "They can open
+  files" off before you ask if they should answer without seeing other rooms.
+- Only the room and those files can leave: what you type, what you share, what was said and what was
+  opened. In the room the assistant reads nothing else, so she can't pass on your chats, memory or vault. Notes in the
   `room-notes` folder in the data folder are shared in every new room, and you can remove any of them
   there. You can also share test scores (never the tests), and the app's own code.
 - **Add documents** takes PDF, Word, text, CSV and code files, or drop them on the room or paste them.
+  On the phone, tap **+** or paste. Text too long for a message goes in as a document.
   Only the text is kept, in that room, and it is checked like everything else. The assistant's model is
   small: each document says how much of it she can take in. Claude and ChatGPT get all of it.
 - Text that looks like a key is refused, and so is text from your tests folder. Tests kept somewhere
@@ -370,7 +384,7 @@ reaches the assistant's own chats or memory.
   (`claude auth login`) and Codex (`codex login`). A sign-in with an API key is refused, because it
   would bill every answer. Both start with their tools off, in an empty folder, and are stopped if they
   start one anyway. They do send the folder's path and your time zone along.
-- Each has at most 40 answers a day here, and the room shows how many tokens of your plan it used.
+- Each has at most 40 answers a day here, a look at files counts as one, and the room shows how many tokens of your plan it used.
 - Pick the **model and thinking level** for each one. ChatGPT offers the models Codex lists for your
   sign-in and starts on GPT-6.3 Astra, Medium. Each answer says which model gave it; for ChatGPT that
   is the one asked for, because Codex doesn't report it. Deeper thinking uses your plan up faster.
@@ -380,6 +394,11 @@ reaches the assistant's own chats or memory.
   Claude. A copy of each room (what was said, and only the names of what you shared) goes in its `rooms`
   folder. It is on once that folder is set. A switch in the room turns it off and deletes the copies.
   The app never reads that folder back, and nothing in a copy counts as your approval.
+- **Your Claude project can ask the room**, once you switch on "It can ask questions here". It puts a file
+  `<name>.json` with `{"text": "..."}` in a `questions` folder beside `rooms` (`"seats"` and `"room"` are
+  optional). The question gets a room of its own, marked Project, and one answer from each. What became of
+  it is in `questions/done`. At most 6 a day, never in safe mode, and never while someone is being answered.
+  It can't keep a proposal, add to your rooms or speak for you.
 - Both companies' terms forbid using their answers to train another model, so don't train on a room.
 - Safe mode closes the room. Other people can't open it. You can from [your phone](#on-your-phone-and-for-people-you-trust-off-by-default).
 

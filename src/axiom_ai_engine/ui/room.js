@@ -48,13 +48,13 @@ function drawRoomSeats() {
       }) });
       box.append(el("label", { class: "choice" }, toggle, el("strong", { text: seat.name })));
       box.append(el("p", { class: "hint", text: `${seat.note} When on, everything in the room goes to ${seat.company} each time it answers.` }));
-      box.append(el("p", { class: "hint", text: `Today: ${seat.answers} of ${seat.limit} answers, ${seat.tokens.toLocaleString()} tokens of your plan. Stronger models and deeper thinking use it up faster.` }), ...roomModel(seat));
+      box.append(el("p", { class: "hint", text: `Today: ${seat.answers} of ${seat.limit} answers and file lookups, ${seat.tokens.toLocaleString()} tokens of your plan. Stronger models and deeper thinking use it up faster.` }), ...roomModel(seat));
     } else {
       box.append(el("strong", { text: seat.name }), el("p", { class: "hint", text: seat.note }));
     }
     if (seat.problem) box.append(el("p", { class: "room-problem", text: seat.problem }));
     return box;
-  }), ...drawRoomProject());
+  }), ...drawRoomFiles(), ...drawRoomProject());
   const busy = Boolean(room.status?.working);
   $("room-who").replaceChildren(el("legend", { class: "sr-only", text: "Who answers" }), ...roomSeats().map((seat) => {
     const pick = el("input", { type: "checkbox", value: seat.id, checked: roomCan(seat) && !room.skip.has(seat.id), disabled: !roomCan(seat) || busy,
@@ -64,17 +64,34 @@ function drawRoomSeats() {
   drawRoomLeaves();
 }
 
-// The owner's Claude project isn't a seat: it never answers here, it can only read a copy.
+// What they may look up by themselves. The app opens it for them, from the list below "Share".
+function drawRoomFiles() {
+  const files = room.status?.files;
+  if (!files) return [];
+  const toggle = el("input", { type: "checkbox", checked: files.on, onchange: () => roomDo(async () => {
+    try { room.status = await api("POST", "/api/room/seat", { seat: files.id, on: toggle.checked }); } finally { drawRoom(); }
+  }) });
+  return [el("div", { class: "room-seat", "data-seat": files.id },
+    el("label", { class: "choice" }, toggle, el("strong", { text: "They can open files" })),
+    el("p", { class: "hint", text: "The development model, your notes and build documents for this room, the test scores, what was said in every room here, and this app's own code. Nothing else: no chats with Sam, settings, folders or keys. Each answer shows what was opened. What Claude or ChatGPT opens goes to its company." }))];
+}
+
+// The owner's Claude project isn't a seat: it never answers here. It can read a copy, and ask when that is on.
 function drawRoomProject() {
   const project = room.status?.project;
   if (!project?.available) return [];
   const toggle = el("input", { type: "checkbox", checked: project.on, onchange: () => roomDo(async () => {
     try { room.status = await api("POST", "/api/room/seat", { seat: project.id, on: toggle.checked }); } finally { drawRoom(); }
   }) });
+  const asks = el("input", { type: "checkbox", checked: project.ask.on, disabled: !project.on, onchange: () => roomDo(async () => {
+    try { room.status = await api("POST", "/api/room/seat", { seat: project.ask.id, on: asks.checked }); } finally { drawRoom(); }
+  }) });
   return [el("div", { class: "room-seat", "data-seat": project.id },
     el("label", { class: "choice" }, toggle, el("strong", { text: "Your Claude project can read this" })),
     el("p", { class: "hint", text: "Keeps a copy of every room in your answers folder, so you don't have to paste anything into the project. What it reads goes to Anthropic. Switching this off deletes the copies." }),
-    project.problem ? el("p", { class: "room-problem", text: project.problem }) : null)];
+    project.problem ? el("p", { class: "room-problem", text: project.problem }) : null,
+    el("label", { class: "choice" }, asks, el("strong", { text: "It can ask questions here" })),
+    el("p", { class: "hint", text: `Each question gets a room of its own, marked Project, and one answer from everyone who is switched on. At most ${project.ask.limit} a day (${project.ask.today} today), and each answer counts toward the limits above. It can't keep a proposal or speak for you.` }))];
 }
 
 function drawRoomLeaves() {
@@ -82,7 +99,7 @@ function drawRoomLeaves() {
   const line = $("room-leaves");
   const project = Boolean(room.status?.project?.on);
   line.classList.toggle("out", out.length > 0 || project);
-  line.textContent = out.length ? `Leaves this computer: when you press Send, everything in this room goes to ${out.map((seat) => seat.company).join(" and ")}.${project ? " Your Claude project can read it too." : ""}`
+  line.textContent = out.length ? `Leaves this computer: when you press Send, everything in this room${room.status?.files?.on ? ", the development model and any file they open" : ""} goes to ${out.map((seat) => seat.company).join(" and ")}.${project ? " Your Claude project can read it too." : ""}`
     : project ? "Your Claude project can read every room. Nothing here goes to another company right now."
     : "Nothing here goes to an outside company right now.";
 }
@@ -96,7 +113,7 @@ function roomReads(item) {
 
 function drawRoomShared() {
   const shared = room.open?.shared || [];
-  $("room-docs-hint").textContent = shared.length ? "Everyone here can read:" : "No documents or notes yet. They see only what is written in this room.";
+  $("room-docs-hint").textContent = shared.length ? "Everyone here can read:" : `No documents or notes yet. They see what is written in this room${room.status?.files?.on ? " and the files they open" : ""}.`;
   $("room-shared").hidden = !shared.length && !room.adding.length;
   $("room-shared").replaceChildren(...shared.map((item) => el("li", {}, el("span", { class: "attach-name", text: item.name.replace(/^(documents|notes|code)\//, ""), title: item.name }),
     el("span", { class: "attach-status", text: `${roomSize(item.text.length)}. ${roomReads(item)}.` }),
@@ -111,21 +128,50 @@ function drawRoomShared() {
   $("room-share").disabled = !left.length;
 }
 
+// Who speaks: a letter, the name and a color, so it never hangs on the color alone.
+const roomBadge = (name) => el("span", { class: "room-badge", "aria-hidden": "true", text: name === "ChatGPT" ? "G" : name.slice(0, 1).toUpperCase() });
+
+// A change someone proposed to the development model. Only these two buttons can decide it.
+function roomProposal(item, typed = "") {
+  const card = el("section", { class: "room-proposal", "data-state": item.state, "aria-label": `Proposed change: ${item.title}` },
+    el("p", {}, el("strong", { text: `Proposed change: ${item.title}` })),
+    el("p", { class: "hint", text: `Section: ${item.section}` }),
+    item.old ? el("pre", { class: "old", text: `Old: ${item.old}` }) : null, el("pre", { class: "new", text: `${item.old ? "New" : "Add"}: ${item.new}` }),
+    el("p", { text: `Why: ${item.why}` }));
+  if (item.state === "kept" || item.state === "rejected") {
+    card.append(el("p", { class: "hint", text: item.state === "kept" ? "You kept this. It is in the development model." : "You rejected this. They can see that you did." }));
+    return card;
+  }
+  const reason = el("input", { type: "text", maxlength: "500", placeholder: "Reason (optional, they will read it)", "aria-label": "Reason", "data-proposal": item.id });
+  reason.value = typed;
+  const decide = (keep) => roomDo(async () => { room.open = await api("POST", `/api/room/${room.open.id}/proposal`, { proposal: item.id, keep, reason: reason.value }); drawRoom(); });
+  if (item.problem) card.append(el("p", { class: "room-problem", text: `It can't be added as written: ${item.problem}` }));
+  card.append(reason, el("div", { class: "room-decide" }, item.problem ? null : el("button", { class: "primary", type: "button", text: "Keep", onclick: () => decide(true) }),
+    el("button", { class: "ghost", type: "button", text: "Reject", onclick: () => decide(false) })));
+  return card;
+}
+
 function drawRoomMessages() {
   const box = $("room-messages");
   const near = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+  // A half-written reason survives the redraw while others are still answering.
+  const typed = new Map([...box.querySelectorAll("input[data-proposal]")].map((input) => [input.dataset.proposal, input.value]));
+  const focused = document.activeElement?.dataset?.proposal;
   const rows = (room.open?.messages || []).map((message) => el("article", { class: `room-msg${message.seat ? "" : " mine"}${message.error ? " failed" : ""}`, "data-seat": message.seat || "owner" },
-    el("div", { class: "room-by" }, el("strong", { text: message.seat ? message.from : "You" }), el("span", { class: "hint", text: [new Date(message.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }), message.model].filter(Boolean).join(" · ") })),
+    el("div", { class: "room-by" }, roomBadge(message.seat ? message.from : "You"), el("strong", { text: message.seat ? message.from : "You" }), el("span", { class: "hint", text: [new Date(message.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }), message.model].filter(Boolean).join(" · ") })),
     message.error ? el("p", { class: "room-problem", text: message.text }) : renderText(message.text),
+    ...(message.proposals || []).map((item) => roomProposal(item, typed.get(item.id))),
+    message.opened?.length ? el("p", { class: "hint", text: `Opened: ${message.opened.join("; ")}` }) : null,
     message.cut ? el("p", { class: "hint", text: `${message.from} could only take in part of the room. The newest messages came first.` }) : null));
   const working = room.status?.working;
   if (working && working.room === room.open?.id) {
     const seat = roomSeats().find((item) => item.id === working.seat);
-    rows.push(el("p", { class: "room-busy", role: "status", text: `${seat?.name || "Someone"} is answering…` }));
+    rows.push(el("p", { class: "room-busy", role: "status", "data-seat": working.seat }, roomBadge(seat?.name || "?"), `${seat?.name || "Someone"} is answering…`));
   }
   if (!rows.length) rows.push(el("div", { class: "empty" }, el("h2", { text: "What should they work out?" }),
     el("p", { text: "Ask about making Sam better. Each one answers in turn and reads the others. What they say is a proposal: nothing here can change Sam, and nothing here is saved to her memory." })));
   box.replaceChildren(...rows);
+  if (focused) box.querySelector(`input[data-proposal="${focused}"]`)?.focus();
   if (near) box.scrollTop = box.scrollHeight;
 }
 
@@ -140,7 +186,7 @@ function drawRoom() {
 async function openRoom(id) {
   const got = await api("GET", `/api/room/progress?id=${id}`);
   room.open = got.room;
-  room.status = { seats: got.seats, working: got.working, project: got.project };
+  room.status = { seats: got.seats, working: got.working, project: got.project, files: got.files };
   drawRoom();
   $("room-messages").scrollTop = $("room-messages").scrollHeight;
   followRoom();
@@ -156,7 +202,7 @@ function followRoom() {
       const got = await api("GET", `/api/room/progress?id=${id}`);
       if (room.open.id !== id) return;
       room.open = got.room;
-      room.status = { seats: got.seats, working: got.working, project: got.project };
+      room.status = { seats: got.seats, working: got.working, project: got.project, files: got.files };
       drawRoom();
     } catch (error) { roomError(error.message); }
     followRoom();
@@ -191,7 +237,7 @@ async function addDocuments(files) {
 
 async function loadRooms() {
   const got = await api("GET", "/api/room");
-  room.status = { seats: got.seats, working: got.working, project: got.project };
+  room.status = { seats: got.seats, working: got.working, project: got.project, files: got.files };
   room.rooms = got.rooms;
   room.shareable = got.shareable;
 }
@@ -214,6 +260,26 @@ $("open-room").addEventListener("click", async () => {
   });
 });
 $("room-close").addEventListener("click", () => $("room-dialog").close());
+
+// The development model: read it, change it yourself, and see what you decided before.
+let planVersion = "";
+function drawPlan(plan) {
+  planVersion = plan.version;
+  $("plan-text").value = plan.text;
+  $("plan-decisions").replaceChildren(...plan.decisions.map((item) => el("li", {}, el("strong", { text: `${item.state === "kept" ? "Kept" : "Rejected"}: ${item.title}` }),
+    el("p", { class: "hint", text: `${new Date(item.at).toLocaleDateString()}, proposed by ${item.proposed_by}${item.reason ? `. Your reason: ${item.reason}` : ""}` }))));
+  $("plan-none").hidden = plan.decisions.length > 0;
+}
+async function planDo(work, said = "") {
+  $("plan-error").textContent = ""; $("plan-said").textContent = "";
+  try { await work(); $("plan-said").textContent = said; } catch (error) { $("plan-error").textContent = error.message; }
+}
+$("room-plan").addEventListener("click", () => {
+  $("plan-dialog").showModal();
+  planDo(async () => drawPlan(await api("GET", "/api/room/plan")));
+});
+$("plan-save").addEventListener("click", () => planDo(async () => drawPlan(await api("POST", "/api/room/plan", { text: $("plan-text").value, version: planVersion })), "Saved."));
+$("plan-close").addEventListener("click", () => $("plan-dialog").close());
 $("room-new").addEventListener("click", () => roomDo(newRoom));
 $("room-stop").addEventListener("click", () => roomDo(() => api("POST", "/api/room/stop", {})));
 $("room-share").addEventListener("click", () => roomDo(async () => {
@@ -233,12 +299,19 @@ $("room-copy").addEventListener("click", () => roomDo(async () => {
 }));
 $("room-doc").addEventListener("click", () => $("room-doc-input").click());
 $("room-doc-input").addEventListener("change", (event) => { addDocuments([...event.target.files]); event.target.value = ""; });
+const pastedName = (shared) => {
+  let number = 1;
+  while (shared.some((item) => item.name === `documents/Pasted text ${number}.txt`)) number += 1;
+  return `Pasted text ${number}.txt`;
+};
 // Text copied from Word also carries a picture of itself: text wins.
 $("room-input").addEventListener("paste", (event) => {
-  const files = event.clipboardData?.files;
-  if (!files?.length || event.clipboardData.types.includes("text/plain")) return;
+  const files = event.clipboardData?.files, text = event.clipboardData?.getData("text/plain") || "", box = event.target;
+  if (!text && files?.length) { event.preventDefault(); addDocuments([...files]); return; }
+  // The box would cut a whole document off without a word, so it goes in as one.
+  if (text.length + box.value.length - (box.selectionEnd - box.selectionStart) <= box.maxLength) return;
   event.preventDefault();
-  addDocuments([...files]);
+  addDocuments([new File([text], pastedName(room.open?.shared || []), { type: "text/plain" })]);
 });
 // The chat behind refuses drops while a dialog is open (attach.js), so these stop here.
 const roomFiles = (event) => event.dataTransfer?.types.includes("Files");
