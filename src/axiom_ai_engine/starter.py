@@ -42,6 +42,7 @@ OPENING_SECONDS = 120.0  # how long the app may take to open its own door
 MAX_LOG = 64 * 1024
 FILES = {
     "/": ("starter.html", "text/html; charset=utf-8"),
+    "/reel": ("starter.html", "text/html; charset=utf-8"),  # "Open Sam" on the website; no site may frame it
     "/starter.js": ("starter.js", "text/javascript; charset=utf-8"),
     "/door.css": ("door.css", "text/css; charset=utf-8"),
     "/avatar.js": ("avatar.js", "text/javascript; charset=utf-8"),

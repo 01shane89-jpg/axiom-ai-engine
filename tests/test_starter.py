@@ -118,6 +118,12 @@ def test_it_has_no_other_route(hall):
         assert hall.call("GET", path, login="stranger@example.com")[0] == 403
 
 
+def test_open_sam_on_the_website_shows_the_page_that_opens_it(hall):
+    """It used to show a bare error, with nothing to press."""
+    assert hall.call("GET", "/reel") == (200, hall.call("GET", "/")[1])
+    assert b"starter.js" in hall.call("GET", "/reel")[1] and hall.opened == []  # asking for the page opens nothing
+
+
 def test_a_phone_cannot_send_it_away(hall):
     assert hall.call("POST", LET_GO, X_Sam="let-go")[0] == 403
     assert hall.call("POST", LET_GO, X_Sam="let-go", Host=f"127.0.0.1:{hall.port}")[0] == 403  # Tailscale names a person

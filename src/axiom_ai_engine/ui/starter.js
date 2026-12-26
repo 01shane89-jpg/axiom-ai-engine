@@ -14,6 +14,8 @@ function say(title, text, button = "") {
 
 // The part after # names what to open (#room), so it is kept.
 const goOn = () => (location.search ? location.replace(`/${location.hash}`) : location.reload());
+// From the website's reel page this is a tab of its own, and the chat is back in the other one.
+const opened = () => (location.pathname === "/reel" ? say(`${assistant} is open`, "Go back to the reel and press Retry.") : goOn());
 const pause = (ms) => new Promise((done) => setTimeout(done, ms));
 const seen = () => new Promise((done) => {
   // Browsers load pages ahead of time. Only a page someone is looking at may open the app.
@@ -30,7 +32,7 @@ async function appAnswers() {
 async function openApp() {
   if (working) return;
   working = true;
-  say(`Opening ${assistant}`, "This takes a few seconds. The chat opens here by itself.");
+  say(`Opening ${assistant}`, location.pathname === "/reel" ? "This takes a few seconds." : "This takes a few seconds. The chat opens here by itself.");
   try {
     const response = await fetch("/api/open", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
     // While the app takes over there is no answer, or a 502 or 503: keep looking.
@@ -40,7 +42,7 @@ async function openApp() {
     }
     for (const until = Date.now() + GIVE_UP_MS; Date.now() < until;) {
       await pause(1500);
-      if (await appAnswers()) { goOn(); return; }
+      if (await appAnswers()) { opened(); return; }
     }
     say(`${assistant} didn't open`, "Look at the computer, or try again.", "Try again");
   } catch (error) {
