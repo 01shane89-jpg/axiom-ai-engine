@@ -5,7 +5,7 @@
 
 (() => {
   const $ = (id) => document.getElementById(id);
-  const SITE = document.documentElement.dataset.site, CHECK_MS = 2000, HAND_OVER_MS = 5000, MOST_MISSES = 20;
+  const SITE = document.documentElement.dataset.site, CHECK_MS = 2000, HAND_OVER_MS = 10000, ASK_AGAIN_MS = 500, MOST_MISSES = 20;
   const state = { reel: null, seats: [], messages: [], answering: "", busy: false, skip: new Set(), waiting: [], timer: 0, popup: null };
 
   function el(tag, props = {}, ...children) {
@@ -28,14 +28,19 @@
   }
 
   // ---- the page around this one --------------------------------------------------------------
+  const want = () => window.parent.postMessage({ type: "sam-reel-want" }, SITE);
+  // This page can be ready before the site's own script is listening, so it asks until it is heard.
   function handOver() {
     return new Promise((done, fail) => {
-      const timer = setTimeout(() => { state.waiting = state.waiting.filter((item) => item !== take); fail(new Error("The reel page didn't hand over the script. Reload it and try again.")); }, HAND_OVER_MS);
-      const take = (reel) => { clearTimeout(timer); done(reel); };
+      const again = setInterval(want, ASK_AGAIN_MS);
+      const timer = setTimeout(() => { clearInterval(again); state.waiting = state.waiting.filter((item) => item !== take); fail(new Error("The reel page didn't hand over the script. Reload it and try again.")); }, HAND_OVER_MS);
+      const take = (reel) => { clearTimeout(timer); clearInterval(again); done(reel); };
       state.waiting.push(take);
-      window.parent.postMessage({ type: "sam-reel-want" }, SITE);
+      want();
     });
   }
+  // The site starts its "not reachable" clock when this frame has loaded, so it hears once more after that.
+  window.addEventListener("load", () => setTimeout(want, 3 * ASK_AGAIN_MS));
 
   window.addEventListener("message", (event) => {
     const data = event.data || {};
