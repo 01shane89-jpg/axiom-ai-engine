@@ -15,8 +15,11 @@ class LLMError(RuntimeError):
     pass
 
 
+SAMPLING_KEYS = ("top_p", "top_k", "min_p", "presence_penalty")
+
+
 class ChatClient:
-    def __init__(self, base_url: str, model: str = "local", *, temperature: float = 0.3, max_tokens: int = 2048, timeout: float = 600, thinking: bool = False, api_key: str = "", remote: bool = False) -> None:
+    def __init__(self, base_url: str, model: str = "local", *, temperature: float = 0.3, max_tokens: int = 2048, timeout: float = 600, thinking: bool = False, api_key: str = "", remote: bool = False, sampling: dict[str, float] | None = None) -> None:
         from .remote import is_remote_model_url
 
         parts = urlsplit(base_url)
@@ -33,6 +36,9 @@ class ChatClient:
         # Reasoning models (Qwen3 and later) think before answering. Off by default: the
         # thinking counts against the answer length and can use all of it.
         self.thinking = thinking
+        # Extra sampler settings sent with every request (top_p, top_k, min_p, presence_penalty).
+        # Empty = the model server's own defaults, as before.
+        self.sampling = {name: value for name, value in (sampling or {}).items() if name in SAMPLING_KEYS and value is not None}
         # The server's own window per request, when known (another computer can serve a bigger one
         # than this computer's setting). 0 = use the context_size setting.
         self.context_size = 0
@@ -92,6 +98,7 @@ class ChatClient:
             "max_tokens": max(self.max_tokens, TOOL_CALL_TOKENS) if tools and not no_calls else self.max_tokens,
             "stream": on_text is not None,
             "chat_template_kwargs": {"enable_thinking": self.thinking},
+            **self.sampling,
         }
         if tools:
             body["tools"] = tools
