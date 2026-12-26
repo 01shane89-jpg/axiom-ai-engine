@@ -89,6 +89,12 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # Search the internet by herself when she doesn't know (lookup.py). Off: every search asks
     # first. On: it still asks when the search could carry something private.
     "web_lookup": False,
+    # The owner's own model for the owner's own chats on this computer (a second model from the
+    # library, such as one with fewer refusals). Off by default. Never used in kids' safe mode,
+    # private or recording chats, from the phone page, or for other people: those keep the usual
+    # model. Only while the other computer answers, so this computer's card is free for it.
+    "owner_model_id": "",
+    "owner_model_on": False,
     # How much her face shows the mood of what she says (0 = today's calm face, 1 = full).
     "avatar_face_moods": 0.5,
     # How she rests in full body: "stand" (talks with a gesture) or "sit".
@@ -247,6 +253,9 @@ def validate_settings(value: dict[str, Any]) -> dict[str, Any]:
     if len(result["external_model"]) > 300:
         raise SettingsError("That model name is too long.")
     result["active_model_id"] = str(result["active_model_id"] or "").strip()
+    result["owner_model_id"] = str(result.get("owner_model_id") or "").strip()
+    if len(result["owner_model_id"]) > 300:
+        raise SettingsError("That model id is too long.")
     for key, (low, high) in SETTING_LIMITS.items():
         try:
             number = int(result[key])
@@ -268,7 +277,7 @@ def validate_settings(value: dict[str, Any]) -> dict[str, Any]:
         raise SettingsError("auto_context must be true or false.")
     if not isinstance(result["engine_autostart"], bool):
         raise SettingsError("engine_autostart must be true or false.")
-    for key in ("self_check", "self_improve", "learn_lessons", "remote_frees_gpu", "share_preferences"):
+    for key in ("self_check", "self_improve", "learn_lessons", "remote_frees_gpu", "share_preferences", "owner_model_on"):
         if not isinstance(result[key], bool):
             raise SettingsError(f"{key} must be true or false.")
     try:

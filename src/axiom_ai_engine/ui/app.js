@@ -1150,6 +1150,12 @@ function renderModels() {
     list.append(el("li", {}, el("label", {}, radio, el("span", { text: ` ${model.name} (${status})` })),
       el("button", { class: "icon", type: "button", text: "✕", "aria-label": `Remove model ${model.name}`, onclick: async () => { await api("DELETE", `/api/models/${model.id}`); await refresh(); renderModels(); } })));
   }
+  const owner = $("owner_model_id");
+  owner.replaceChildren(el("option", { value: "", text: "None" }));
+  for (const model of state.data.models.filter((item) => item.status === "ready")) {
+    owner.append(el("option", { value: model.id, text: model.name, selected: model.id === state.data.settings.owner_model_id }));
+  }
+  $("owner_model_on").checked = Boolean(state.data.settings.owner_model_on);
   if (state.data.models.some((model) => model.status === "checking") && $("settings-dialog").open) setTimeout(async () => { await refresh(); renderModels(); }, 2000);
 }
 
@@ -1344,6 +1350,8 @@ async function saveSettings() {
   body.network_scan = $("network_scan").checked;
   body.wireshark = $("wireshark").checked;
   body.web_lookup = $("web_lookup").checked;
+  body.owner_model_id = $("owner_model_id").value;
+  body.owner_model_on = $("owner_model_on").checked && Boolean(body.owner_model_id);
   body.self_check = $("self_check").checked;
   body.self_improve = $("self_improve").checked;
   body.learn_lessons = $("learn_lessons").checked;
