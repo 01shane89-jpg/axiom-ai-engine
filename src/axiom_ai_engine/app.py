@@ -326,6 +326,7 @@ def main(argv: list[str] | None = None) -> int:
         services.brain.stop()
         services.plugins.stop_all()
         services.engine.stop()
+        services.owner_engine.stop()
         services.stt.stop()
         services.tts.voicea.stop()
         services.face.stop()
