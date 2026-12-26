@@ -375,6 +375,7 @@ reaches the assistant's own chats or memory.
   `room-notes` folder in the data folder are shared in every new room, and you can remove any of them
   there. You can also share test scores (never the tests), and the app's own code.
 - **Add documents** takes PDF, Word, text, CSV and code files, or drop them on the room or paste them.
+  On the phone, tap **+** or paste. Text too long for a message goes in as a document.
   Only the text is kept, in that room, and it is checked like everything else. The assistant's model is
   small: each document says how much of it she can take in. Claude and ChatGPT get all of it.
 - Text that looks like a key is refused, and so is text from your tests folder. Tests kept somewhere

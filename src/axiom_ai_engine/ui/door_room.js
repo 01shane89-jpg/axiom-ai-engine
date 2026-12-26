@@ -117,7 +117,7 @@ const DoorRoom = (() => {
     $("room-sum").textContent = room.adding ? `Reading ${room.adding}…` : `${count ? `${count} document${count === 1 ? "" : "s"} shared` : "Add documents"} · Models`;
     $("room-shared").replaceChildren(...room.shared.map((item) => el("li", {}, el("div", { text: file(item) }, el("div", { class: "small", text: `${size(item.chars)}. ${reads(item)}` })),
       el("button", { type: "button", class: "plain", text: "Remove", "aria-label": `Remove ${file(item)}`, onclick: () => act(async () => take(await api("POST", `/api/rooms/${room.id}/unshare?after=${room.messages.length}`, { name: item.name }))) }))));
-    $("room-add").disabled = Boolean(room.adding);
+    $("room-add").disabled = $("room-attach").disabled = Boolean(room.adding);
     drawModels(busy);
     $("room-who").replaceChildren(...room.seats.map((seat) => {
       const box = el("input", { type: "checkbox" });
@@ -202,6 +202,12 @@ const DoorRoom = (() => {
     wrong(problems.join(" "));
   }
 
+  function pastedName() {
+    let number = 1;
+    while (room.shared.some((item) => item.name === `documents/Pasted text ${number}.txt`)) number += 1;
+    return `Pasted text ${number}.txt`;
+  }
+
   function grow() { const box = $("room-text"); box.style.height = "auto"; box.style.height = `${box.scrollHeight + 2}px`; }
 
   return {
@@ -227,6 +233,15 @@ const DoorRoom = (() => {
       $("room-pick").addEventListener("change", (event) => act(() => load(event.target.value)));
       $("room-add").addEventListener("click", () => $("room-files").click());
       $("room-files").addEventListener("change", (event) => { add([...event.target.files]); event.target.value = ""; });
+      $("room-attach").addEventListener("click", () => $("room-files").click());
+      $("room-text").addEventListener("paste", (event) => {
+        const files = event.clipboardData?.files, text = event.clipboardData?.getData("text/plain") || "", box = event.target;
+        if (!text && files?.length) { event.preventDefault(); add([...files]); return; }
+        // The box would cut a whole document off without a word, so it goes in as one.
+        if (text.length + box.value.length - (box.selectionEnd - box.selectionStart) <= box.maxLength) return;
+        event.preventDefault();
+        add([new File([text], pastedName(), { type: "text/plain" })]);
+      });
       $("room-text").addEventListener("input", grow);
       $("room-text").addEventListener("focus", () => { $("room-more").open = false; });
       $("room-text").addEventListener("keydown", (event) => {

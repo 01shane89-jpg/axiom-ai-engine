@@ -299,12 +299,19 @@ $("room-copy").addEventListener("click", () => roomDo(async () => {
 }));
 $("room-doc").addEventListener("click", () => $("room-doc-input").click());
 $("room-doc-input").addEventListener("change", (event) => { addDocuments([...event.target.files]); event.target.value = ""; });
+const pastedName = (shared) => {
+  let number = 1;
+  while (shared.some((item) => item.name === `documents/Pasted text ${number}.txt`)) number += 1;
+  return `Pasted text ${number}.txt`;
+};
 // Text copied from Word also carries a picture of itself: text wins.
 $("room-input").addEventListener("paste", (event) => {
-  const files = event.clipboardData?.files;
-  if (!files?.length || event.clipboardData.types.includes("text/plain")) return;
+  const files = event.clipboardData?.files, text = event.clipboardData?.getData("text/plain") || "", box = event.target;
+  if (!text && files?.length) { event.preventDefault(); addDocuments([...files]); return; }
+  // The box would cut a whole document off without a word, so it goes in as one.
+  if (text.length + box.value.length - (box.selectionEnd - box.selectionStart) <= box.maxLength) return;
   event.preventDefault();
-  addDocuments([...files]);
+  addDocuments([new File([text], pastedName(room.open?.shared || []), { type: "text/plain" })]);
 });
 // The chat behind refuses drops while a dialog is open (attach.js), so these stop here.
 const roomFiles = (event) => event.dataTransfer?.types.includes("Files");
