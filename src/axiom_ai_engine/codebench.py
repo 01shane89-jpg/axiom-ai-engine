@@ -19,6 +19,15 @@ worktrees are deleted afterwards; the repository itself is never changed. Result
 
     python -m axiom_ai_engine.codebench --repo C:\\path\\to\\repo --tasks tasks.json
         --model-url http://192.168.1.50:8080 --key-file <model_key> [--only id,id]
+
+--skill, --lesson and --example each hand her one file with every task, the way a chat does. They
+are what a trial compares: nothing, a plain past fix, and a skill (benchcompare.py reads the
+results). --sealed keeps only pass or fail and the time for each task, so nobody can learn from
+a task that still has to measure something.
+
+Each result carries its setup: digests of this program, the tasks, the rules and what she was
+given, with the memory size and the limits. Two scores mean something side by side only when
+nothing but the thing being tested changed.
 """
 
 from __future__ import annotations
@@ -35,8 +44,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .casebench import digest, engine_digest, read_skill
+
 ALLOWED = re.compile(r"^(node --test( [\w./-]+)*|npm test|git (diff|status)( [\w./ -]*)?)$")
 MAX_OUTPUT = 3000
+SEALED_KEYS = ("id", "passed", "seconds", "steps", "timed_out", "skipped")
 
 
 def git(repo: Path, *args: str, check: bool = True) -> str:
@@ -70,13 +82,24 @@ def prompt(task: dict[str, Any], output: str) -> str:
     )
 
 
+def given(skills: list[str], lessons: list[str], examples: list[str]) -> dict[str, Any]:
+    """What goes with every task: (name, text) pairs for a chat's own skill and lesson slots, and past fixes."""
+    return {"skills": [read_skill(path) for path in skills], "lessons": [read_skill(path) for path in lessons],
+            "examples": [Path(path).read_text(encoding="utf-8").strip() for path in examples]}
+
+
+def example_note(examples: list[str]) -> str:
+    return "".join(f"\n\n(A bug that was fixed earlier, as an example. It is not this bug:)\n{text}" for text in examples)
+
+
 def approver(request: Any) -> str:
     return "allow" if ALLOWED.match(str(getattr(request, "command", "")).strip()) else "deny"
 
 
-def attempt(task: dict[str, Any], repo: Path, make_team: Any, max_seconds: int) -> dict[str, Any]:
+def attempt(task: dict[str, Any], repo: Path, make_team: Any, max_seconds: int, extra: dict[str, Any] | None = None) -> dict[str, Any]:
     from .agents import Run, run_turn
 
+    extra = extra or given([], [], [])
     base = Path(tempfile.mkdtemp(prefix=f"bench-{task['id']}-"))
     tree = base / "repo"
     record: dict[str, Any] = {"id": task["id"], "fix": task["fix"], "test": task["test"]}
@@ -91,7 +114,8 @@ def attempt(task: dict[str, Any], repo: Path, make_team: Any, max_seconds: int) 
         run = Run("bench")
         run.request_approval = lambda request, agent: approver(request)  # type: ignore[method-assign]
         started = time.monotonic()
-        worker = threading.Thread(target=run_turn, args=(team, run, [], prompt(task, output), lambda finished, history: None), daemon=True)
+        worker = threading.Thread(target=run_turn, args=(team, run, [], prompt(task, output) + example_note(extra["examples"]), lambda finished, history: None),
+                                  kwargs={"skills": extra["skills"], "lessons": extra["lessons"]}, daemon=True)
         worker.start()
         while worker.is_alive():
             if time.monotonic() - started > max_seconds:
@@ -139,6 +163,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-steps", type=int, default=30)
     parser.add_argument("--context", type=int, default=16384)
     parser.add_argument("--rules", default="", help="Optional file of extra instructions (a playbook) to add.")
+    parser.add_argument("--skill", action="append", default=[], help="A SKILL.md to give her with every task.")
+    parser.add_argument("--lesson", action="append", default=[], help="A lesson's SKILL.md to give her with every task.")
+    parser.add_argument("--example", action="append", default=[], help="A past fix, as plain text, to give her with every task.")
+    parser.add_argument("--label", default="", help="A name for this side of a comparison.")
+    parser.add_argument("--sealed", action="store_true", help="Keep only pass or fail and the time for each task.")
     parser.add_argument("--out", default=".")
     args = parser.parse_args(argv)
 
@@ -148,6 +177,7 @@ def main(argv: list[str] | None = None) -> int:
 
     repo = Path(args.repo).resolve()
     tasks = json.loads(Path(args.tasks).read_text(encoding="utf-8"))
+    extra = given(args.skill, args.lesson, args.example)
     if args.only:
         wanted = set(args.only.split(","))
         tasks = [task for task in tasks if task["id"] in wanted]
@@ -174,16 +204,23 @@ def main(argv: list[str] | None = None) -> int:
     try:
         for task in tasks:
             print(f"{task['id']}: working…", flush=True)
-            record = attempt(task, repo, make_team, args.max_seconds)
-            print(f"{task['id']}: {'PASS' if record.get('passed') else 'fail'} {record.get('seconds', '')}s {record.get('steps', '')} steps {record.get('error') or record.get('why') or ''}", flush=True)
-            results.append(record)
+            record = attempt(task, repo, make_team, args.max_seconds, extra)
+            print(f"{task['id']}: {'PASS' if record.get('passed') else 'fail'} {record.get('seconds', '')}s {record.get('steps', '')} steps {'' if args.sealed else record.get('error') or record.get('why') or ''}", flush=True)
+            results.append({key: record[key] for key in SEALED_KEYS if key in record} if args.sealed else record)
     finally:
         services.remote.stop()
         shutil.rmtree(home, ignore_errors=True)
     scored = [record for record in results if "passed" in record]
     summary = {"time": datetime.now(timezone.utc).isoformat(timespec="seconds"), "model_url": args.model_url, "model": args.model,
-               "rules": bool(rules), "tasks": len(scored), "passed": sum(1 for record in scored if record["passed"]),
-               "results": results}
+               "label": args.label, "sealed": args.sealed, "rules": bool(rules),
+               "setup": {"engine": engine_digest(), "tasks": digest(*(json.dumps(task, sort_keys=True) for task in tasks)),
+                         "rules": digest(rules) if rules else "", "context": args.context, "max_seconds": args.max_seconds,
+                         "max_steps": args.max_steps, "temperature": settings["temperature"], "max_output_tokens": settings["max_output_tokens"]},
+               "given": {"skills": [{"name": name, "digest": digest(text)} for name, text in extra["skills"]],
+                         "lessons": [{"name": name, "digest": digest(text)} for name, text in extra["lessons"]],
+                         "examples": [digest(text) for text in extra["examples"]]},
+               "tasks": len(scored), "passed": sum(1 for record in scored if record["passed"]),
+               "errors": len(results) - len(scored) - sum(1 for record in results if record.get("skipped")), "results": results}
     out = Path(args.out) / f"codebench-{datetime.now().strftime('%Y%m%d-%H%M%S')}.json"
     out.write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
     print(f"Passed {summary['passed']} of {summary['tasks']}. Saved {out}")

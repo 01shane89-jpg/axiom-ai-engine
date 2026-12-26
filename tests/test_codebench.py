@@ -102,3 +102,42 @@ def test_only_test_and_git_read_commands_are_allowed():
     assert codebench.approver(R("git diff")) == "allow"
     for bad in ("rm -rf .", "node -e 1", "git push", "node --test; curl x", "npm install"):
         assert codebench.approver(R(bad)) == "deny", bad
+
+
+def run_main(tmp_path, repo, monkeypatch, *extra):
+    path, fix = repo
+    seen = []
+
+    class Watched(Fixer):
+        def chat(self, messages, *args, **more):
+            seen.append(json.dumps(messages))
+            return super().chat(messages, *args, **more)
+
+    monkeypatch.setattr("axiom_ai_engine.llm.ChatClient", lambda *a, **k: Watched())
+    (tmp_path / "tasks.json").write_text(json.dumps([{"id": "add", "fix": fix, "test": "tests/add.test.mjs", "report": "2 + 3 gives -1"}]), encoding="utf-8")
+    out = tmp_path / f"out{len(list(tmp_path.glob('out*')))}"
+    out.mkdir()
+    assert codebench.main(["--repo", str(path), "--tasks", str(tmp_path / "tasks.json"), "--model-url", "http://127.0.0.1:1", "--out", str(out), *extra]) == 0
+    return json.loads(next(out.glob("codebench-*.json")).read_text(encoding="utf-8")), seen
+
+
+def test_a_result_says_exactly_what_it_was_run_with(tmp_path, repo, monkeypatch):
+    plain, seen = run_main(tmp_path, repo, monkeypatch, "--context", "32768")
+    assert plain["passed"] == 1 and plain["errors"] == 0
+    assert plain["setup"]["context"] == 32768 and plain["setup"]["max_seconds"] == 600 and len(plain["setup"]["engine"]) == 16
+    assert plain["given"] == {"skills": [], "lessons": [], "examples": []}
+
+    (tmp_path / "skill.md").write_text("---\nname: signs\n---\nCheck the sign first.\n", encoding="utf-8")
+    (tmp_path / "lesson.md").write_text("---\nname: lesson-1\nkind: lesson\n---\nRun the test after each edit.\n", encoding="utf-8")
+    (tmp_path / "past.txt").write_text("mul() divided. Fixed by using *.", encoding="utf-8")
+    helped, seen = run_main(tmp_path, repo, monkeypatch, "--context", "32768", "--skill", str(tmp_path / "skill.md"),
+                            "--lesson", str(tmp_path / "lesson.md"), "--example", str(tmp_path / "past.txt"))
+    assert all(text in seen[0] for text in ("Check the sign first.", "Run the test after each edit.", "mul() divided."))
+    assert helped["setup"] == plain["setup"]  # only what she was given differs
+    assert [item["name"] for item in helped["given"]["skills"]] == ["signs"] and len(helped["given"]["examples"]) == 1
+
+
+def test_a_sealed_run_keeps_no_answer_and_no_diff(tmp_path, repo, monkeypatch):
+    sealed, _ = run_main(tmp_path, repo, monkeypatch, "--sealed")
+    assert sealed["sealed"] is True and sealed["passed"] == 1
+    assert set(sealed["results"][0]) == {"id", "passed", "seconds", "steps"}
