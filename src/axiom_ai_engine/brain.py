@@ -105,6 +105,9 @@ class FileIndex:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._vault_checked = float("-inf")
+        # Documents stored with no text get one more read per app start: a PDF that failed before
+        # the reader could open it (encrypted, 27 Dec: 26 of 42 library PDFs) isn't stuck empty for good.
+        self._retried: set[tuple[str, str]] = set()
         self.progress: dict[str, dict[str, Any]] = {}
         self.available = True
         try:
@@ -225,10 +228,19 @@ class FileIndex:
                 db.execute("DELETE FROM passages WHERE folder_id = ? AND path = ?", (grant.id, relative))
                 db.execute("DELETE FROM files WHERE folder_id = ? AND path = ?", (grant.id, relative))
             changed = [relative for relative, signature in seen.items() if stored.get(relative) != signature]
+            empty = {row[0] for row in db.execute(
+                "SELECT path FROM files WHERE folder_id = ? AND path NOT IN (SELECT DISTINCT path FROM passages WHERE folder_id = ?)",
+                (grant.id, grant.id))}
+            for relative in sorted(empty):
+                if (relative in seen and relative not in changed and (grant.id, relative) not in self._retried
+                        and Path(relative).suffix.lower() in doctext.DOC_EXTENSIONS):
+                    self._retried.add((grant.id, relative))
+                    changed.append(relative)
             for count, relative in enumerate(changed, 1):
                 if self._stop.is_set():
                     break
-                text = self._read(root / relative)
+                text, _why = self._read(root / relative)
+                self._retried.add((grant.id, relative))  # read in this start: no extra retry needed
                 db.execute("DELETE FROM passages WHERE folder_id = ? AND path = ?", (grant.id, relative))
                 if text is None:
                     skipped += 1
@@ -258,16 +270,17 @@ class FileIndex:
             pass
 
     @staticmethod
-    def _read(path: Path) -> str | None:
+    def _read(path: Path) -> tuple[str | None, str]:
+        """(text, "") or (None, why); why "encrypted" means a PDF this computer can't open yet."""
         if path.suffix.lower() in doctext.DOC_EXTENSIONS:
-            return doctext.extract(path)
+            return doctext.extract_why(path)
         try:
             data = path.read_bytes()
         except OSError:
-            return None
+            return None, "unreadable"
         if b"\x00" in data[:8192]:
-            return None
-        return data.decode("utf-8", errors="replace")
+            return None, "unreadable"
+        return data.decode("utf-8", errors="replace"), ""
 
     # ---- questions --------------------------------------------------------------------
     def search(self, text: str, folder_ids: list[str] | None = None, limit: int = 6, *, min_terms: int = 1) -> list[dict[str, Any]]:

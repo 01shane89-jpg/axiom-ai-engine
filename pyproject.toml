@@ -18,9 +18,10 @@ voice = ["kokoro-onnx>=0.4"]
 # uiautomation (Apache-2.0): assist mode works other Windows apps through the screen-reader interface.
 assist = ["uiautomation>=2.0.29,<3; sys_platform == 'win32'"]
 # pypdf (BSD-3): the file brain reads PDFs (a writing library, reports); Word .docx needs nothing extra.
-documents = ["pypdf>=4"]
+# [crypto] adds cryptography (Apache-2.0/BSD): publisher PDFs are often AES-encrypted with an empty password.
+documents = ["pypdf[crypto]>=4"]
 # numpy and pillow: the stand-in face runtime in the tests (the real runtime brings its own).
-dev = ["pytest>=8.0", "numpy", "pillow", "pypdf>=4", "uiautomation>=2.0.29,<3; sys_platform == 'win32'"]
+dev = ["pytest>=8.0", "numpy", "pillow", "pypdf[crypto]>=4", "uiautomation>=2.0.29,<3; sys_platform == 'win32'"]
 
 [project.scripts]
 axiom-ai-engine = "axiom_ai_engine.app:main"

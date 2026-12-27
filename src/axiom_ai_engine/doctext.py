@@ -19,6 +19,7 @@ MAX_DOC_BYTES = 50 * 1024 * 1024
 MAX_TEXT_CHARS = 2_000_000
 MAX_PAGES = 600
 PDF_SECONDS = 60
+ENCRYPTED_EXIT = 4  # the worker's exit code for an encrypted PDF it can't open
 
 _PDF_WORKER = r"""
 import sys
@@ -26,9 +27,16 @@ try:
     from pypdf import PdfReader
 except ImportError:
     sys.exit(3)
-reader = PdfReader(sys.argv[1])
+try:
+    reader = PdfReader(sys.argv[1])
+    if reader.is_encrypted:
+        reader.decrypt("")  # publisher copies are often encrypted with an empty password
+    pages = reader.pages[: int(sys.argv[2])]
+except Exception as error:
+    # Opening an AES-encrypted PDF needs the cryptography package (pypdf raises DependencyError).
+    sys.exit(4 if "crypt" in f"{type(error).__name__} {error}".lower() else 1)
 out, size = [], 0
-for number, page in enumerate(reader.pages[: int(sys.argv[2])], 1):
+for number, page in enumerate(pages, 1):
     try:
         text = page.extract_text() or ""
     except Exception:
@@ -51,32 +59,40 @@ def pdf_available() -> bool:
 
 
 def extract(path: Path) -> str | None:
-    """The document's text, or None if it can't be read (no pypdf, broken, too big, too slow)."""
+    """The document's text, or None if it can't be read (no pypdf, broken, encrypted, too big, too slow)."""
+    return extract_why(path)[0]
+
+
+def extract_why(path: Path) -> tuple[str | None, str]:
+    """(text, "") or (None, why): why is "encrypted" for an encrypted PDF this computer can't open
+    (pypdf needs the cryptography package for those), else "unreadable"."""
     suffix = path.suffix.lower()
     try:
         if path.stat().st_size > MAX_DOC_BYTES:
-            return None
+            return None, "unreadable"
     except OSError:
-        return None
+        return None, "unreadable"
     if suffix == ".docx":
-        return _docx(path)
+        text = _docx(path)
+        return text, "" if text is not None else "unreadable"
     if suffix == ".pdf":
         return _pdf(path)
-    return None
+    return None, "unreadable"
 
 
-def _pdf(path: Path) -> str | None:
+def _pdf(path: Path) -> tuple[str | None, str]:
     try:
         done = subprocess.run(
             [sys.executable, "-I", "-c", _PDF_WORKER, str(path), str(MAX_PAGES), str(MAX_TEXT_CHARS)],
             capture_output=True, timeout=PDF_SECONDS, check=False,
         )
     except (subprocess.TimeoutExpired, OSError):
-        return None
+        return None, "unreadable"
     if done.returncode != 0:
-        return None
+        return None, "encrypted" if done.returncode == ENCRYPTED_EXIT else "unreadable"
     text = done.stdout.decode("utf-8", "replace")[:MAX_TEXT_CHARS]
-    return text if re.search(r"\w{3,}", text) else None  # a scanned PDF with no text layer reads as nothing
+    # a scanned PDF with no text layer reads as nothing
+    return (text, "") if re.search(r"\w{3,}", text) else (None, "unreadable")
 
 
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
