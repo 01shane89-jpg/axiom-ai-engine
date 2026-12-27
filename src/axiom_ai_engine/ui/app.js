@@ -2461,7 +2461,7 @@ AxiomAvatar.mount($("avatar-canvas"), avatarMode);
 
 // Sam's picture also stands at the top of the tool rail (the logo until one is chosen).
 async function setAvatarPicture(url) {
-  $("rail-sam").querySelector("img").src = url || "/logo.png";
+  $("rail-sam").querySelector("img").src = url || "/logo-small.png";
   await AxiomAvatar.setPicture(url);
 }
 async function loadAvatarPicture() {

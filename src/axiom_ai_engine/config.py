@@ -44,7 +44,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # The assistant's own name (empty = no name). Used in chat and told to the model.
     "assistant_name": "Sam",
     "assistant_full_name": "Axiom Synthetic Analyst Module",
-    # A .ico file for the app window and taskbar (Windows). Empty = the default icon.
+    # A .ico file for the app window and taskbar (Windows). Empty = the engine's own icon.
     "app_icon": "",
     "active_model_id": "",
     "context_size": 16384,

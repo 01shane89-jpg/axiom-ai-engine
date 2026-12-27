@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from axiom_ai_engine.app import set_window_icon, window_title
+from axiom_ai_engine.app import set_window_icon, window_icon, window_title
 from axiom_ai_engine.config import DEFAULT_SETTINGS, SettingsError, validate_settings
 from conftest import ScriptedClient, make_team
 
@@ -40,3 +40,14 @@ def test_name_and_icon_are_checked():
 def test_icon_is_a_no_op_without_a_file(tmp_path):
     assert set_window_icon("Sam - Axiom AI Engine", str(tmp_path / "missing.ico"), timeout=0.1) is False
     assert set_window_icon("Sam - Axiom AI Engine", "", timeout=0.1) is False
+
+
+def test_the_engine_has_its_own_icon_unless_one_is_chosen(tmp_path):
+    own = window_icon({"app_icon": ""})
+    with open(own, "rb") as handle:
+        kind = handle.read(6)
+    assert kind[:4] == b"\x00\x00\x01\x00" and kind[4] >= 4  # a real .ico holding several sizes
+    mine = tmp_path / "mine.ico"
+    mine.write_bytes(b"x")
+    assert window_icon({"app_icon": str(mine)}) == str(mine)
+    assert window_icon({"app_icon": str(tmp_path / "gone.ico")}) == own

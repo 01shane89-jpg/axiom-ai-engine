@@ -47,6 +47,7 @@ FILES = {
     "/door.css": ("door.css", "text/css; charset=utf-8"),
     "/avatar.js": ("avatar.js", "text/javascript; charset=utf-8"),
     "/logo.png": ("logo.png", "image/png"),
+    "/logo-small.png": ("logo-small.png", "image/png"),
     "/plex-sans.woff2": ("plex-sans.woff2", "font/woff2"),
     "/plex-mono.woff2": ("plex-mono.woff2", "font/woff2"),
 }

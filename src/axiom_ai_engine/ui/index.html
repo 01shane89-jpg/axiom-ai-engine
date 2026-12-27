@@ -8,12 +8,12 @@
 <link rel="stylesheet" href="/style.css">
 <link rel="stylesheet" href="/artifacts.css">
 <link rel="stylesheet" href="/room.css">
-<link rel="icon" href="data:,">
+<link rel="icon" href="/logo-small.png">
 </head>
 <body>
 <div class="shell">
   <nav class="rail" aria-label="Tools">
-    <button id="rail-sam" class="rail-sam" type="button" aria-label="Sam: show or hide her face" data-tip="Sam: show or hide her face"><img class="me" src="/logo.png" alt=""></button>
+    <button id="rail-sam" class="rail-sam" type="button" aria-label="Sam: show or hide her face" data-tip="Sam: show or hide her face"><img class="me" src="/logo-small.png" alt=""></button>
     <button class="tool" type="button" data-view="chats" aria-pressed="true" aria-label="Chats" data-tip="Chats (Ctrl+B hides the list)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 5h16v11H8l-4 4z"/></svg><span id="rail-unread" class="dot" hidden></span></button>
     <button class="tool" type="button" data-view="folders" aria-pressed="false" aria-label="Folders the AI may use" data-tip="Folders the AI may use"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 7h7l2 2h9v10H3z"/></svg></button>
     <button class="tool" type="button" data-view="jobs" aria-pressed="false" aria-label="Jobs" data-tip="Jobs (pictures, renders)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 6h16M4 12h10M4 18h7"/></svg><span id="rail-jobs" class="dot busy" hidden></span></button>
@@ -221,7 +221,7 @@
       <h3>Assistant</h3>
       <label>Name<input id="assistant_name" type="text" maxlength="40" placeholder="Sam"></label>
       <label>Full name<input id="assistant_full_name" type="text" maxlength="80" placeholder="Axiom Synthetic Analyst Module"></label>
-      <label>App icon (.ico, Windows; applies at next start)<span class="row"><input id="app_icon" type="text" placeholder="Full path to a .ico file"><button id="app-icon-browse" type="button" class="ghost">Browse…</button></span></label>
+      <label>App icon (.ico, Windows; applies at next start)<span class="row"><input id="app_icon" type="text" placeholder="Empty: the Axiom AI Engine icon"><button id="app-icon-browse" type="button" class="ghost">Browse…</button></span></label>
     </section>
     <section class="card" id="hardware-card" data-tab="Chat model"><h3>Your hardware</h3><p id="hardware-text">Checking your graphics card…</p></section>
     <section class="card" data-tab="Chat model">

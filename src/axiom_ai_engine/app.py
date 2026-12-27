@@ -20,6 +20,7 @@ from .server import AppServer, Services
 CHAT_ID = re.compile(r"^c[0-9a-f]{12}$")
 
 APP_USER_MODEL_ID = "AxiomIntelligenceSystems.AxiomAIEngine"
+OWN_ICON = Path(__file__).parent / "ui" / "icon.ico"
 
 
 def window_title(settings: dict) -> str:
@@ -38,6 +39,12 @@ def use_own_taskbar_identity() -> None:
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_USER_MODEL_ID)
     except (AttributeError, OSError):
         pass
+
+
+def window_icon(settings: dict) -> str:
+    """The .ico chosen in Settings, or the engine's own when none is (or the file is gone)."""
+    chosen = str(settings.get("app_icon") or "")
+    return chosen if chosen and Path(chosen).is_file() else str(OWN_ICON)
 
 
 def set_window_icon(title: str, icon: str, timeout: float = 15.0) -> bool:
@@ -312,7 +319,7 @@ def main(argv: list[str] | None = None) -> int:
                 api._window = webview.create_window(title, server.url, width=1320, height=860, min_size=(900, 600), js_api=api)
                 allow_own_microphone(api._window, server.url)
                 api._window.events.closed += api._close_terminal
-                webview.start(lambda: set_window_icon(title, settings.get("app_icon") or ""), private_mode=True)
+                webview.start(lambda: set_window_icon(title, window_icon(settings)), private_mode=True)
                 return 0
         print(f"{APP_NAME} is running at {server.url} (press Ctrl+C to quit)")
         webbrowser.open(server.url)
