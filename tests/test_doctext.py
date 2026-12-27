@@ -105,3 +105,60 @@ def test_unreadable_documents_and_page_on_text_files_are_refused(parts, workspac
         files.read_file(grant.id, "broken.pdf")
     with pytest.raises(FolderError):
         files.read_file(grant.id, "notes.txt", page=1)
+
+
+def encrypted_pdf(text: str) -> bytes:
+    """An AES-encrypted PDF with an empty user password, like many publisher copies."""
+    import io
+    pypdf = pytest.importorskip("pypdf")
+    pytest.importorskip("cryptography")
+    writer = pypdf.PdfWriter(clone_from=io.BytesIO(tiny_pdf(text)))
+    writer.encrypt(user_password="", owner_password="owner", algorithm="AES-256")
+    buffer = io.BytesIO()
+    writer.write(buffer)
+    return buffer.getvalue()
+
+
+def test_an_encrypted_pdf_opens_when_cryptography_is_installed(parts, workspace):
+    registry, files, *_ = parts
+    (workspace / "report.pdf").write_bytes(encrypted_pdf("Analysts weigh sources before judging"))
+    text, why = doctext.extract_why(workspace / "report.pdf")
+    assert why == "" and "Analysts weigh sources" in text
+    grant = registry.add(str(workspace), "read")
+    assert "Analysts weigh sources" in files.read_file(grant.id, "report.pdf")["text"]
+
+
+def test_an_encrypted_pdf_that_cant_be_opened_says_why_and_not_to_cite_it(parts, workspace, monkeypatch):
+    """On the laptop the encrypted RAND/CSIS PDFs failed with a generic message and the model then
+    described them anyway. Without cryptography the worker exits 4; the message says so plainly."""
+    import subprocess
+
+    registry, files, *_ = parts
+    (workspace / "locked.pdf").write_bytes(tiny_pdf("Locked words"))
+    (workspace / "broken.pdf").write_bytes(b"%PDF-1.4 not really")
+    real_run = subprocess.run
+
+    def run(command, *args, **kwargs):
+        if command[-3].endswith("locked.pdf"):
+            return subprocess.CompletedProcess(command, doctext.ENCRYPTED_EXIT, b"", b"DependencyError: cryptography>=3.1 is required")
+        return real_run(command, *args, **kwargs)
+
+    monkeypatch.setattr(doctext.subprocess, "run", run)
+    assert doctext.extract_why(workspace / "locked.pdf") == (None, "encrypted")
+    assert doctext.extract(workspace / "locked.pdf") is None
+    grant = registry.add(str(workspace), "read")
+    with pytest.raises(FolderError, match="encrypted.*cryptography.*don't describe, quote or cite it"):
+        files.read_file(grant.id, "locked.pdf")
+    with pytest.raises(FolderError, match="can't be read.*don't describe, quote or cite it"):
+        files.read_file(grant.id, "broken.pdf")
+
+
+def test_the_pdf_worker_reports_a_missing_crypto_library_as_encrypted(tmp_path):
+    """The worker's own exit code, checked by running it with pypdf's crypto lookup made to fail."""
+    import subprocess
+    import sys
+    path = tmp_path / "locked.pdf"
+    path.write_bytes(encrypted_pdf("Hidden words"))
+    blocker = "import sys\nsys.modules['cryptography'] = None\n"
+    done = subprocess.run([sys.executable, "-I", "-c", blocker + doctext._PDF_WORKER, str(path), "10", "10000"], capture_output=True, timeout=60)
+    assert done.returncode == doctext.ENCRYPTED_EXIT, done.stderr[-400:]
