@@ -90,6 +90,13 @@ def _wanted(path: Path) -> bool:
     return path.suffix.lower() in TEXT_EXTENSIONS or path.suffix.lower() in doctext.DOC_EXTENSIONS or name.endswith(".env.example") or name in ("readme", "license", "makefile", "dockerfile")
 
 
+
+DOCUMENT_WEIGHT = 0.6  # library PDFs and Word files rank below notes unless they match clearly better
+
+
+def _is_document(path: str) -> bool:
+    return Path(path).suffix.lower() in doctext.DOC_EXTENSIONS
+
 class FileIndex:
     def __init__(self, home: Path, registry: FolderRegistry, vault: Callable[[], str] | None = None) -> None:
         self.dir = home / "index"
@@ -307,8 +314,14 @@ class FileIndex:
                 ).fetchall()
         except sqlite3.Error:
             return []
+        # Long library documents share every generic word with a question, so on equal match they
+        # would push Sam's own short method notes out. A document passage needs a clearly better
+        # match than a note to outrank it.
+        rows = sorted(rows, key=lambda row: -float(row[5]) * (DOCUMENT_WEIGHT if _is_document(row[1]) else 1.0), reverse=True)
         results = []
         for folder_id, path, first, last, passage, score in rows:
+            if _is_document(path):
+                score = float(score) * DOCUMENT_WEIGHT
             lowered = passage.lower()
             matched = [term for term in terms if term in lowered]
             if len(matched) < min(min_terms, len(terms)):

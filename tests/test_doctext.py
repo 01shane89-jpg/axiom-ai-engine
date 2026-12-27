@@ -193,3 +193,18 @@ def test_a_document_stored_empty_by_an_older_index_gets_one_more_read_per_start(
     restarted = FileIndex(home, FolderRegistry(home), vault=lambda: str(vault))
     assert restarted.search("watch lists review")[0]["path"] == "report.pdf"
     assert len(calls) == 2
+
+
+def test_a_note_outranks_a_library_document_on_an_equal_match(home, tmp_path, monkeypatch):
+    """Long library PDFs share generic analysis words with most questions; Sam's own method note wins a tie."""
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    (vault / "report.pdf").write_bytes(tiny_pdf("independent corroboration of a single source claim"))
+    (vault / "Corroboration.md").write_text("independent corroboration of a single source claim\n", encoding="utf-8")
+    for n in range(6):
+        (vault / f"other{n}.md").write_text(f"weather notes for day {n}\n", encoding="utf-8")
+    monkeypatch.setattr(doctext, "extract_why", lambda path: ("[page 1]\nindependent corroboration of a single source source claim corroboration independent\n", ""))
+    brain = FileIndex(home, FolderRegistry(home), vault=lambda: str(vault))
+    hits = brain.search("independent corroboration single source")
+    assert [hit["path"] for hit in hits] == ["Corroboration.md", "report.pdf"]
+    assert hits[0]["score"] > hits[1]["score"]
