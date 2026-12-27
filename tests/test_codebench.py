@@ -146,6 +146,10 @@ def test_sampler_settings_are_recorded_in_the_setup(tmp_path, repo, monkeypatch)
     assert tuned["setup"]["temperature"] == 0.7
     assert tuned["setup"]["sampling"] == {"top_p": 0.8, "top_k": 20, "presence_penalty": 1.5}
     assert made[0]["sampling"] == {} and made[1]["sampling"] == {"top_p": 0.8, "top_k": 20, "presence_penalty": 1.5}
+    assert made[0]["thinking"] is False and made[0]["max_tokens"] == 4096 and "thinking" not in plain["setup"]
+    thinking, _ = run_main_with(tmp_path, repo, "--thinking", "--max-output", "8192")
+    assert made[2]["thinking"] is True and made[2]["max_tokens"] == 8192
+    assert thinking["setup"]["thinking"] is True and thinking["setup"]["max_output_tokens"] == 8192
 
 
 def run_main_with(tmp_path, repo, *extra):
