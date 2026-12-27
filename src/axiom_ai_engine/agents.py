@@ -49,6 +49,7 @@ from .nmap import GET_NMAP, MAX_MINUTES, NmapError, find_nmap, parse_xml, plan_s
 from .network import NetworkError, run_safety_check
 from .wireshark import GET_WIRESHARK, STREAM_KINDS, VIEWS, WiresharkError, captures_in, check_suffix, find_program, plan_capture, read_capture, run_capture, saved_capture
 from .quotecheck import check_quotes
+from .figurecheck import note as figure_note, unsourced as unsourced_figures
 from .safety import wrap_untrusted
 from .attachments import AttachmentError, ChatFiles, find as find_in_file, part as part_of_file
 from .skills import SkillError, SkillLibrary
@@ -1870,6 +1871,26 @@ def front_note(result: dict[str, Any]) -> str:
     return f"\n\n(In front of the person right now: window {result['window']}. {how})\n{wrapped}"
 
 
+def check_figures(team: AgentTeam, run: Run, messages: list[dict[str, Any]], final: str) -> str:
+    """When a skill with 'figure_check: on' was used this turn, list the answer's figures that
+    appear in nothing she was given or read (figurecheck.py). Only adds a line; changes nothing."""
+    used = {name for _agent, name in run.__dict__.get("skills_loaded", set())}
+    if not used or team.skills is None or not any(skill.figure_check and skill.name in used for skill in team.skills.enabled()):
+        return final
+    sources = [str(item.get("content") or "") for item in messages if item.get("role") != "assistant"] + [run.notes or ""]
+    missing = unsourced_figures(final, sources)
+    if not missing:
+        return final
+    checked = f"{final}\n\n{figure_note(missing)}"
+    for item in reversed(messages):
+        if item.get("role") == "assistant" and item.get("content") == final:
+            item["content"] = checked
+            break
+    team.audit.record("figures_unsourced", run_id=run.id, conversation_id=run.conversation_id, count=len(missing))
+    run.emit("step", agent="lead", tool="check_figures", ok=True, summary=f"Checked the figures against the sources: {len(missing)} with no source")
+    return checked
+
+
 def run_turn(team: AgentTeam, run: Run, history: list[dict[str, Any]], text: str, on_done: Callable[[Run, list[dict[str, Any]]], None], *, voice: bool = False, memory: str = "", passages: list[dict[str, Any]] | None = None, skills: list[tuple[str, str]] | None = None, language: str | None = None, exact_note: str = "", quote_check: dict | None = None, files: list[str] | None = None, artifacts: str = "", lessons: list[tuple[str, str]] | None = None) -> None:
     """Run the lead agent for one message. Called on a background thread.
 
@@ -1933,6 +1954,7 @@ def run_turn(team: AgentTeam, run: Run, history: list[dict[str, Any]], text: str
                         break
                 run.emit("step", agent="lead", tool="check_quotes", ok=True, summary=f"Checked the quotes against your messages: {changed} line{'s' if changed != 1 else ''} changed")
                 final = checked
+        final = check_figures(team, run, messages, final)
         run.final = plain_maths(final)
         if run.web_found:
             sources = "" if voice else sources_line(run.final, run.web_found, run.web_opened)
