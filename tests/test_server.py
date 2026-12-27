@@ -107,7 +107,7 @@ def test_theme_is_saved_and_served_without_a_flash(app):
     assert b'data-theme="dark"' in data
     status, body, _ = request(server, "POST", "/api/settings", {"theme": "neon"})
     assert json.loads(body)["theme"] == "light"
-    for path, kind in [("/logo.png", "image/png"), ("/plex-sans.woff2", "font/woff2"), ("/plex-mono.woff2", "font/woff2")]:
+    for path, kind in [("/logo.png", "image/png"), ("/logo-small.png", "image/png"), ("/plex-sans.woff2", "font/woff2"), ("/plex-mono.woff2", "font/woff2")]:
         status, data, headers = request(server, "GET", path, token=False)
         assert status == 200 and headers["Content-Type"] == kind and len(data) > 1000
 
