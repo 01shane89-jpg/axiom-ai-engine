@@ -55,6 +55,9 @@ class Skill:
     # 'quote_check: on' checks the quotes in this skill's exact-message answers against what the
     # person said (quotecheck.py); 'fix_codes: E1-E7' also drops fixes without one of the codes.
     quote_check: bool = False
+    # 'figure_check: on' lists the answer's figures that come from nothing she was given or read
+    # (figurecheck.py) under the answer, whenever this skill was used in the turn.
+    figure_check: bool = False
     fix_codes: tuple[str, ...] = ()
     kind: str = "skill"  # or "lesson"
     playbook: str = ""  # a lesson may belong to one playbook: it comes along whenever that one is used
@@ -173,7 +176,8 @@ class SkillLibrary:
             # Built-ins start switched on; the person's own skills start off until they turn them on.
             enabled = state.get(name, source == "built-in")
             triggers = tuple(word.strip().lower() for word in header.get("triggers", "").split(",") if 2 <= len(word.strip()) <= 60)[:20]
-            skills[name] = Skill(name=name, description=header.get("description", "")[:300], source=source, path=str(file), enabled=enabled, triggers=triggers, exact=parse_exact(header.get("exact", "")), quote_check=header.get("quote_check", "").strip().lower() in ("on", "yes", "true"), fix_codes=parse_codes(header.get("fix_codes", "")),
+            skills[name] = Skill(name=name, description=header.get("description", "")[:300], source=source, path=str(file), enabled=enabled, triggers=triggers, exact=parse_exact(header.get("exact", "")), quote_check=header.get("quote_check", "").strip().lower() in ("on", "yes", "true"),
+                                 figure_check=header.get("figure_check", "").strip().lower() in ("on", "yes", "true"), fix_codes=parse_codes(header.get("fix_codes", "")),
                                  kind="lesson" if header.get("kind", "").strip().lower() == "lesson" else "skill", playbook=header.get("playbook", ""), origin=header.get("origin", ""))
         return sorted(skills.values(), key=lambda skill: skill.name)
 
