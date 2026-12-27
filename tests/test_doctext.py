@@ -162,3 +162,34 @@ def test_the_pdf_worker_reports_a_missing_crypto_library_as_encrypted(tmp_path):
     blocker = "import sys\nsys.modules['cryptography'] = None\n"
     done = subprocess.run([sys.executable, "-I", "-c", blocker + doctext._PDF_WORKER, str(path), "10", "10000"], capture_output=True, timeout=60)
     assert done.returncode == doctext.ENCRYPTED_EXIT, done.stderr[-400:]
+
+
+def test_an_encrypted_library_pdf_is_indexed_after_the_next_start_once_the_reader_can_open_it(home, tmp_path, monkeypatch):
+    """Before cryptography was installed, a failed PDF was recorded as read and never looked at again."""
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    (vault / "report.pdf").write_bytes(tiny_pdf("Collection plans name their gaps"))
+    state = {"open": False}
+    monkeypatch.setattr(doctext, "extract_why", lambda path: ("[page 1]\nCollection plans name their gaps\n", "") if state["open"] else (None, "encrypted"))
+    brain = FileIndex(home, FolderRegistry(home), vault=lambda: str(vault))
+    assert brain.search("collection plans gaps") == []
+    state["open"] = True  # the package is installed; the file itself is unchanged
+    restarted = FileIndex(home, FolderRegistry(home), vault=lambda: str(vault))
+    assert restarted.search("collection plans gaps")[0]["path"] == "report.pdf"
+
+
+def test_a_document_stored_empty_by_an_older_index_gets_one_more_read_per_start(home, tmp_path, monkeypatch):
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    (vault / "report.pdf").write_bytes(tiny_pdf("Watch lists need review dates"))
+    calls = []
+    monkeypatch.setattr(doctext, "extract_why", lambda path: calls.append(path) or (None, "unreadable"))
+    brain = FileIndex(home, FolderRegistry(home), vault=lambda: str(vault))
+    brain.search("watch lists review")
+    brain._vault_checked = float("-inf")
+    brain.search("watch lists review")
+    assert len(calls) == 1  # a plain failure is recorded, and not retried within the same start
+    monkeypatch.setattr(doctext, "extract_why", lambda path: calls.append(path) or ("[page 1]\nWatch lists need review dates\n", ""))
+    restarted = FileIndex(home, FolderRegistry(home), vault=lambda: str(vault))
+    assert restarted.search("watch lists review")[0]["path"] == "report.pdf"
+    assert len(calls) == 2
