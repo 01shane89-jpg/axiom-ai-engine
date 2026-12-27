@@ -319,10 +319,16 @@ class FileTools:
             raise FolderError("That file does not exist.")
         document = target.suffix.lower() in doctext.DOC_EXTENSIONS
         if document:
-            text = _document_text(target)
+            text, why = _document_text(target)
             if text is None:
+                # Said plainly, because on the laptop (writing bench, 27 Dec) the model went on to
+                # describe and cite documents it had failed to open.
+                unread = " Its text isn't available, so don't describe, quote or cite it as if you had read it; say you couldn't open it."
+                if why == "encrypted":
+                    raise FolderError("That PDF is encrypted, and opening it needs the 'cryptography' package on this computer "
+                                      "(the engine's 'documents' extra installs it)." + unread)
                 hint = " (PDF reading needs the optional 'documents' extra: pypdf)" if target.suffix.lower() == ".pdf" and not doctext.pdf_available() else ""
-                raise FolderError(f"That document's text can't be read (scanned, damaged, too big or too slow){hint}.")
+                raise FolderError(f"That document's text can't be read (scanned, damaged, too big or too slow){hint}.{unread}")
             body = text.encode("utf-8")
             if page is not None:
                 marker = re.search(rf"^\[page {int(page)}\]", text, re.M)
@@ -814,20 +820,20 @@ def _near_miss(text: str, old_text: str) -> str:
     return " Read the file again first; it may have changed since you last read it."
 
 
-_DOC_CACHE: dict[tuple[str, int, int], str | None] = {}
+_DOC_CACHE: dict[tuple[str, int, int], tuple[str | None, str]] = {}
 _DOC_CACHE_LOCK = threading.Lock()
 
 
-def _document_text(target: Path) -> str | None:
-    """Extracted text of a PDF or Word file, kept for the last few files so reading on page by page doesn't re-parse."""
+def _document_text(target: Path) -> tuple[str | None, str]:
+    """(text, why) for a PDF or Word file (doctext.extract_why), kept for the last few files so reading on page by page doesn't re-parse."""
     stat = target.stat()
     key = (str(target), stat.st_size, int(stat.st_mtime_ns))
     with _DOC_CACHE_LOCK:
         if key in _DOC_CACHE:
             return _DOC_CACHE[key]
-    text = doctext.extract(target)
+    found = doctext.extract_why(target)
     with _DOC_CACHE_LOCK:
         while len(_DOC_CACHE) >= 4:
             _DOC_CACHE.pop(next(iter(_DOC_CACHE)))
-        _DOC_CACHE[key] = text
-    return text
+        _DOC_CACHE[key] = found
+    return found

@@ -105,3 +105,106 @@ def test_unreadable_documents_and_page_on_text_files_are_refused(parts, workspac
         files.read_file(grant.id, "broken.pdf")
     with pytest.raises(FolderError):
         files.read_file(grant.id, "notes.txt", page=1)
+
+
+def encrypted_pdf(text: str) -> bytes:
+    """An AES-encrypted PDF with an empty user password, like many publisher copies."""
+    import io
+    pypdf = pytest.importorskip("pypdf")
+    pytest.importorskip("cryptography")
+    writer = pypdf.PdfWriter(clone_from=io.BytesIO(tiny_pdf(text)))
+    writer.encrypt(user_password="", owner_password="owner", algorithm="AES-256")
+    buffer = io.BytesIO()
+    writer.write(buffer)
+    return buffer.getvalue()
+
+
+def test_an_encrypted_pdf_opens_when_cryptography_is_installed(parts, workspace):
+    registry, files, *_ = parts
+    (workspace / "report.pdf").write_bytes(encrypted_pdf("Analysts weigh sources before judging"))
+    text, why = doctext.extract_why(workspace / "report.pdf")
+    assert why == "" and "Analysts weigh sources" in text
+    grant = registry.add(str(workspace), "read")
+    assert "Analysts weigh sources" in files.read_file(grant.id, "report.pdf")["text"]
+
+
+def test_an_encrypted_pdf_that_cant_be_opened_says_why_and_not_to_cite_it(parts, workspace, monkeypatch):
+    """On the laptop the encrypted RAND/CSIS PDFs failed with a generic message and the model then
+    described them anyway. Without cryptography the worker exits 4; the message says so plainly."""
+    import subprocess
+
+    registry, files, *_ = parts
+    (workspace / "locked.pdf").write_bytes(tiny_pdf("Locked words"))
+    (workspace / "broken.pdf").write_bytes(b"%PDF-1.4 not really")
+    real_run = subprocess.run
+
+    def run(command, *args, **kwargs):
+        if command[-3].endswith("locked.pdf"):
+            return subprocess.CompletedProcess(command, doctext.ENCRYPTED_EXIT, b"", b"DependencyError: cryptography>=3.1 is required")
+        return real_run(command, *args, **kwargs)
+
+    monkeypatch.setattr(doctext.subprocess, "run", run)
+    assert doctext.extract_why(workspace / "locked.pdf") == (None, "encrypted")
+    assert doctext.extract(workspace / "locked.pdf") is None
+    grant = registry.add(str(workspace), "read")
+    with pytest.raises(FolderError, match="encrypted.*cryptography.*don't describe, quote or cite it"):
+        files.read_file(grant.id, "locked.pdf")
+    with pytest.raises(FolderError, match="can't be read.*don't describe, quote or cite it"):
+        files.read_file(grant.id, "broken.pdf")
+
+
+def test_the_pdf_worker_reports_a_missing_crypto_library_as_encrypted(tmp_path):
+    """The worker's own exit code, checked by running it with pypdf's crypto lookup made to fail."""
+    import subprocess
+    import sys
+    path = tmp_path / "locked.pdf"
+    path.write_bytes(encrypted_pdf("Hidden words"))
+    blocker = "import sys\nsys.modules['cryptography'] = None\n"
+    done = subprocess.run([sys.executable, "-I", "-c", blocker + doctext._PDF_WORKER, str(path), "10", "10000"], capture_output=True, timeout=60)
+    assert done.returncode == doctext.ENCRYPTED_EXIT, done.stderr[-400:]
+
+
+def test_an_encrypted_library_pdf_is_indexed_after_the_next_start_once_the_reader_can_open_it(home, tmp_path, monkeypatch):
+    """Before cryptography was installed, a failed PDF was recorded as read and never looked at again."""
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    (vault / "report.pdf").write_bytes(tiny_pdf("Collection plans name their gaps"))
+    state = {"open": False}
+    monkeypatch.setattr(doctext, "extract_why", lambda path: ("[page 1]\nCollection plans name their gaps\n", "") if state["open"] else (None, "encrypted"))
+    brain = FileIndex(home, FolderRegistry(home), vault=lambda: str(vault))
+    assert brain.search("collection plans gaps") == []
+    state["open"] = True  # the package is installed; the file itself is unchanged
+    restarted = FileIndex(home, FolderRegistry(home), vault=lambda: str(vault))
+    assert restarted.search("collection plans gaps")[0]["path"] == "report.pdf"
+
+
+def test_a_document_stored_empty_by_an_older_index_gets_one_more_read_per_start(home, tmp_path, monkeypatch):
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    (vault / "report.pdf").write_bytes(tiny_pdf("Watch lists need review dates"))
+    calls = []
+    monkeypatch.setattr(doctext, "extract_why", lambda path: calls.append(path) or (None, "unreadable"))
+    brain = FileIndex(home, FolderRegistry(home), vault=lambda: str(vault))
+    brain.search("watch lists review")
+    brain._vault_checked = float("-inf")
+    brain.search("watch lists review")
+    assert len(calls) == 1  # a plain failure is recorded, and not retried within the same start
+    monkeypatch.setattr(doctext, "extract_why", lambda path: calls.append(path) or ("[page 1]\nWatch lists need review dates\n", ""))
+    restarted = FileIndex(home, FolderRegistry(home), vault=lambda: str(vault))
+    assert restarted.search("watch lists review")[0]["path"] == "report.pdf"
+    assert len(calls) == 2
+
+
+def test_a_note_outranks_a_library_document_on_an_equal_match(home, tmp_path, monkeypatch):
+    """Long library PDFs share generic analysis words with most questions; Sam's own method note wins a tie."""
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    (vault / "report.pdf").write_bytes(tiny_pdf("independent corroboration of a single source claim"))
+    (vault / "Corroboration.md").write_text("independent corroboration of a single source claim\n", encoding="utf-8")
+    for n in range(6):
+        (vault / f"other{n}.md").write_text(f"weather notes for day {n}\n", encoding="utf-8")
+    monkeypatch.setattr(doctext, "extract_why", lambda path: ("[page 1]\nindependent corroboration of a single source source claim corroboration independent\n", ""))
+    brain = FileIndex(home, FolderRegistry(home), vault=lambda: str(vault))
+    hits = brain.search("independent corroboration single source")
+    assert [hit["path"] for hit in hits] == ["Corroboration.md", "report.pdf"]
+    assert hits[0]["score"] > hits[1]["score"]
