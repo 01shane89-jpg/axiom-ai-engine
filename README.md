@@ -191,12 +191,17 @@ to ("look up the ferry times online"), or tick **Settings > Computer and network
 up** and she does it by herself. If she answers "I don't know" without having looked, the app sends
 her back once to search. The step shows what she searched for, and the answer links the pages.
 
-- Only the search words leave this computer. They go to [Tavily](https://tavily.com), a search
+- For a search, only the words leave this computer. They go to [Tavily](https://tavily.com), a search
   service, which can keep them and pass them to other search indexes.
 - With the box off, every search asks first and shows its words. With it on, she still asks when the
   chat has your files, screen or another tool's results in it, and when the words hold a name or
   number from your notes or memory that you didn't type. Words that look like a key are refused.
 - With the box on, she opens a page without asking only if the search returned its address.
+- She can also show what a page said in the past, or a page that is gone ("what did this page say in
+  March 2024?"), from the [Internet Archive](https://web.archive.org). It gets the page's address and
+  the date, and nothing is saved there. The answer links the copy, with the day it was really saved.
+  With the box on, this goes ahead for an address you typed or the search found. She asks first about
+  any other address, and about one that looks like a private link. Local addresses are never sent.
 - Off in chats that stay on this computer, chats with recorded network traffic, safe mode, courses,
   helpers and test runs.
 - It works without an account, with a limit on how often. A free key from Tavily (1,000 searches a

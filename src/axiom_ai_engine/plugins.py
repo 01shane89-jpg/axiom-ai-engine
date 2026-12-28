@@ -54,7 +54,7 @@ def builtin_plugins(home: Path) -> list[Plugin]:
     return [
         Plugin(id="files", name="Files", description="Read, search and (in draft or code folders) write files in the folders you approved.",
                command=[], permissions=["files"], enabled=True, ask=False, builtin=True),
-        Plugin(id="web", name="Web", description="Search the internet (web_search) and read public web pages as text (fetch_url). Never reaches this computer or your local network. Settings > Looking things up lets searches go ahead without asking.",
+        Plugin(id="web", name="Web", description="Search the internet (web_search), read public web pages as text (fetch_url) and see old copies of them at the Internet Archive (old_page). Never reaches this computer or your local network. Settings > Looking things up lets searches go ahead without asking.",
                command=[sys.executable, "-m", "axiom_ai_engine.plugin_web"], permissions=["network"], enabled=True, ask=True, builtin=True,
                env={"WEB_SEARCH_KEY_FILE": str(home / KEY_FILE)}),  # where the key is, never the key
     ]

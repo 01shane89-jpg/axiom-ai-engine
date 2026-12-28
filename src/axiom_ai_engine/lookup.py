@@ -9,6 +9,9 @@ The search itself is in plugin_web.py. What is decided here, in code and not by 
   or the search words hold a name or number that is in her memory or notes and that the person did
   not type. Then the person sees the exact words first. A search that looks like it holds a key is
   refused. Opening a page goes ahead only for an address the search itself returned.
+- An old copy of a page is asked for by its address, which goes to the Internet Archive. That goes
+  ahead for an address the search returned or the person typed. Any other address is shown first,
+  and so is a typed one that looks like a private link.
 - Where an answer came from: the addresses the search returned, never one the model made up.
 """
 
@@ -23,11 +26,12 @@ from .remote import ModelKey
 
 SEARCH_TOOL = "p_web__web_search"
 PAGE_TOOL = "p_web__fetch_url"
+OLD_TOOL = "p_web__old_page"
 KEY_FILE = "web_search_key"
 
 # Tools that bring nothing personal into the chat. Any tool not named here does, so a new tool
 # is treated as personal until someone decides otherwise.
-IMPERSONAL_TOOLS = {SEARCH_TOOL, PAGE_TOOL, "calculate", "update_tasks", "use_skill", "gpu_status", "remember", "wake_other_computer"}
+IMPERSONAL_TOOLS = {SEARCH_TOOL, PAGE_TOOL, OLD_TOOL, "calculate", "update_tasks", "use_skill", "gpu_status", "remember", "wake_other_computer"}
 
 LOOKUP_RULES = (
     "\n\nLooking things up online: you CAN search the internet with " + SEARCH_TOOL + ". When you don't know something, are not sure, or it "
@@ -35,7 +39,9 @@ LOOKUP_RULES = (
     "and don't say you have no internet. What you know well needs no search. Never search for things about the person, their files or their "
     "notes, and never put private details in the search words. If the results don't hold the answer, open the best one with " + PAGE_TOOL + ". "
     "Answer from what you found, and name the source as a link: [site name](address), using only addresses from the results. A page says what "
-    "its writer claims: if sources disagree, or only one weak source has it, say so. If you find nothing, say that."
+    "its writer claims: if sources disagree, or only one weak source has it, say so. If you find nothing, say that. "
+    "For what a page said on an earlier date, or a page that is gone, use " + OLD_TOOL + ". Give the date the copy was saved. A copy shows what "
+    "the page said then, not that it was true, and finding no copy proves nothing."
 )
 ASKED_NOTE = f"(The person wants this looked up online. Search with {SEARCH_TOOL} before you answer.)"
 UNSURE_NOTE = (
@@ -100,6 +106,32 @@ def private_words(query: str, personal: str, said: str) -> list[str]:
             known.add(word.lower())
     typed = {word.lower() for word in re.findall(r"\w+", said)}
     return [word for word in dict.fromkeys(re.findall(r"\w+", query)) if word.lower() in known and word.lower() not in typed]
+
+
+_LINK_CODE = re.compile(r"(?=\w*\d)(?=\w*[A-Za-z])\w{20,}")
+_OLD_LINK = re.compile(r"Link: (https://web\.archive\.org/web/\d{14}/\S+)\n")
+
+
+def old_page_warning(url: str, found: dict[str, str], notes: str, said: str, personal: bool) -> str | None:
+    """What to tell the person before this address goes to the archive. "" when it may just go,
+    None when it needs the ordinary question."""
+    if url in found:
+        return ""  # the search returned it, so it carries nothing of the person's
+    words = private_words(url, notes, said)
+    if words:
+        return f"This address holds something from your notes or memory that you didn't type: {', '.join(words)}."
+    if "?" in url or _LINK_CODE.search(url):
+        return "This looks like it could be a private link. The Internet Archive would get the whole address."
+    bare = re.sub(r"^https?://", "", url, flags=re.IGNORECASE).rstrip("/").lower()
+    if bare and bare in said.lower():
+        return ""
+    return "This chat has your files or other things of yours in it. Check that the address gives nothing private away." if personal else None
+
+
+def old_link(text: str) -> str:
+    """The archive's address of the copy, from the plugin's own first line."""
+    match = _OLD_LINK.match(text)
+    return match[1] if match else ""
 
 
 def site(url: str) -> str:
