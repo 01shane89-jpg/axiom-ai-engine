@@ -42,7 +42,7 @@ from .desktop import ASSIST_INTRO, ASSIST_RULES, DESKTOP_SPECS, DESKTOP_TOOLS, U
 from .folders import COMPUTER_ID, OTHER_ID, OTHER_IDS, VAULT_ID, FileTools, FolderError, FolderGrant, FolderRegistry
 from .llm import ChatClient, LLMError
 from .claude_line import NOT_SENT_NOTE, ClaudeLine, ClaudeLineError, ClaudeRequest, UnsureSend, asks_for_claude, claims_sent, clean_message, claims_remembered, NOT_REMEMBERED_NOTE
-from .lookup import ASKED_NOTE, IMPERSONAL_TOOLS, LOOKUP_RULES, PAGE_TOOL, SEARCH_TOOL, UNSURE_NOTE, asks_to_look_up, clean_query, holds_secret, private_words, says_unsure, sources_line
+from .lookup import ASKED_NOTE, IMPERSONAL_TOOLS, LOOKUP_RULES, OLD_TOOL, PAGE_TOOL, SEARCH_TOOL, UNSURE_NOTE, asks_to_look_up, clean_query, holds_secret, old_link, old_page_warning, private_words, says_unsure, sources_line
 from .plugins import TOOL_PREFIX, PluginBroker, PluginError
 from .mcp import McpError
 from .nmap import GET_NMAP, MAX_MINUTES, NmapError, find_nmap, parse_xml, plan_scan, run_scan, script_catalog
@@ -802,7 +802,7 @@ class AgentTeam:
         if role == "lead" and self.settings.get("wireshark") and not self.read_only:
             tools += [{"type": "function", "function": {"name": name, **TOOL_SPECS[name]}} for name in WIRESHARK_TOOLS]
         if role != "lead" or self.read_only:  # a helper's words and a test run's are not watched by anyone
-            tools = [tool for tool in tools if tool["function"]["name"] != SEARCH_TOOL]
+            tools = [tool for tool in tools if tool["function"]["name"] not in (SEARCH_TOOL, OLD_TOOL)]
         if packets:
             tools = [tool for tool in tools if not _leaves_home(tool["function"]["name"])]
         if private:
@@ -1350,6 +1350,10 @@ class AgentTeam:
                     raise PluginError("Those search words look like they hold a key or password, so nothing was searched.")
             elif name == PAGE_TOOL:
                 args = {**args, "max_chars": self._read_limit()}  # its own default is more than the model's memory
+            elif name == OLD_TOOL:
+                args = {"url": str(args.get("url") or "").strip(), "date": str(args.get("date") or "").strip()[:40], "max_chars": self._read_limit()}
+                if holds_secret(args["url"]):
+                    raise PluginError("That address looks like it holds a key or password, so nothing was sent.")
             request = self._web_request(plugin, tool, name, args, run)
             if request is not None:
                 decision = run.request_approval(request, agent)
@@ -1360,6 +1364,12 @@ class AgentTeam:
                 return self._search_answer(text, args["query"], plugin.name, run)
             if name == PAGE_TOOL and not is_error:
                 run.web_opened += [url for url in (str(args.get("url") or "").strip(),) if url in run.web_found]
+                text = part_of_file(text, 0, self._read_limit(), _token_chars)
+            if name == OLD_TOOL and not is_error:
+                link = old_link(text)
+                if link:
+                    run.web_found.setdefault(link, "Old copy")
+                    run.web_opened.append(link)
                 text = part_of_file(text, 0, self._read_limit(), _token_chars)
             self._budget(run, len(text.encode("utf-8")))
             wrapped, signals = wrap_untrusted(f"{plugin.name} plugin: {tool}", text)
@@ -1388,6 +1398,14 @@ class AgentTeam:
             request.command = f"Search the internet for: {args['query']}"
             request.warnings = (warning,)
             request.key = (plugin.id, tool, args["query"])  # a yes to these words is no yes to others
+            return request
+        if name == OLD_TOOL:
+            warning = old_page_warning(args["url"], run.web_found, run.notes, run.said, run.personal or (self.attached is not None and bool(self.attached.files)))
+            if not warning:
+                return request if plugin.ask and not (alone and warning == "") else None
+            request.command = f"Ask the Internet Archive for old copies of: {args['url']}"
+            request.warnings = (warning,)
+            request.key = (plugin.id, tool, args["url"])  # a yes to this address is no yes to others
             return request
         if name == PAGE_TOOL and alone and str(args.get("url") or "").strip() in run.web_found:
             return None  # an address the search returned carries nothing of the person's
