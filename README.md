@@ -404,7 +404,9 @@ reaches the assistant's own chats or memory.
 - **Your Claude project can ask the room**, once you switch on "It can ask questions here". It puts a file
   `<name>.json` with `{"text": "..."}` in a `questions` folder beside `rooms` (`"seats"` and `"room"` are
   optional). The question gets a room of its own, marked Project, and one answer from each. What became of
-  it is in `questions/done`. At most 6 a day, never in safe mode, and never while someone is being answered.
+  it is in `questions/done`. Each answer counts toward the daily limit above. Never in safe mode, and never while someone is being answered.
+  With `"documents": [{"name": "...", "text": "..."}]` (up to 4) it asks for a review of a finished text. That
+  room holds only the text, none of Sam's notes, plan or files.
   It can't keep a proposal, add to your rooms or speak for you.
 - Both companies' terms forbid using their answers to train another model, so don't train on a room.
 - Safe mode closes the room. Other people can't open it. You can from [your phone](#on-your-phone-and-for-people-you-trust-off-by-default).

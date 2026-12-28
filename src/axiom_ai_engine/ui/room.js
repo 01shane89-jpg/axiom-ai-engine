@@ -91,7 +91,7 @@ function drawRoomProject() {
     el("p", { class: "hint", text: "Keeps a copy of every room in your answers folder, so you don't have to paste anything into the project. What it reads goes to Anthropic. Switching this off deletes the copies." }),
     project.problem ? el("p", { class: "room-problem", text: project.problem }) : null,
     el("label", { class: "choice" }, asks, el("strong", { text: "It can ask questions here" })),
-    el("p", { class: "hint", text: `Each question gets a room of its own, marked Project, and one answer from everyone who is switched on. At most ${project.ask.limit} a day (${project.ask.today} today), and each answer counts toward the limits above. It can't keep a proposal or speak for you.` }))];
+    el("p", { class: "hint", text: `Each question gets a room of its own, marked Project, and one answer from everyone who is switched on. It asked ${project.ask.today} today. Each answer counts toward the limits above. It can't keep a proposal or speak for you.` }))];
 }
 
 function drawRoomLeaves() {

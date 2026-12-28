@@ -628,9 +628,42 @@ def test_what_the_project_may_not_ask(asking, monkeypatch):
         state, done = put(asking, f"bad{number}", **question)
         assert state == "refused" and why in done["why"], question
     assert not asking.seats["claude"].heard and len(asking.room.get(asking.id)["messages"]) == 2
-    monkeypatch.setattr(module, "ASK_LIMIT", 1)
-    assert put(asking, "one", text="First")[0] == "asked"
-    assert "already asked 1" in put(asking, "two", text="Second")[1]["why"]
+    # No limit of its own, but the outside seats' daily limit holds for the project too.
+    monkeypatch.setattr(module, "DAILY_LIMIT", 2)
+    for number in range(8):
+        assert put(asking, f"more{number}", text="Next")[0] == "asked"
+    assert len(asking.seats["claude"].heard) == 2 and asking.room.status()["project"]["ask"]["today"] == 8
+
+
+def test_a_review_brings_its_text_and_nothing_of_the_assistants(asking):
+    asking.room.plan.start.write_text("# Model\n\n## Next\n\n- One.\n", encoding="utf-8")
+    text = "Ships left the port. " * 4000  # ten times what a message may hold
+    state, done = put(asking, text="Attack this.", documents=[{"name": "Report.txt", "text": text}])
+    assert state == "asked" and done["state"] == "answered"
+    room = asking.room.get(done["room"])
+    assert room["title"] == "Project: review of Report.txt" and [item["name"] for item in room["shared"]] == ["documents/Report.txt"]
+    heard = asking.seats["claude"].heard[0]
+    assert heard["shared"][0]["text"] == text and heard["project_asks_now"] == "Attack this." and not {"plan", "files"} & set(heard)
+    # An edited text takes the place of the old one, and an ordinary room can't look into this one.
+    assert put(asking, "again", text="Better?", room=room["id"], documents=[{"name": "Report.txt", "text": "Ships left."}])[0] == "asked"
+    assert [item["text"] for item in asking.room.get(room["id"])["shared"]] == ["Ships left."]
+    put(asking, "plain", text="What next?")
+    assert not any(room["id"] in str(name) for name in asking.seats["claude"].heard[-1]["files"])
+
+
+def test_a_review_that_is_refused_leaves_no_room(asking):
+    say(asking, seats=["sam"])
+    _, plain = put(asking, "plain", text="Hello?")
+    before, good = len(asking.room.list()), {"name": "a.txt", "text": "x"}
+    for number, (more, why) in enumerate([
+        ({"documents": []}, "1 to 4"), ({"documents": [good] * 5}, "1 to 4"), ({"documents": "x"}, "1 to 4"), ({"documents": [good, good]}, "of its own"),
+        ({"documents": [{"name": "../a", "text": "x"}]}, "of its own"), ({"documents": [{"name": "a.txt"}]}, "of its own"), ({"documents": ["x"]}, "of its own"),
+        ({"documents": [{"name": "a.txt", "text": f"key {KEY}"}]}, "key or token"), ({"documents": [{"name": "a.txt", "text": "x" * 150_001}]}, "too long"),
+        ({"documents": [good], "room": plain["room"]}, "room of its own"), ({"documents": [good], "room": asking.id}, "room it started"),
+    ]):
+        state, done = put(asking, f"bad{number}", text="Attack this.", **more)
+        assert state == "refused" and why in done["why"], more
+    assert len(asking.room.list()) == before and asking.room.status()["project"]["ask"]["today"] == 1
 
 
 def test_an_old_or_half_written_question(asking):
