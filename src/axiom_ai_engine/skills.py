@@ -59,6 +59,10 @@ class Skill:
     kind: str = "skill"  # or "lesson"
     playbook: str = ""  # a lesson may belong to one playbook: it comes along whenever that one is used
     origin: str = ""  # a lesson: "everyday" or "coached"
+    # 'fallback: yes' marks a broad skill (general writing) that is handed over only when no
+    # specific skill matches. Its short common triggers ("write", "report") otherwise outscore
+    # a specific playbook, often on words in pasted source material rather than in the ask.
+    fallback: bool = False
 
 
 def _phrase(text: str) -> str:
@@ -174,7 +178,8 @@ class SkillLibrary:
             enabled = state.get(name, source == "built-in")
             triggers = tuple(word.strip().lower() for word in header.get("triggers", "").split(",") if 2 <= len(word.strip()) <= 60)[:20]
             skills[name] = Skill(name=name, description=header.get("description", "")[:300], source=source, path=str(file), enabled=enabled, triggers=triggers, exact=parse_exact(header.get("exact", "")), quote_check=header.get("quote_check", "").strip().lower() in ("on", "yes", "true"), fix_codes=parse_codes(header.get("fix_codes", "")),
-                                 kind="lesson" if header.get("kind", "").strip().lower() == "lesson" else "skill", playbook=header.get("playbook", ""), origin=header.get("origin", ""))
+                                 kind="lesson" if header.get("kind", "").strip().lower() == "lesson" else "skill", playbook=header.get("playbook", ""), origin=header.get("origin", ""),
+                                 fallback=header.get("fallback", "").strip().lower() in ("on", "yes", "true"))
         return sorted(skills.values(), key=lambda skill: skill.name)
 
     def _find(self, name: str) -> Skill:
@@ -222,14 +227,25 @@ class SkillLibrary:
         'triggers: sitrep, situation report'). A small local model often forgets to load a
         skill on its own, so a clear match is handed to it with the message instead."""
         words = " " + _NON_WORD.sub(" ", str(text or "").lower()) + " "
-        found: list[tuple[int, Skill]] = []
+        found: list[tuple[int, Skill, list[str]]] = []
         for skill in self.enabled():
             hits = [trigger for trigger in skill.triggers if " " + _NON_WORD.sub(" ", trigger).strip() + " " in words]
             if hits:
                 # Longer, more specific trigger words outweigh short general ones.
-                found.append((sum(len(hit) for hit in hits), skill))
+                found.append((sum(len(hit) for hit in hits), skill, hits))
+        specific = [hit for _count, skill, hits in found if not skill.fallback for hit in hits]
+        if specific:
+            # A fallback skill gives way to any specific skill, unless its own winning trigger is a
+            # named phrase of two or more words, longer than every specific trigger ("claim trail"
+            # over a bare "claim"). Short common words like "report" never keep it.
+            longest = max(len(hit) for hit in specific)
+
+            def keeps(hits: list[str]) -> bool:
+                best = max(hits, key=len)
+                return len(best.split()) >= 2 and len(best) > longest
+            found = [item for item in found if not item[1].fallback or keeps(item[2])]
         found.sort(key=lambda item: -item[0])
-        return [skill for _count, skill in found[:limit]]
+        return [skill for _count, skill, _hits in found[:limit]]
 
     def exact_note(self, text: str, earlier: list[str] | tuple[str, ...] = ()) -> str:
         """The note a switched-on skill pairs with this exact message, or "". A small model kept
