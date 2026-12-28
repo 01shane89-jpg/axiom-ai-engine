@@ -59,6 +59,10 @@ class Skill:
     kind: str = "skill"  # or "lesson"
     playbook: str = ""  # a lesson may belong to one playbook: it comes along whenever that one is used
     origin: str = ""  # a lesson: "everyday" or "coached"
+    # 'fallback: yes' marks a broad skill (general writing) that is handed over only when no
+    # specific skill matches. Its short common triggers ("write", "report") otherwise outscore
+    # a specific playbook, often on words in pasted source material rather than in the ask.
+    fallback: bool = False
 
 
 def _phrase(text: str) -> str:
@@ -174,7 +178,8 @@ class SkillLibrary:
             enabled = state.get(name, source == "built-in")
             triggers = tuple(word.strip().lower() for word in header.get("triggers", "").split(",") if 2 <= len(word.strip()) <= 60)[:20]
             skills[name] = Skill(name=name, description=header.get("description", "")[:300], source=source, path=str(file), enabled=enabled, triggers=triggers, exact=parse_exact(header.get("exact", "")), quote_check=header.get("quote_check", "").strip().lower() in ("on", "yes", "true"), fix_codes=parse_codes(header.get("fix_codes", "")),
-                                 kind="lesson" if header.get("kind", "").strip().lower() == "lesson" else "skill", playbook=header.get("playbook", ""), origin=header.get("origin", ""))
+                                 kind="lesson" if header.get("kind", "").strip().lower() == "lesson" else "skill", playbook=header.get("playbook", ""), origin=header.get("origin", ""),
+                                 fallback=header.get("fallback", "").strip().lower() in ("on", "yes", "true"))
         return sorted(skills.values(), key=lambda skill: skill.name)
 
     def _find(self, name: str) -> Skill:
@@ -228,6 +233,8 @@ class SkillLibrary:
             if hits:
                 # Longer, more specific trigger words outweigh short general ones.
                 found.append((sum(len(hit) for hit in hits), skill))
+        if any(not skill.fallback for _count, skill in found):
+            found = [item for item in found if not item[1].fallback]
         found.sort(key=lambda item: -item[0])
         return [skill for _count, skill in found[:limit]]
 
