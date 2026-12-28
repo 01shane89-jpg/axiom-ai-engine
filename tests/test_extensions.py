@@ -58,6 +58,18 @@ def test_a_specific_skill_beats_a_fallback_skill_whose_common_words_score_higher
     assert [skill.name for skill in library.matching("Draft a short brief on the floods.")] == ["writing"]
 
 
+def test_a_fallback_skill_keeps_an_ask_that_names_its_longer_phrase(home):
+    library = SkillLibrary(home)
+    for name, header in (("writing", "triggers: write, report, claim trail\nfallback: yes"), ("claim-check", "triggers: claim, viral post")):
+        folder = library.folder / name
+        folder.mkdir()
+        (folder / "SKILL.md").write_text(f"---\nname: {name}\ndescription: {name}.\n{header}\n---\nBody.\n", encoding="utf-8")
+        library.set_enabled(name, True)
+    assert [skill.name for skill in library.matching("Write the Claim Trail section for this claim.")] == ["writing"]
+    # A one-word trigger never keeps it, however long.
+    assert [skill.name for skill in library.matching("Write a report on this claim.")] == ["claim-check"]
+
+
 def test_own_skill_starts_off_and_can_be_switched_on(home):
     library = SkillLibrary(home)
     folder = library.folder / "my-style"

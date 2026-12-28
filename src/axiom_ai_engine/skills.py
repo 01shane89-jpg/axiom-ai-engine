@@ -227,16 +227,25 @@ class SkillLibrary:
         'triggers: sitrep, situation report'). A small local model often forgets to load a
         skill on its own, so a clear match is handed to it with the message instead."""
         words = " " + _NON_WORD.sub(" ", str(text or "").lower()) + " "
-        found: list[tuple[int, Skill]] = []
+        found: list[tuple[int, Skill, list[str]]] = []
         for skill in self.enabled():
             hits = [trigger for trigger in skill.triggers if " " + _NON_WORD.sub(" ", trigger).strip() + " " in words]
             if hits:
                 # Longer, more specific trigger words outweigh short general ones.
-                found.append((sum(len(hit) for hit in hits), skill))
-        if any(not skill.fallback for _count, skill in found):
-            found = [item for item in found if not item[1].fallback]
+                found.append((sum(len(hit) for hit in hits), skill, hits))
+        specific = [hit for _count, skill, hits in found if not skill.fallback for hit in hits]
+        if specific:
+            # A fallback skill gives way to any specific skill, unless its own winning trigger is a
+            # named phrase of two or more words, longer than every specific trigger ("claim trail"
+            # over a bare "claim"). Short common words like "report" never keep it.
+            longest = max(len(hit) for hit in specific)
+
+            def keeps(hits: list[str]) -> bool:
+                best = max(hits, key=len)
+                return len(best.split()) >= 2 and len(best) > longest
+            found = [item for item in found if not item[1].fallback or keeps(item[2])]
         found.sort(key=lambda item: -item[0])
-        return [skill for _count, skill in found[:limit]]
+        return [skill for _count, skill, _hits in found[:limit]]
 
     def exact_note(self, text: str, earlier: list[str] | tuple[str, ...] = ()) -> str:
         """The note a switched-on skill pairs with this exact message, or "". A small model kept
