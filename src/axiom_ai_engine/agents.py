@@ -1874,7 +1874,7 @@ def ask_reminder(text: str) -> str:
         ask = ask[:300].rsplit(" ", 1)[0] + " ..."
     if not ask or len(body) - len(ask) < 40:
         return ""
-    return f"\n\n(The person's task, as they asked it: \"{ask}\" Answer exactly that, in the form asked for.)"
+    return f"\n\n(The person's task, as they asked it: \"{ask}\" Answer exactly that, in the form asked for, keeping every rule of the skill above.)"
 
 
 def give_lessons(run: Run, lessons: list[tuple[str, str]], agent: str = "lead") -> list[str]:

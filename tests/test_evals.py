@@ -194,7 +194,7 @@ def test_matching_skill_is_handed_over_with_the_message(app, tmp_path):  # noqa:
     ask("Write only the header line of a SITREP.\n- Wire report, Dec 18: officials say dozens of vessels hit mines.")
     content = holder["client"].calls[-1]["messages"][-1]["content"]
     # The ask comes back last, after the skill's layout and the material.
-    assert content.rstrip().endswith('as they asked it: "Write only the header line of a SITREP." Answer exactly that, in the form asked for.)')
+    assert content.rstrip().endswith('as they asked it: "Write only the header line of a SITREP." Answer exactly that, in the form asked for, keeping every rule of the skill above.)')
     holder["client"].replies = [answer("Hi.")]
     ask("Hello there, how are the reps going?")
     assert "matches the skill" not in holder["client"].calls[-1]["messages"][-1]["content"]
