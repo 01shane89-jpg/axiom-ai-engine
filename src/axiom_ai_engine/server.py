@@ -26,7 +26,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from .mathtext import plain_maths
 from . import APP_NAME, __version__
-from .agents import turn_record, SCREEN_STEPS, AgentTeam, DraftStream, Run, lead_system, memory_block, rules_block, run_turn
+from .agents import ask_part, turn_record, SCREEN_STEPS, AgentTeam, DraftStream, Run, lead_system, memory_block, rules_block, run_turn
 from .artifacts import ArtifactServer, ArtifactStore, ChatArtifacts, artifacts_note, file_for, render
 from .brain import FileIndex
 from .audit import AuditLog
@@ -667,7 +667,10 @@ class Services:
             return []
         # Only passages that share at least two words with the question (one for a
         # one-word question), so small talk doesn't drag files into the answer.
-        passages = self.brain.search(text, limit=3, min_terms=2)
+        # With pasted material, search on the ask alone: the search keeps only the first words of
+        # the message, and those were the material's own boilerplate (dates, "source", "exercise"),
+        # which pulled unrelated real reports with real figures into the answer.
+        passages = self.brain.search(ask_part(text) or text, limit=3, min_terms=2)
         return passages + self.brain.follow_links(passages)
 
     # ---- tests (evals.py) ----------------------------------------------------------

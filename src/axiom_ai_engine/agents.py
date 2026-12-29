@@ -1861,20 +1861,25 @@ def skill_note(skills: list[tuple[str, str]]) -> str:
     return "".join(parts)
 
 
-def ask_reminder(text: str) -> str:
-    """The person's own ask, repeated after a handed-over skill. A skill's full layout and the
-    pasted material come after the ask, and a small model then writes the whole product when
-    one part was asked for. Only when there is material after the ask, so a short message is
-    not simply said twice."""
+def ask_part(text: str) -> str:
+    """The person's own ask when pasted material follows it, else "". The ask ends at the first
+    blank line, or where pasted material starts (a list, a quote, a "Source:" or "Material:" line)."""
     body = str(text or "").strip()
-    # The ask ends at the first blank line, or where pasted material starts (a list, a quote, a
-    # "Source:" or "Material:" line).
     ask = re.split(r"\n\s*\n|\n(?=\s*(?:[-*>\"'“]|source|material))", body, maxsplit=1, flags=re.IGNORECASE)[0].strip()
     if len(ask) > 300:
         ask = ask[:300].rsplit(" ", 1)[0] + " ..."
     if not ask or len(body) - len(ask) < 40:
         return ""
-    return f"\n\n(The person's task, as they asked it: \"{ask}\" Answer exactly that, in the form asked for.)"
+    return ask
+
+
+def ask_reminder(text: str) -> str:
+    """The person's own ask, repeated after a handed-over skill. A skill's full layout and the
+    pasted material come after the ask, and a small model then writes the whole product when
+    one part was asked for. Only when there is material after the ask, so a short message is
+    not simply said twice."""
+    ask = ask_part(text)
+    return f"\n\n(The person's task, as they asked it: \"{ask}\" Answer exactly that, in the form asked for.)" if ask else ""
 
 
 def give_lessons(run: Run, lessons: list[tuple[str, str]], agent: str = "lead") -> list[str]:
