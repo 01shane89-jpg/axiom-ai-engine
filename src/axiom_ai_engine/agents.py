@@ -1861,6 +1861,22 @@ def skill_note(skills: list[tuple[str, str]]) -> str:
     return "".join(parts)
 
 
+def ask_reminder(text: str) -> str:
+    """The person's own ask, repeated after a handed-over skill. A skill's full layout and the
+    pasted material come after the ask, and a small model then writes the whole product when
+    one part was asked for. Only when there is material after the ask, so a short message is
+    not simply said twice."""
+    body = str(text or "").strip()
+    # The ask ends at the first blank line, or where pasted material starts (a list, a quote, a
+    # "Source:" or "Material:" line).
+    ask = re.split(r"\n\s*\n|\n(?=\s*(?:[-*>\"'“]|source|material))", body, maxsplit=1, flags=re.IGNORECASE)[0].strip()
+    if len(ask) > 300:
+        ask = ask[:300].rsplit(" ", 1)[0] + " ..."
+    if not ask or len(body) - len(ask) < 40:
+        return ""
+    return f"\n\n(The person's task, as they asked it: \"{ask}\" Answer exactly that, in the form asked for.)"
+
+
 def give_lessons(run: Run, lessons: list[tuple[str, str]], agent: str = "lead") -> list[str]:
     """The lessons not given yet this turn, each shown to the person as a step."""
     given = run.__dict__.setdefault("lessons_given", set())
@@ -1910,6 +1926,9 @@ def run_turn(team: AgentTeam, run: Run, history: list[dict[str, Any]], text: str
     # prompt, so a spoken turn also carries a short note. It is taken off again before
     # the conversation is saved.
     user_message = {"role": "user", "content": text + skill_note(skills or []) + lesson_note([body for _name, body in lessons or []]) + context_note(passages or []) + artifacts + (voice_note(language) if voice else "")}
+    reminder = ask_reminder(text) if skills else ""
+    if reminder:
+        user_message["content"] += reminder
     if exact_note:
         # A switched-on playbook's own note for exactly this message goes last, after the voice
         # note, so the model reads it right before it answers. It overrides the playbook's other
