@@ -189,3 +189,18 @@ def test_writing_a_file_asks_the_index_to_look_again(parts, home, workspace):
     messages = [{"role": "system", "content": "s"}, {"role": "user", "content": "save a note"}]
     team.run_loop("lead", messages, Run("c000000000000"), "lead")
     assert (workspace / "note.md").read_text(encoding="utf-8") == "hello" and pokes == [1]
+
+
+def test_auto_context_searches_the_ask_not_the_pasted_material(app, workspace):  # noqa: F811
+    _server, services, _holder = app
+    write(workspace / "harbour.md", "The Exampleville council voted seven to two to ban drone flights over the harbour.\n")
+    write(workspace / "mines.md", "Exercise material, fictional source, Dec 2026: tankers struck mines near the strait.\n")
+    services.folders.add(str(workspace), "read")
+    services.brain.refresh_all()
+    team = type("T", (), {"extras": lambda self: {"files_on": True}})()
+    settings = {"auto_context": True}
+    message = "Explain how the council voted on the drone ban.\n- Exercise material, fictional source, Dec 2026: notes from the session."
+    paths = [hit["path"] for hit in services.context_for(team, settings, message)]
+    assert "harbour.md" in paths and "mines.md" not in paths
+    # Without material after it, the whole message is searched as before.
+    assert [hit["path"] for hit in services.context_for(team, settings, "tankers struck mines near the strait?")] == ["mines.md"]
