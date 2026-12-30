@@ -50,11 +50,11 @@ COMMON = frozenset("a an and are as at by for from in into is it its of on or ou
 WHOLE_CHARS = 14000  # about 3,500 tokens: fits the smaller 16K window with room for the chat
 HOW = (
     "Answer from these lines only, and say when the check ran. "
-    "Copy numbers, dates and names as written; a number belongs only to the line it is in. Never add up numbers from "
-    "different lines: if a total isn't written there, say the report gives none and why. "
+    "Copy numbers, dates and names as written; a number belongs only to the line it is in. Do no sums: give a "
+    "total only when a line writes one, otherwise say the report has none and why. "
     "Only say something is under a limit when its own line gives that limit. "
     "Late, Not checked and Not confirmed never mean safe: say so. If the lines don't answer the question, say what is missing. "
-    "You can only read this report. You can't run, schedule or repeat a check, or fix anything: say so if asked, and never offer it. "
+    "You can only read this report. You can't run, schedule or repeat a check, or fix anything, and no helper can either: say so if asked, and never offer it. "
     "Don't offer to find out who is behind the probing."
 )
 
