@@ -358,6 +358,19 @@ ever claims a message was sent when it wasn't, the app adds a correction.
   folder you chose. Later updates are `<message number>-2.json` and so on.
 - Safe mode blocks all of it, and checking for answers doesn't keep the app unlocked.
 
+## Read your own security report
+
+Off until you set it up in Settings > Security report. If your website publishes a security report for
+you, the assistant can read it and answer "How secure are we today?" or "What should I fix first?".
+
+- It needs the report's https address and a key that can only read that report. The key is kept in its
+  own file, never shown or logged, and changing the address clears it. Redirects are refused.
+- It only reads. A chat that has read the report stays on your own computers: messages to Claude and
+  plugins are off in it. Safe mode and people on a phone can't use it.
+- The site answers `GET` with `{"v": 1, "made": "...", "headline": "...", "sections": [{"id", "title",
+  "state", "checked", "lines": ["..."]}]}`. Write finished sentences, the summary first: the assistant
+  is told to copy numbers, not work them out.
+
 ## A room with Claude and ChatGPT
 
 The two speech bubbles in the left rail open a room for working out how to improve the assistant.

@@ -50,6 +50,7 @@ from .room import Room
 from .other_computer import OtherComputer, PairingCode
 from .prefsync import PrefSync
 from .gpustat import computer_name, local_gpus, remote_gpus, report_url
+from .security_report import ReportError, SecurityReport
 from .sealed_net import NetError
 from .sealed_vm import SealedBrowser, SealedError
 from .sysinfo import SystemInfo
@@ -78,6 +79,7 @@ STATIC_FILES = {
     "/vad.js": ("vad.js", "text/javascript; charset=utf-8"),
     "/avatar.js": ("avatar.js", "text/javascript; charset=utf-8"),
     "/claude.js": ("claude.js", "text/javascript; charset=utf-8"),
+    "/security_report.js": ("security_report.js", "text/javascript; charset=utf-8"),
     "/courses.js": ("courses.js", "text/javascript; charset=utf-8"),
     "/artifacts.js": ("artifacts.js", "text/javascript; charset=utf-8"),
     "/artifacts.css": ("artifacts.css", "text/css; charset=utf-8"),
@@ -204,6 +206,7 @@ class Services:
         self.desktop = open_desktop(locked=self.guard.locked, settings=self.settings.load, own_profile=str((home / "own-browser").resolve()), sealed=self.sealed)
         self.desktop.guard_own()
         self.claude = ClaudeLine(home, self.guard.locked)
+        self.security = SecurityReport(home, self.guard.locked)
         self.room = Room(
             home, locked=self.guard.locked, record=self.audit.record, sam_ready=self.chat_ready,
             sam_name=lambda: self.settings.load().get("assistant_name") or "the assistant",
@@ -482,7 +485,7 @@ class Services:
 
     def make_team(self, client: ChatClient, settings: dict[str, Any], remember: Callable[[str, str], str] | None, *, read_only: bool = False, skills: Any = None, assist: bool = False, screen: bool = True, chat: str = "") -> AgentTeam:
         # chat: the chat whose artifacts the lead may make and change; none in tests and benches.
-        return AgentTeam(client=client, folders=self.folders, files=self.files, commands=self.commands, audit=self.audit, settings=settings, skills=skills or self.skills, plugins=self.plugins, remember=remember, brain=self.brain, read_only=read_only, claude=self.claude, desktop=self.desktop if assist else None, private_client=lambda: self.private_client(settings),
+        return AgentTeam(client=client, folders=self.folders, files=self.files, commands=self.commands, audit=self.audit, settings=settings, skills=skills or self.skills, plugins=self.plugins, remember=remember, brain=self.brain, read_only=read_only, claude=self.claude, security=self.security, desktop=self.desktop if assist else None, private_client=lambda: self.private_client(settings),
                          computer=self.desktop if screen and not read_only else None, system=self.system_report, gpu=self.gpu_report,
                          wake=self.wake_other_computer if settings.get("remote_model_url") and not read_only else None, artifacts=ChatArtifacts(self.artifacts, chat) if chat else None)
 
@@ -1526,6 +1529,21 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
         services.claude.set_up(**{key: str(body[key] or "") for key in ("url", "token", "folder") if key in body})
         status = services.claude.status()
         services.audit.record("claude_line_set_up", on=status["ready"])
+        return status
+
+    @route("GET", "/api/security-report")
+    def security_report_status(body: dict, query: dict) -> Any:
+        return services.security.status()
+
+    @route("POST", "/api/security-report")
+    def security_report_set_up(body: dict, query: dict) -> Any:
+        """Set or clear the address and key. The key is never sent back."""
+        try:
+            services.security.set_up(**{key: str(body[key] or "") for key in ("url", "key") if key in body})
+        except ReportError as error:
+            raise ApiError(400, str(error)) from error
+        status = services.security.status()
+        services.audit.record("security_report_set_up", on=status["ready"])
         return status
 
     @route("GET", "/api/sealed-browser")
