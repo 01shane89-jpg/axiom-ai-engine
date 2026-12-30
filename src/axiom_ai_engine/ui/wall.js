@@ -201,7 +201,7 @@ function firewallView() {
   const data = wall.traffic, act = (method, body) => async () => { try { wall.traffic = await api(method, "/api/wall/traffic", body); $("wall-error").textContent = ""; renderWall(); } catch (error) { $("wall-error").textContent = error.message; } };
   if (!data) return el("p", { class: "wl-empty", text: "Looking…" });
   if (!data.possible) return el("p", { class: "wl-empty", text: "Only a Windows computer can be watched." });
-  const limits = el("p", { class: "wl-where", text: "It sees connections that stay open for a couple of seconds. It misses very short ones, most video and some browser traffic, and anything while this app is closed." });
+  const limits = el("p", { class: "wl-where", text: (data.nameless ? "This computer doesn't tell apps the names of the places it connects to, so you see the start of each address instead. " : "") + "It sees connections that stay open for a couple of seconds. It misses very short ones, most video and some browser traffic, and anything while this app is closed." });
   if (!data.on && !data.programs.length) return el("div", { class: "wl-start" }, el("h3", { text: "See which programs go online" }),
     el("p", { text: "This is the first step of your firewall. It only watches and blocks nothing. The record stays on this computer, is dropped after 30 days, and leaves out the sites you visit in your browser." }), limits, el("button", { class: "wl-do", type: "button", text: "Start watching", onclick: act("POST", { on: true }) }));
   const pages = Math.max(1, Math.ceil(data.programs.length / 6));

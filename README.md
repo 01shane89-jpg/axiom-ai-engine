@@ -283,7 +283,8 @@ have connected (see above) and on a phone you add, with the most important gap f
 - It can't show a break-in these checks weren't built to notice.
 
 **Firewall** in the same window shows which programs go online and where to. Off until you press **Start
-watching**, and it only watches: nothing is blocked.
+watching**, and it only watches: nothing is blocked. On a computer that keeps no list of
+place names (seen with Tailscale on), it shows the start of each address instead and says so.
 
 - Every two seconds, while the app is open, it reads the connections Windows shows any program. It
   misses very short ones, where UDP traffic goes (most video), and anything while the app is closed.

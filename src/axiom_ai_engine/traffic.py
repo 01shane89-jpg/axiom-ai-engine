@@ -3,7 +3,8 @@
 Every two seconds, while the app is open and the person has switched it on, this reads the list of
 open connections that Windows shows any program. Nothing is blocked, slowed or changed, and it needs
 no administrator rights. The names of places come from what Windows itself looked up a moment ago, so
-no question about them ever leaves the computer.
+no question about them ever leaves the computer. On a computer where that list is empty (seen with a
+VPN that answers look-ups itself) the start of the address is shown instead, and the page says so.
 
 What it can't see is said on the page rather than hidden: a connection that opens and closes between
 two looks, where UDP traffic goes (much of a browser's traffic), and anything while the app is closed.
@@ -42,7 +43,7 @@ MAX_PROGRAMS = 400
 MAX_PLACES = 150
 MAX_NAMES = 5000
 BROWSERS = {"chrome", "msedge", "msedgewebview2", "firefox", "brave", "opera", "vivaldi", "iexplore", "arc", "librewolf", "chromium"}
-HOME, UNNAMED = "Your own network", "An address with no name"
+HOME = "Your own network"
 _TWO_PART = {"ac", "co", "com", "edu", "go", "gov", "ne", "net", "or", "org"}
 NAMES_SCRIPT = r"""
 $ErrorActionPreference = 'Stop'
@@ -85,6 +86,14 @@ def near_home(text: str) -> bool:
     if found is None:
         return False
     return found.is_private or found.is_link_local or (found.version == 4 and found in ipaddress.ip_network("100.64.0.0/10"))
+
+
+def unnamed(text: str) -> str:
+    """A place whose name isn't known: the start of its address, so one company's many addresses stay one line."""
+    found = _address(text)
+    if found is None:
+        return "An address it couldn't read"
+    return "Addresses at " + (".".join(str(found).split(".")[:2]) + ".x.x" if found.version == 4 else ":".join(found.exploded.split(":")[:2]) + ":…")
 
 
 def folder_kind(path: str) -> str:
@@ -242,6 +251,7 @@ class TrafficWatch:
         self._who: dict[int, Program] = {}
         self._names: dict[str, str] = {}
         self._asked_names = float("-inf")
+        self._nameless = False  # Windows was asked for names and had none at all
         self._saved = float("-inf")
         self._problem = ""
         self._data = self._load()
@@ -327,6 +337,7 @@ class TrafficWatch:
             if any(not near_home(link.far[0]) and str(_address(link.far[0])) not in self._names for link in fresh) and time.monotonic() - self._asked_names > NAMES_EVERY:
                 self._asked_names = time.monotonic()
                 self._names.update(self._table.names())
+                self._nameless = not self._names
                 while len(self._names) > MAX_NAMES:
                     self._names.pop(next(iter(self._names)))
         except Exception as error:  # a watcher that dies quietly would look like a quiet network
@@ -363,7 +374,7 @@ class TrafficWatch:
         if entry["browser"]:
             return
         address = str(_address(link.far[0]))
-        place = HOME if near_home(address) else site(self._names[address]) if address in self._names else UNNAMED
+        place = HOME if near_home(address) else site(self._names[address]) if address in self._names else unnamed(address)
         places = entry["places"]
         if place not in places:
             if len(places) >= MAX_PLACES:
@@ -399,7 +410,7 @@ class TrafficWatch:
                              "first": entry["first"], "last": entry["last"], "today": entry["days"].get(today, 0), "week": sum(entry["days"].get(day, 0) for day in days),
                              "new": not learning and entry["first"] > learned_on and entry["first"] in days, "places": places[:40], "place_count": len(places), "more": bool(entry.get("more"))})
             rows.sort(key=lambda row: (row["new"], row["last"], row["week"]), reverse=True)
-            return {"possible": self.possible, "on": bool(self._data["on"]), "since": self._data["since"], "problem": self._problem, "learning": learning, "learned": min(learned, LEARN_DAYS), "learn_days": LEARN_DAYS,
+            return {"possible": self.possible, "on": bool(self._data["on"]), "since": self._data["since"], "problem": self._problem, "nameless": self._nameless, "learning": learning, "learned": min(learned, LEARN_DAYS), "learn_days": LEARN_DAYS,
                     "watched_today": round(watched.get(today, 0)), "watched_week": round(sum(watched.get(day, 0) for day in days)), "keep_days": KEEP_DAYS, "programs": rows, "left_out": bool(self._data.get("left_out"))}
 
 

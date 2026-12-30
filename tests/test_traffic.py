@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from axiom_ai_engine import traffic
-from axiom_ai_engine.traffic import HOME, NAMES_SCRIPT, UNNAMED, Link, Program, TrafficWatch, folder_kind, near_home, read_names, site
+from axiom_ai_engine.traffic import HOME, NAMES_SCRIPT, Link, Program, TrafficWatch, folder_kind, near_home, read_names, site, unnamed
 from test_server import app, request  # noqa: F401  (fixture)
 
 NOW = datetime(2026, 12, 30, 12, tzinfo=timezone.utc)
@@ -93,7 +93,22 @@ def test_sites_visited_in_a_browser_are_never_kept(watch):
 def test_home_unnamed_and_itself(watch):
     watch.table.now = [link(far="192.168.77.2"), link(far="8.8.4.4", near=2), link(far="127.0.0.1", near=3), link(far="::1", near=4), link(far="::ffff:93.184.216.34", near=5)]
     watch.look()
-    assert {place["name"]: place["times"] for place in rows(watch)["Oven timer"]["places"]} == {HOME: 1, UNNAMED: 1, "bakery.co.jp": 1}
+    assert {place["name"]: place["times"] for place in rows(watch)["Oven timer"]["places"]} == {HOME: 1, "Addresses at 8.8.x.x": 1, "bakery.co.jp": 1}
+    assert watch.view()["nameless"] is False
+
+
+def test_a_computer_that_gives_no_names_says_so_and_shows_where_the_addresses_start(watch):
+    watch.table.book = {}
+    watch.table.now = [link(), link(far="93.184.9.9", near=2), link(far="2606:2800:220:1::1", near=3)]
+    watch.look()
+    assert {place["name"]: place["times"] for place in rows(watch)["Oven timer"]["places"]} == {"Addresses at 93.184.x.x": 2, "Addresses at 2606:2800:…": 1}
+    assert watch.view()["nameless"] is True and watch.view()["problem"] == ""
+    # Names come back, for example after a VPN is switched off: the page stops saying it.
+    watch.table.book, watch._asked_names = {"93.184.216.34": "api.bakery.co.jp"}, float("-inf")
+    watch.table.now = [link(near=4), link(far="8.8.4.4", near=5)]
+    watch.look()
+    assert watch.view()["nameless"] is False and "bakery.co.jp" in [place["name"] for place in rows(watch)["Oven timer"]["places"]]
+    assert unnamed("nonsense") == "An address it couldn't read"
 
 
 def test_a_look_that_fails_says_so_and_is_not_counted_as_watched(watch):
@@ -184,7 +199,10 @@ def test_a_real_windows_computer_shows_a_real_connection(tmp_path, monkeypatch):
     watch.stop()
     assert view["problem"] == ""
     mine = next(row for row in view["programs"] if row["name"] == "This app")
-    assert mine["exe"].lower().startswith("python") and "github.com" in [place["name"] for place in mine["places"]], view
+    places = [place["name"] for place in mine["places"]]
+    assert mine["exe"].lower().startswith("python"), view
+    # Some computers keep no list of names (seen behind Tailscale): then it must say so and show the address.
+    assert places == ([unnamed(far)] if view["nameless"] else ["github.com"]), view
     other = traffic.WindowsTable()
     about = other.programs({4, __import__("os").getpid()})
     assert about[4].exe.lower() == "system" and other._says("C:\\Windows\\explorer.exe")[1] == "Microsoft Corporation"
