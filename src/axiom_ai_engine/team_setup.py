@@ -81,8 +81,8 @@ WHISPER_MODEL = _hf("ggerganov/whisper.cpp", "5359861c739e955e79d9a303bcbc70fb98
 # llama.cpp (MIT). Vulkan on Windows: one file for NVIDIA, AMD and Intel cards, and it falls back to
 # the processor. The Mac file uses the Mac's own graphics.
 ENGINE = Release("ggml-org/llama.cpp", "b12909", "llama-server", {"windows": r"-bin-win-vulkan-x64\.zip$", "mac": r"-bin-macos-arm64\.(zip|tar\.gz)$"})
-# whisper.cpp (MIT) publishes no ready-made program for the Mac.
-HEARING = Release("ggml-org/whisper.cpp", "v1.9.5", "whisper-server", {"windows": r"^whisper-(v[\d.]+-)?bin-(win-)?(cpu-)?x64\.zip$"})
+# whisper.cpp (MIT) puts its programs under build tags (b5454 is v1.9.5), and has none ready-made for the Mac.
+HEARING = Release("ggml-org/whisper.cpp", "b5454", "whisper-server", {"windows": r"^whisper-([bv][\d.]+-)?bin-(win-)?(cpu-)?x64\.zip$"})
 
 
 def this_system() -> str:
