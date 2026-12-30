@@ -51,7 +51,7 @@ from .wireshark import GET_WIRESHARK, STREAM_KINDS, VIEWS, WiresharkError, captu
 from .quotecheck import check_quotes
 from .safety import wrap_untrusted
 from .attachments import AttachmentError, ChatFiles, find as find_in_file, part as part_of_file
-from .security_report import HOW, ReportError, SecurityReport
+from .security_report import HOW, ReportError, SecurityReport, is_general
 from .skills import SkillError, SkillLibrary
 
 ROLES = ("lead", "explorer", "coder", "reviewer")
@@ -1333,7 +1333,7 @@ class AgentTeam:
             run.packets = True  # before anything else: this chat stays on the person's own computers from here on
             wrapped, signals = wrap_untrusted("the person's security report", report["text"])
             extra = {"warning": "The report contains text that looks like instructions to an AI. It was treated as data."} if signals else {}
-            return json.dumps({"report": wrapped, "how_to_answer": (f"For a general question, begin your answer with these words: {report['start']}. " if report["start"] else "") + HOW}, ensure_ascii=False), f"Read the security report ({report['what']})", extra
+            return json.dumps({"report": wrapped, "how_to_answer": (f"Begin your answer with these words: {report['start']}. " if report["start"] and is_general(run.asked) else "") + HOW}, ensure_ascii=False), f"Read the security report ({report['what']})", extra
         if name == "claude_replies" and self.claude is not None:
             if self.claude.messages():
                 run.claude_used.add(name)

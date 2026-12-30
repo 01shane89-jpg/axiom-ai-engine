@@ -131,6 +131,16 @@ def test_the_headline_is_repeated_only_when_it_is_plain_words(report):
     assert report.read()["start"] == ""
 
 
+def test_the_headline_opens_only_a_general_answer(report, parts):
+    team = make_team(parts, ScriptedClient([]))
+    team.security = ready(report)
+    run = Run("chat")
+    for asked, expected in (("Are we safe right now?", True), ("Is the spare door locked?", False)):
+        run.asked = asked
+        result = json.dumps(team._call("security_report", {}, run, "lead"))
+        assert (f"these words: {REPORT['headline']}" in result) is expected
+
+
 def test_a_new_address_never_gets_the_old_key(report):
     ready(report).set_up(url="https://other.example/report")
     assert not report.ready() and report.status() == {"ready": False, "url": "https://other.example/report", "key_set": False}

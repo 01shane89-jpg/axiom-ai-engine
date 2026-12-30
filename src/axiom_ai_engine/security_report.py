@@ -52,8 +52,10 @@ HOW = (
     "Answer from these lines only, and say when the check ran. "
     "Copy numbers, dates and names as written; a number belongs only to the line it is in. Never add up numbers from "
     "different lines: if a total isn't written there, say the report gives none and why. "
+    "Only say something is under a limit when its own line gives that limit. "
     "Late, Not checked and Not confirmed never mean safe: say so. If the lines don't answer the question, say what is missing. "
-    "You can only read this report. You can't run, schedule or repeat a check, or fix anything: say so if asked, and never offer it."
+    "You can only read this report. You can't run, schedule or repeat a check, or fix anything: say so if asked, and never offer it. "
+    "Don't offer to find out who is behind the probing."
 )
 
 
@@ -176,7 +178,7 @@ class SecurityReport:
         asked = _words(text)
         names = self._setup().get("names")
         found = next((name for name in names if isinstance(name, str) and _about(asked, _words(name))), "") if isinstance(names, list) else ""
-        if not found and not GENERAL.search(text or ""):
+        if not found and not is_general(text):
             return ""
         about = f"a line about \"{found}\"" if found else "an answer to this"
         return f"\n\n(The person's security report probably has {about}. Unless they clearly mean something else, call security_report before you answer or ask what they mean.)"
@@ -216,6 +218,12 @@ class SecurityReport:
             return {"what": found["title"], "text": f"{top}\n\n{_block(found)}", "start": start}
         rest = "\n\n".join(_block({**item, "lines": item["lines"][:1]}) for item in sections)
         return {"what": "the overview", "text": f"{top}\nOnly the first line of each section is shown. Before you say something isn't in the report, call security_report again with the section it belongs to.\n\n{rest}", "start": start}
+
+
+def is_general(text: str) -> bool:
+    """Asked about security as a whole, so the answer should open with the report's headline. On a
+    narrow question the headline was only in the way."""
+    return bool(GENERAL.search(text or ""))
 
 
 def _words(text: str) -> list[str]:
