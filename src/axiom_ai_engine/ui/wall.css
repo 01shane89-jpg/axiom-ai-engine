@@ -93,6 +93,23 @@ dialog.wall-dialog { width: min(1480px, 98vw); height: min(940px, 97vh); max-wid
 .wl-phone { display: flex; align-items: center; gap: 8px; }
 .wl-phone label { flex-direction: row; align-items: center; gap: 8px; margin: 0; color: inherit; }
 .wl-phone input { width: 150px; background: #04172c; border: 1px solid #2a6596; border-radius: 6px; padding: 7px 10px; }
+.wl-off-view { visibility: hidden; }
+.wl-flow { cursor: pointer; outline: none; --wire: #6fdcff; }
+.wl-flow-new { --wire: #ffb52e; }
+.wl-hit { fill: transparent; }
+.wl-flow:hover .wl-hit { fill: rgba(30,155,255,.09); }
+.wl-flow.wl-chosen .wl-hit { fill: rgba(30,155,255,.17); }
+.wl-flow:focus-visible .wl-hit { stroke: #8fe3ff; stroke-width: 3; }
+.wl-wire { stroke: var(--wire); stroke-width: 2.5; filter: drop-shadow(0 0 4px var(--wire)); }
+.wl-gate { fill: none; stroke: #7fa9cc; stroke-width: 2; }
+.wl-flow circle { fill: var(--wire); }
+.wl-paged { display: flex; flex-direction: column; }
+.wl-paged > :first-child { flex: 1; min-height: 0; }
+.wl-pages { display: flex; align-items: center; justify-content: center; gap: 14px; }
+.wl-places { max-height: 230px; overflow-y: auto; }
+.wl-start { max-width: 62ch; }
+.wl-start h3 { font-size: 26px; margin: 24px 0 8px; }
+.wl-start .wl-do { margin-top: 10px; }
 @keyframes wl-land { from { opacity: 0; } to { opacity: 1; } }
 @keyframes wl-glow { from { opacity: .5; } to { opacity: 1; } }
 @media (max-width: 1000px) {

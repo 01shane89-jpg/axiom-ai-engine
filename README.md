@@ -282,6 +282,16 @@ have connected (see above) and on a phone you add, with the most important gap f
 - The other computer's helper must be this version too. The wall is shut while the app is locked.
 - It can't show a break-in these checks weren't built to notice.
 
+**Firewall** in the same window shows which programs go online and where to. Off until you press **Start
+watching**, and it only watches: nothing is blocked.
+
+- Every two seconds, while the app is open, it reads the connections Windows shows any program. It
+  misses very short ones, where UDP traffic goes (most video), and anything while the app is closed.
+- For browsers it keeps only how often they connect, never the sites. The record stays in the data
+  home, is dropped after 30 days, and **Empty the record** clears it.
+- After seven days of watching it starts to point out programs it hasn't seen before.
+- A program's name and maker are what the program says about itself, not proof.
+
 ## Assist mode: a small window beside your work
 
 Press the side-window button in the tool rail. The full app is put away and a small window

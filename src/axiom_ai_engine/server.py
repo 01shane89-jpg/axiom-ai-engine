@@ -52,6 +52,7 @@ from .other_computer import OtherComputer, PairingCode
 from .prefsync import PrefSync
 from .gpustat import computer_name, local_gpus, remote_gpus, report_url
 from .security_report import ReportError, SecurityReport
+from .traffic import TrafficWatch
 from .wall import SecurityWall
 from .sealed_net import NetError
 from .sealed_vm import SealedBrowser, SealedError
@@ -240,6 +241,7 @@ class Services:
         self.remote.on_check = self._remote_checked
         self._computer_name = computer_name()
         self.wall = SecurityWall(home, name=lambda: self._computer_name, others=self.folders.others, locked=self.guard.locked)
+        self.traffic = TrafficWatch(home)
         self._meters: tuple[float, dict[str, Any]] | None = None
         self._meters_lock = threading.Lock()
         self.private_until = float("-inf")  # until then this computer's model stays loaded for a private chat
@@ -1587,6 +1589,24 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
         services.wall.remove_phone(device)
         return services.wall.view()
 
+    # What goes online from this computer (traffic.py). It watches; it can't block anything.
+    @route("GET", "/api/wall/traffic")
+    def traffic_view(body: dict, query: dict) -> Any:
+        return services.traffic.view()
+
+    @route("POST", "/api/wall/traffic")
+    def traffic_switch(body: dict, query: dict) -> Any:
+        on = body.get("on") is True
+        services.traffic.switch(on)
+        services.audit.record("traffic_watch", on=on)
+        return services.traffic.view()
+
+    @route("DELETE", "/api/wall/traffic")
+    def traffic_forget(body: dict, query: dict) -> Any:
+        services.traffic.forget()
+        services.audit.record("traffic_forgotten")
+        return services.traffic.view()
+
     @route("GET", "/api/sealed-browser")
     def sealed_status(body: dict, query: dict) -> Any:
         return services.sealed.status()
@@ -2471,12 +2491,14 @@ class AppServer:
         self._thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
         self._thread.start()
         self.services.artifact_pages.start()
+        self.services.traffic.start()
 
     def stop(self) -> None:
         self.services.face.stop()
         for other in self.services.folders.others:
             other.stop()
         self.services.prefsync.stop()
+        self.services.traffic.stop()
         self.services.sealed.app_closing()
         self.services.artifact_pages.stop()
         self.httpd.shutdown()
