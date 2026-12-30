@@ -8,7 +8,7 @@
 const SVG = "http://www.w3.org/2000/svg";
 const WORDS = { on: "Up", partial: "Partly up", off: "Missing", unknown: "Not checked" };
 const RISKS = { high: "High risk", medium: "Medium risk", low: "Low risk" };
-const wall = { data: null, device: "", view: "wall", pick: "", timer: 0 };
+const wall = { data: null, device: "", view: "wall", pick: "", timer: 0, traffic: null, program: "", page: 0, sure: false, trafficTimer: 0 };
 
 function draw(tag, props = {}, ...children) {
   const node = document.createElementNS(SVG, tag);
@@ -171,7 +171,75 @@ function doorsView() {
       el("ul", { class: "wl-rows" }, ...rows.map((row) => el("li", {}, el("span", { text: row.app }), el("b", { text: `${row.ports.length + row.more > 1 ? "doors" : "door"} ${row.ports.join(", ")}${row.more ? ` and ${row.more} more` : ""}` })))), rows.length ? null : el("p", { text: "None." })); }))));
 }
 
-const VIEWS = { wall: ["The wall", wallView], defenses: ["All defenses", defensesView], week: ["This week", weekView], doors: ["Open doors", doorsView] };
+// What goes online from this computer (traffic.py). A gate drawn as an outline is an open one:
+// nothing is held back here, and the picture must not suggest that it is.
+const minutes = (seconds) => (seconds < 60 ? "under a minute" : seconds < 5400 ? plural(Math.round(seconds / 60), "minute") : plural(Math.round(seconds / 3600), "hour"));
+const reach = (row) => (row.browser ? "sites are never written down" : row.place_count ? `${plural(row.place_count, "place")}${row.more ? " or more" : ""}` : "");
+
+function trafficPicture(rows, picked) {
+  const svg = draw("svg", { class: "wl-ring wl-traffic", viewBox: "0 20 800 500", role: "group", "aria-label": "Programs on the left, where they connect on the right. Every gate is open." });
+  rows.forEach((row, index) => {
+    const y = 66 + index * 78, pick = () => { wall.program = row.id; renderWall(); }, place = row.browser ? "Websites" : row.places[0]?.name || "", short = (text, most) => (text.length > most ? `${text.slice(0, most - 1)}…` : text);
+    svg.append(draw("g", { class: `wl-flow${row.new ? " wl-flow-new" : ""}${row.id === picked?.id ? " wl-chosen" : ""}`, role: "button", tabindex: 0, "aria-label": `${row.name}: ${reach(row)}`, onclick: pick, onkeydown: (event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); pick(); } } },
+      draw("title", { text: `${row.name}${place ? ` to ${place}` : ""}` }), draw("rect", { class: "wl-hit", x: 0, y: y - 38, width: 800, height: 76 }),
+      draw("path", { class: "wl-wire", d: `M236 ${y}H556` }), draw("path", { class: "wl-gate", d: `M378 ${y - 34}V${y - 12}M422 ${y - 34}V${y - 12}M378 ${y - 34}H422M378 ${y + 12}V${y + 34}M422 ${y + 12}V${y + 34}M378 ${y + 34}H422` }),
+      draw("circle", { cx: 230, cy: y, r: 6 }), draw("circle", { cx: 562, cy: y, r: 5 }),
+      draw("text", { class: "wl-name", x: 214, y: y - 2, "text-anchor": "end", text: short(row.name, 28) }), draw("text", { class: "wl-note", x: 214, y: y + 16, "text-anchor": "end", text: row.new ? "new this week" : row.today ? `${plural(row.today, "connection")} today` : `last on ${wallDay(row.last)}` }),
+      draw("text", { class: "wl-name", x: 578, y: y - 2, text: short(place, 26) }), draw("text", { class: "wl-note", x: 578, y: y + 16, text: row.browser ? "not written down" : row.place_count > 1 ? `and ${row.place_count - 1} more` : "" })));
+  });
+  return svg;
+}
+
+function programCard(row) {
+  return el("section", { class: `wl-card${row.new ? " wl-open" : ""}` }, el("p", { class: "wl-chip", text: row.new ? "New this week" : `First seen ${wallDay(row.first)}` }), el("h3", { text: row.name }),
+    el("p", { class: "wl-where", text: `${row.exe ? `${row.exe}, in ${row.folder}.` : "It closed before Windows could say what it was."} ${row.maker ? `It says it is made by ${row.maker}.` : "It doesn't say who made it."}` }),
+    row.browser ? el("p", { text: "The sites you visit are never written down here, only how often the browser connects." })
+      : el("ul", { class: "wl-rows wl-places" }, ...row.places.map((place) => el("li", {}, el("span", { text: place.name }), el("b", { text: plural(place.times, "time") })))));
+}
+
+function firewallView() {
+  const data = wall.traffic, act = (method, body) => async () => { try { wall.traffic = await api(method, "/api/wall/traffic", body); $("wall-error").textContent = ""; renderWall(); } catch (error) { $("wall-error").textContent = error.message; } };
+  if (!data) return el("p", { class: "wl-empty", text: "Looking…" });
+  if (!data.possible) return el("p", { class: "wl-empty", text: "Only a Windows computer can be watched." });
+  const limits = el("p", { class: "wl-where", text: "It sees connections that stay open for a couple of seconds. It misses very short ones, most video and some browser traffic, and anything while this app is closed." });
+  if (!data.on && !data.programs.length) return el("div", { class: "wl-start" }, el("h3", { text: "See which programs go online" }),
+    el("p", { text: "This is the first step of your firewall. It only watches and blocks nothing. The record stays on this computer, is dropped after 30 days, and leaves out the sites you visit in your browser." }), limits, el("button", { class: "wl-do", type: "button", text: "Start watching", onclick: act("POST", { on: true }) }));
+  const pages = Math.max(1, Math.ceil(data.programs.length / 6));
+  wall.page = Math.min(wall.page, pages - 1);
+  const rows = data.programs.slice(wall.page * 6, wall.page * 6 + 6), picked = data.programs.find((row) => row.id === wall.program) || rows[0];
+  const turn = (step) => { wall.page += step; wall.program = ""; renderWall(); };
+  return el("div", { class: "wl-home" }, el("div", { class: "wl-picture wl-paged" }, rows.length ? trafficPicture(rows, picked) : el("p", { class: "wl-empty", text: "Nothing has gone online since it started watching." }),
+    pages > 1 ? el("div", { class: "wl-pages" }, el("button", { class: "wl-plain", type: "button", text: "Previous", disabled: wall.page === 0, onclick: () => turn(-1) }), el("span", { text: `${wall.page + 1} of ${pages}` }), el("button", { class: "wl-plain", type: "button", text: "Next", disabled: wall.page === pages - 1, onclick: () => turn(1) })) : null),
+    el("div", { class: "wl-side" }, picked ? programCard(picked) : null, limits,
+      el("div", { class: "wl-buttons" }, el("button", { class: data.on ? "wl-plain" : "wl-do", type: "button", text: data.on ? "Stop watching" : "Start watching", onclick: act("POST", { on: !data.on }) }),
+        el("button", { class: "wl-plain", type: "button", text: wall.sure ? "Yes, empty it" : "Empty the record", onclick: () => { if (!wall.sure) { wall.sure = true; renderWall(); return; } wall.sure = false; act("DELETE")(); } }))));
+}
+
+function trafficFacts() {
+  const data = wall.traffic;
+  if (!data?.possible || (!data.on && !data.programs.length)) return null;
+  const today = data.programs.filter((row) => row.today).length, fresh = data.programs.filter((row) => row.new).length;
+  return el("dl", { class: "wl-facts" }, ...[["Programs online today", String(today), data.left_out ? "some were left out, the list is full" : "that it noticed"], ["New programs", data.learning ? "Learning" : fresh ? String(fresh) : "None", data.learning ? `day ${data.learned} of ${data.learn_days} done` : "last seven days"],
+    ["Watched today", data.watched_today ? minutes(data.watched_today) : "Not yet", data.on ? "while this app was open" : "it is off now"], ["Blocked", "Nothing", "this step only watches"]].map(([name, value, note]) => el("div", {}, el("dt", { text: name }), el("dd", { text: value }), el("dd", { class: "wl-note", text: note }))));
+}
+
+function trafficSay() {
+  const data = wall.traffic, fresh = data?.programs.filter((row) => row.new).length || 0;
+  const on = data?.on, words = !data ? "Looking…" : data.problem ? `It can't watch right now: ${data.problem}` : !on ? "Not watching" : fresh ? `${plural(fresh, "new program")} went online this week` : data.learning ? "Watching and learning what is normal" : "Watching. Nothing new this week";
+  return [words, data?.problem ? "bad" : !on || fresh || data.learning ? "todo" : "good"];
+}
+
+async function loadTraffic() {
+  clearTimeout(wall.trafficTimer);
+  if (wall.view !== "firewall" || !$("wall-dialog").open) return;
+  try { wall.traffic = await api("GET", "/api/wall/traffic"); } catch (error) { $("wall-error").textContent = error.message; }
+  if (wall.view !== "firewall" || !$("wall-dialog").open) return;
+  // Don't redraw under someone who is reading or tabbing through it.
+  if (!$("wall-body").contains(document.activeElement)) renderWall();
+  if (wall.traffic?.on) wall.trafficTimer = setTimeout(loadTraffic, 5000);
+}
+
+const VIEWS = { wall: ["The wall", wallView], firewall: ["Firewall", firewallView], defenses: ["All defenses", defensesView], week: ["This week", weekView], doors: ["Open doors", doorsView] };
 
 function facts() {
   const computers = shownDevices().filter((device) => device.week), sum = (id) => { const lanes = computers.map((device) => device.week.lanes.find((lane) => lane.id === id)); return !lanes.length || lanes.some((lane) => lane.total === null) ? null : lanes.reduce((total, lane) => total + lane.total, 0); };
@@ -188,16 +256,25 @@ function renderWall() {
   const open = gaps().filter((item) => item.state === "off"), hot = open.filter((item) => item.risk === "high").length, none = everyItem().every((item) => item.state === "unknown");
   $("wall-say").textContent = none ? (checking ? "Looking at your devices…" : "Nothing checked yet") : hot ? `${plural(hot, "thing")} ${hot === 1 ? "needs" : "need"} your attention` : open.length ? `${plural(open.length, "smaller gap")} to close` : "No open gap found";
   $("wall-say").dataset.tone = hot ? "bad" : open.length || none ? "todo" : "good";
+  const firewall = wall.view === "firewall";
+  if (firewall) [$("wall-say").textContent, $("wall-say").dataset.tone] = trafficSay();
+  $("wall-devices").classList.toggle("wl-off-view", firewall);
+  $("wall-honest").textContent = firewall ? "Nothing is blocked yet. A program's name and maker are what it says about itself." : "The wall only looks. It changes nothing on your devices. These checks can't show a break-in they weren't built to notice.";
   $("wall-devices").replaceChildren(...[{ id: "", name: "All" }, ...devices].filter((_, index) => index || devices.length > 1).map((device) => el("button", { type: "button", text: device.name, "aria-pressed": String(device.id === wall.device), onclick: () => { wall.device = device.id; wall.pick = ""; renderWall(); } })));
   $("wall-check").textContent = checking ? "Checking…" : "Check now";
   $("wall-check").disabled = checking;
   $("wall-add").hidden = left < 1;
   $("wall-menu").replaceChildren(...Object.entries(VIEWS).map(([id, [name]]) => el("button", { type: "button", text: name, "aria-current": id === wall.view ? "page" : null, onclick: () => showView(id) })));
-  $("wall-body").replaceChildren(VIEWS[wall.view][1](), facts());
-  $("wall-problems").textContent = shownDevices().filter((device) => device.problem).map((device) => `${device.name}: ${device.problem}`).join(" ");
+  $("wall-body").replaceChildren(...[VIEWS[wall.view][1](), firewall ? trafficFacts() : facts()].filter(Boolean));
+  $("wall-problems").textContent = firewall ? "" : shownDevices().filter((device) => device.problem).map((device) => `${device.name}: ${device.problem}`).join(" ");
 }
 
-function showView(view) { wall.view = view; renderWall(); }
+function showView(view) {
+  wall.view = view;
+  wall.sure = false;
+  renderWall();
+  if (view === "firewall") loadTraffic();
+}
 
 function showWall(data) {
   wall.data = data;
@@ -214,12 +291,13 @@ async function loadWall(check = false) {
 $("open-wall").addEventListener("click", async () => {
   $("wall-dialog").showModal();
   await loadWall();
+  if (wall.view === "firewall") loadTraffic();
   const newest = wall.data?.devices.find((device) => device.mine)?.checked_at;
   if (!newest || Date.now() - new Date(newest).getTime() > 3600e3) await loadWall(true);
 });
 $("wall-check").addEventListener("click", () => loadWall(true));
 $("wall-close").addEventListener("click", () => $("wall-dialog").close());
-$("wall-dialog").addEventListener("close", () => clearTimeout(wall.timer));
+$("wall-dialog").addEventListener("close", () => { clearTimeout(wall.timer); clearTimeout(wall.trafficTimer); });
 $("wall-add").addEventListener("click", () => { $("wall-phone").hidden = false; $("wall-phone-name").focus(); });
 $("wall-phone").addEventListener("submit", async (event) => {
   event.preventDefault();
