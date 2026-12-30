@@ -64,6 +64,17 @@ def query_terms(text: str, limit: int = 12) -> list[str]:
     return seen
 
 
+def passage_title(relative: str) -> str:
+    """The words a passage is filed under: its note's name and the folder it sits in. A long
+    manual split into many notes names the document only near the top of each note, so a later
+    passage about "defense in depth" in the NIST 800-123 notes never matched "800-123"; with
+    its title indexed beside it, it does. Only these two names, not the whole path, so broad
+    folder names ("Knowledge", "Manuals") don't pull in unrelated passages."""
+    path = Path(relative)
+    words = [path.parent.name, path.stem] if path.parent.name else [path.stem]
+    return " ".join(re.sub(r"[_]+", " ", word) for word in words if word)
+
+
 def split_passages(text: str) -> list[tuple[int, int, str]]:
     """Split text into passages of about PASSAGE_CHARS, preferring blank lines as breaks.
     Returns (first line, last line, text), lines counted from 1."""
@@ -88,6 +99,10 @@ def split_passages(text: str) -> list[tuple[int, int, str]]:
 def _wanted(path: Path) -> bool:
     name = path.name.lower()
     return path.suffix.lower() in TEXT_EXTENSIONS or path.suffix.lower() in doctext.DOC_EXTENSIONS or name.endswith(".env.example") or name in ("readme", "license", "makefile", "dockerfile")
+
+
+# A title match counts for less than the same words in the passage itself.
+TITLE_WEIGHT = 0.5
 
 
 class FileIndex:
@@ -117,11 +132,19 @@ class FileIndex:
                     PRAGMA journal_mode=WAL;
                     CREATE TABLE IF NOT EXISTS files (folder_id TEXT, path TEXT, mtime REAL, size INTEGER, PRIMARY KEY (folder_id, path));
                     CREATE TABLE IF NOT EXISTS folders (folder_id TEXT PRIMARY KEY, indexed_at REAL, files INTEGER, skipped INTEGER);
-                    CREATE VIRTUAL TABLE IF NOT EXISTS passages USING fts5(
-                        text, folder_id UNINDEXED, path UNINDEXED, start_line UNINDEXED, end_line UNINDEXED,
-                        tokenize = 'porter unicode61 remove_diacritics 2'
-                    );
                     """
+                )
+                columns = [row[1] for row in db.execute("PRAGMA table_info(passages)")]
+                if columns and "title" not in columns:
+                    # Index from before passages carried their note's title: start it again, so
+                    # every passage is read once more with its title (in the background, as usual).
+                    db.execute("DROP TABLE passages")
+                    db.execute("DELETE FROM files")
+                    db.execute("DELETE FROM folders")
+                db.execute(
+                    "CREATE VIRTUAL TABLE IF NOT EXISTS passages USING fts5("
+                    "text, title, folder_id UNINDEXED, path UNINDEXED, start_line UNINDEXED, end_line UNINDEXED, "
+                    "tokenize = 'porter unicode61 remove_diacritics 2')"
                 )
         except sqlite3.Error:
             # A Python without full-text search: the engine still works, just without the index.
@@ -245,9 +268,10 @@ class FileIndex:
                 if text is None:
                     skipped += 1
                 else:
+                    title = passage_title(relative)
                     db.executemany(
-                        "INSERT INTO passages (text, folder_id, path, start_line, end_line) VALUES (?, ?, ?, ?, ?)",
-                        [(chunk, grant.id, relative, first, last) for first, last, chunk in split_passages(text)],
+                        "INSERT INTO passages (text, title, folder_id, path, start_line, end_line) VALUES (?, ?, ?, ?, ?, ?)",
+                        [(chunk, title, grant.id, relative, first, last) for first, last, chunk in split_passages(text)],
                     )
                 db.execute("INSERT OR REPLACE INTO files (folder_id, path, mtime, size) VALUES (?, ?, ?, ?)", (grant.id, relative, *seen[relative]))
                 progress["done"] = count
@@ -301,15 +325,15 @@ class FileIndex:
         try:
             with self._connect() as db:
                 rows = db.execute(
-                    f"SELECT folder_id, path, start_line, end_line, text, bm25(passages) FROM passages "
-                    f"WHERE passages MATCH ? AND folder_id IN ({marks}) ORDER BY bm25(passages) LIMIT ?",
+                    f"SELECT folder_id, path, start_line, end_line, text, title, bm25(passages, 1.0, {TITLE_WEIGHT}) AS rank FROM passages "
+                    f"WHERE passages MATCH ? AND folder_id IN ({marks}) ORDER BY rank LIMIT ?",
                     (match, *allowed, max(limit * 4, 20)),
                 ).fetchall()
         except sqlite3.Error:
             return []
         results = []
-        for folder_id, path, first, last, passage, score in rows:
-            lowered = passage.lower()
+        for folder_id, path, first, last, passage, title, score in rows:
+            lowered = f"{passage} {title}".lower()
             matched = [term for term in terms if term in lowered]
             if len(matched) < min(min_terms, len(terms)):
                 continue
