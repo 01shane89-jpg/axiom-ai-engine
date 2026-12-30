@@ -8,6 +8,7 @@
 <link rel="stylesheet" href="/style.css">
 <link rel="stylesheet" href="/artifacts.css">
 <link rel="stylesheet" href="/room.css">
+<link rel="stylesheet" href="/wall.css">
 <link rel="icon" href="/logo-small.png">
 </head>
 <body>
@@ -19,6 +20,7 @@
     <button class="tool" type="button" data-view="jobs" aria-pressed="false" aria-label="Jobs" data-tip="Jobs (pictures, renders)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 6h16M4 12h10M4 18h7"/></svg><span id="rail-jobs" class="dot busy" hidden></span></button>
     <button class="tool" type="button" data-view="courses" aria-pressed="false" aria-label="Courses" data-tip="Courses Sam teaches"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M2 9l10-5 10 5-10 5zM6 11v5c3 3 9 3 12 0v-5M22 9v6"/></svg></button>
     <button class="tool" type="button" id="open-room" aria-label="Room with Claude and ChatGPT" data-tip="Room with Claude and ChatGPT"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 4h12v8H8l-3 3v-3H3zM18 9h3v8h-2v3l-3-3h-6v-2"/></svg></button>
+    <button class="tool" type="button" id="open-wall" aria-label="Security wall" data-tip="Security wall: how well your devices are protected"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 3l7 3v5c0 5-3 8-7 10-4-2-7-5-7-10V6zM5.5 12h13M12 3v18"/></svg></button>
     <button class="tool" type="button" id="open-memory" aria-label="Memory and vault" data-tip="Memory and vault"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 4a6 6 0 0 0-6 6c0 3 2 4 2 7h8c0-3 2-4 2-7a6 6 0 0 0-6-6zM9 21h6"/></svg></button>
     <button class="tool" type="button" id="open-extensions" aria-label="Skills and plugins" data-tip="Skills and plugins"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M5 4h14v16H5zM9 8h6M9 12h6M9 16h3"/></svg></button>
     <button class="tool" type="button" id="open-voices" aria-label="Voices" data-tip="Voices"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 3v12M8 7v5M16 7v5M4 10v2M20 10v2M9 21h6M12 15v6"/></svg></button>
@@ -564,6 +566,26 @@
   </form>
 </dialog>
 
+<dialog id="wall-dialog" class="wall-dialog" aria-labelledby="wall-title">
+  <div class="wl">
+    <header class="wl-top">
+      <h2 id="wall-title">Security wall</h2>
+      <div id="wall-devices" class="wl-devices" role="group" aria-label="Which device"></div>
+      <form id="wall-phone" class="wl-phone" hidden><label>Phone's name <input id="wall-phone-name" type="text" maxlength="30" autocomplete="off" placeholder="My iPhone" required></label><button class="wl-plain" type="submit">Add</button></form>
+      <button id="wall-add" class="wl-plain" type="button">Add a phone</button>
+      <button id="wall-check" class="wl-plain" type="button">Check now</button>
+      <button id="wall-close" class="wl-plain" type="button">Close</button>
+    </header>
+    <nav class="wl-menu" aria-label="Security wall"><div id="wall-menu" class="wl-menu-list"></div><p>The wall only looks. It changes nothing on your devices. These checks can't show a break-in they weren't built to notice.</p></nav>
+    <section class="wl-main" aria-label="What was found">
+      <h3 id="wall-say" class="wl-say" role="status"></h3>
+      <p id="wall-error" class="wl-bad" role="alert"></p>
+      <p id="wall-problems" class="wl-bad"></p>
+      <div id="wall-body" class="wl-body"></div>
+    </section>
+  </div>
+</dialog>
+
 <dialog id="room-dialog" class="room-dialog" aria-labelledby="room-title">
   <div class="room">
     <aside class="room-side" aria-label="Rooms">
@@ -641,5 +663,6 @@
 <script src="/people.js"></script>
 <script src="/artifacts.js"></script>
 <script src="/room.js"></script>
+<script src="/wall.js"></script>
 </body>
 </html>

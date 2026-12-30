@@ -30,6 +30,7 @@ from .folders import COMPUTER_ID, FileTools, FolderError, FolderRegistry
 from .other_computer import CALLS, QUIET_SECONDS, Channel, LinkError, PairingCode, Pinger, new_code
 from .remote import private_host
 from .sysinfo import SystemInfo
+from .wall import look
 
 DEFAULT_PORT = 8095
 OWN = "127.0.0.1"  # this computer itself: then only its SSH server hands connections on
@@ -186,6 +187,8 @@ class Helper:
             return {"root": computer.anyway().path, "home": computer.home}
         if name == "system_status":
             return self.system.report(str(args.get("view") or "overview"), str(args.get("filter") or ""))
+        if name == "security_wall":
+            return look()
         if name == "undo_change":
             return files.undo_change(str(args.get("change_id") or ""))
         if name == "run_command":

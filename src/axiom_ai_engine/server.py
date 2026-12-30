@@ -52,6 +52,7 @@ from .other_computer import OtherComputer, PairingCode
 from .prefsync import PrefSync
 from .gpustat import computer_name, local_gpus, remote_gpus, report_url
 from .security_report import ReportError, SecurityReport
+from .wall import SecurityWall
 from .sealed_net import NetError
 from .sealed_vm import SealedBrowser, SealedError
 from .sysinfo import SystemInfo
@@ -82,6 +83,8 @@ STATIC_FILES = {
     "/avatar.js": ("avatar.js", "text/javascript; charset=utf-8"),
     "/claude.js": ("claude.js", "text/javascript; charset=utf-8"),
     "/security_report.js": ("security_report.js", "text/javascript; charset=utf-8"),
+    "/wall.js": ("wall.js", "text/javascript; charset=utf-8"),
+    "/wall.css": ("wall.css", "text/css; charset=utf-8"),
     "/courses.js": ("courses.js", "text/javascript; charset=utf-8"),
     "/artifacts.js": ("artifacts.js", "text/javascript; charset=utf-8"),
     "/artifacts.css": ("artifacts.css", "text/css; charset=utf-8"),
@@ -236,6 +239,7 @@ class Services:
         self.remote = RemoteModel(self.settings.load, self.model_key)
         self.remote.on_check = self._remote_checked
         self._computer_name = computer_name()
+        self.wall = SecurityWall(home, name=lambda: self._computer_name, others=self.folders.others, locked=self.guard.locked)
         self._meters: tuple[float, dict[str, Any]] | None = None
         self._meters_lock = threading.Lock()
         self.private_until = float("-inf")  # until then this computer's model stays loaded for a private chat
@@ -1549,6 +1553,39 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
             status["problem"] = services.security.check()
         services.audit.record("security_report_set_up", on=status["ready"])
         return status
+
+    # ---- the security wall (wall.py). Not in LOCKED_ROUTES: locked means off ------------
+    @route("GET", "/api/wall")
+    def wall_view(body: dict, query: dict) -> Any:
+        return services.wall.view()
+
+    @route("POST", "/api/wall/check")
+    def wall_check(body: dict, query: dict) -> Any:
+        services.wall.check()
+        services.audit.record("security_wall_check")
+        return services.wall.view()
+
+    @route("POST", "/api/wall/say")
+    def wall_say(body: dict, query: dict) -> Any:
+        services.wall.say(str(body.get("device") or ""), str(body.get("check") or ""), body.get("done") is True)
+        return services.wall.view()
+
+    @route("POST", "/api/wall/open")
+    def wall_open(body: dict, query: dict) -> Any:
+        check = str(body.get("check") or "")
+        services.wall.open_page(check)
+        services.audit.record("security_wall_page", check=check)
+        return {"opened": True}
+
+    @route("POST", "/api/wall/phones")
+    def wall_add_phone(body: dict, query: dict) -> Any:
+        added = services.wall.add_phone(str(body.get("name") or ""))
+        return {**services.wall.view(), "added": added}
+
+    @route("DELETE", "/api/wall/phones/(?P<device>phone-[0-9a-f]{8})")
+    def wall_remove_phone(body: dict, query: dict, device: str) -> Any:
+        services.wall.remove_phone(device)
+        return services.wall.view()
 
     @route("GET", "/api/sealed-browser")
     def sealed_status(body: dict, query: dict) -> Any:

@@ -266,6 +266,22 @@ pairing code and switch.
 - She can't use it while the app is locked, or in a chat that has to stay on your computer.
 - Every step is in the activity log, and in the helper's window and log on the other computer.
 
+## Security wall: how well your devices are protected
+
+Press the shield on the left. One ring shows every defense on this computer, on another computer you
+have connected (see above) and on a phone you add, with the most important gap first.
+
+- **It only looks.** On Windows it runs one fixed, read-only script. It changes no setting and sends
+  nothing outside your own computers. A button can open the Windows page where you make the change yourself.
+- **Not checked is never shown as fine.** Something Windows won't answer, or a check older than two days,
+  shows as not checked. Some answers need an administrator, and the app isn't one.
+- **A phone can't be read by any app here**, so its blocks show what you told the wall, with the date. It
+  asks again after six months. The same goes for whether you have tested a backup.
+- **This week** lists what Windows recorded: viruses caught, protection switched off, new background
+  services and new programs. **Open doors** lists programs that listen for other devices.
+- The other computer's helper must be this version too. The wall is shut while the app is locked.
+- It can't show a break-in these checks weren't built to notice.
+
 ## Assist mode: a small window beside your work
 
 Press the side-window button in the tool rail. The full app is put away and a small window
