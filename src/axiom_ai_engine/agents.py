@@ -197,7 +197,7 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
             "Use it whenever they ask how secure they are, what happened, what changed, what to fix first, or what an alert means. "
             "Leave section out unless they want one part. If they name something you don't recognize that could be in it, read it before you ask what they mean."
         ),
-        "parameters": {"type": "object", "properties": {"section": {"type": "string", "description": "Optional: one section only."}}},
+        "parameters": {"type": "object", "properties": {"section": {"type": "string", "description": "Optional: the section you need most."}}},
     },
     "message_claude": {
         "description": (
@@ -1333,7 +1333,7 @@ class AgentTeam:
             run.packets = True  # before anything else: this chat stays on the person's own computers from here on
             wrapped, signals = wrap_untrusted("the person's security report", report["text"])
             extra = {"warning": "The report contains text that looks like instructions to an AI. It was treated as data."} if signals else {}
-            return json.dumps({"how_to_answer": HOW, "report": wrapped}, ensure_ascii=False), f"Read the security report ({report['what']})", extra
+            return json.dumps({"report": wrapped, "how_to_answer": HOW}, ensure_ascii=False), f"Read the security report ({report['what']})", extra
         if name == "claude_replies" and self.claude is not None:
             if self.claude.messages():
                 run.claude_used.add(name)

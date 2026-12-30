@@ -64,15 +64,13 @@ def test_off_by_default_and_listed_only_for_the_lead_once_set_up(report, parts):
     assert not report.calls
 
 
-def test_a_short_report_comes_whole_and_one_section_alone(report):
+def test_a_short_report_always_comes_whole(report):
     ready(report)
     first = report.read()
     first = report.read()
     assert first["what"] == "the whole report" and REPORT["headline"] in first["text"]
     assert all(line in first["text"] for item in REPORT["sections"] for line in item["lines"]) and "State: Late. Checked: last week." in first["text"]
-    one = report.read("Backups")
-    assert one["what"] == "Backups" and "3 of 4 copies made." in one["text"] and "Spare door" not in one["text"]
-    assert report.read("alerts") == first, "a made-up section name still gets the answer"
+    assert report.read("alerts") == report.read("backups") == first, "a wrong guess at the section still gets the answer"
     assert set(report.calls) == {(URL, KEY)}
 
 
@@ -81,7 +79,9 @@ def test_a_long_report_starts_with_summaries_and_says_so(report):
     first = report.read()
     assert first["what"] == "the overview" and "Short summary." in first["text"] and "Detail 1 " not in first["text"]
     assert "call security_report again" in first["text"] and len(first["text"]) < module.WHOLE_CHARS
-    assert "Detail 19 " in report.read("backups")["text"]
+    one = report.read("Backups")
+    assert one["what"] == "Backups" and "Detail 19 " in one["text"] and "Spare door" not in one["text"]
+    assert report.read("alerts") == first
 
 
 def test_the_tool_says_what_the_last_report_covered(report, parts):

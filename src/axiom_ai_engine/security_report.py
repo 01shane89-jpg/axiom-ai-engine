@@ -39,8 +39,11 @@ MAX_LINES = 60
 MAX_LINE_CHARS = 1200
 WHOLE_CHARS = 14000  # about 3,500 tokens: fits the smaller 16K window with room for the chat
 HOW = (
-    "Answer from these lines only. Copy numbers, dates and names as they are written, and say when the check ran. "
-    "Late, Not checked and Not confirmed never mean safe: say so. If the lines don't answer the question, say what is missing."
+    "Answer from these lines only, and say when the check ran. For a general question, start with the report's first line. "
+    "Copy numbers, dates and names as written; a number belongs only to the line it is in. Never add up numbers from "
+    "different lines: if a total isn't written there, say the report gives none and why. "
+    "Late, Not checked and Not confirmed never mean safe: say so. If the lines don't answer the question, say what is missing. "
+    "You can only read this report: don't offer to run a check or change anything."
 )
 
 
@@ -163,8 +166,8 @@ class SecurityReport:
         return ""
 
     def read(self, section: str = "") -> dict[str, str]:
-        """The whole report when it is short enough, otherwise one summary line per section; or one
-        whole section. A small model rarely makes a second call, so a normal report comes in one."""
+        """The whole report when it is short enough. A longer one: the first line of each section, or
+        all of the section asked for. A small model rarely makes a second call."""
         if self._locked():
             raise ReportError("Sam is locked in safe mode. Nothing was read.")
         if not self.ready():
@@ -175,15 +178,15 @@ class SecurityReport:
         if titles != self.titles():
             atomic_write_json(self.home / SETUP_FILE, {**self._setup(), "titles": titles})
         top = f"Security report, made {report['made']}. {report['headline']}."
-        wanted = str(section or "").strip().lower()
-        if wanted and wanted not in ("overview", "all"):
-            found = next((item for item in sections if wanted in (item["id"], item["title"].lower())), None)
-            if found is not None:
-                return {"what": found["title"], "text": f"{top}\n\n{_block(found)}"}
-        # A section that doesn't exist gets the whole report too: the answer is usually in it.
+        # The whole report goes first, even when one section was asked for: a small model often picks
+        # the wrong section and then says the answer isn't there.
         whole = "\n\n".join([top, *(_block(item) for item in sections)])
         if len(whole) <= WHOLE_CHARS:
             return {"what": "the whole report", "text": whole}
+        wanted = str(section or "").strip().lower()
+        found = next((item for item in sections if wanted in (item["id"], item["title"].lower())), None)
+        if found is not None:
+            return {"what": found["title"], "text": f"{top}\n\n{_block(found)}"}
         rest = "\n\n".join(_block({**item, "lines": item["lines"][:1]}) for item in sections)
         return {"what": "the overview", "text": f"{top}\nOnly the first line of each section is shown. Before you say something isn't in the report, call security_report again with the section it belongs to.\n\n{rest}"}
 
