@@ -56,6 +56,7 @@ CALLS: dict[str, set[str]] = {
     "undo_change": {"change_id"},
     "run_command": {"command", "path", "timeout"},
     "system_status": {"view", "filter"},
+    "security_wall": set(),
 }
 
 
