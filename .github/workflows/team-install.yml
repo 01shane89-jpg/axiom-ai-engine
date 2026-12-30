@@ -37,6 +37,12 @@ jobs:
           $picture.Save("$PWD\sam-windows.png")
           if (-not (Get-Process pythonw -ErrorAction SilentlyContinue)) { throw 'Sam did not stay open.' }
           if (-not (Get-Process llama-server -ErrorAction SilentlyContinue)) { throw 'The chat model did not start with Sam.' }
+          if (Get-Process | Where-Object { $_.MainWindowTitle -eq 'Sam' }) { throw 'A console window opened behind Sam.' }
+          foreach ($exe in (Get-Process pythonw).Path) {
+            $bytes = [IO.File]::ReadAllBytes($exe)
+            $kind = [BitConverter]::ToUInt16($bytes, [BitConverter]::ToInt32($bytes, 0x3C) + 0x5C)
+            if ($kind -ne 2) { throw "$exe is a console program, so a black window opens behind Sam." }
+          }
           Get-Process pythonw, llama-server | Stop-Process -Force
       - name: Run it again, as an update
         shell: powershell

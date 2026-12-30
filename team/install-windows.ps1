@@ -39,8 +39,13 @@ try {
         Must 'Installing uv'
     }
     if (-not (Test-Path $python)) {
-        & $uv venv --quiet --managed-python --python 3.12 (Join-Path $root 'app')
+        & $uv python install --quiet --no-bin 3.12
         Must 'Installing Python'
+        $base = & $uv python find --managed-python --no-project 3.12
+        Must 'Finding Python'
+        # Python's own venv, not uv's: with uv's, a black console window opens behind Sam.
+        & $base -m venv --without-pip (Join-Path $root 'app')
+        Must 'Preparing Python'
     }
     $code = "https://github.com/01shane89-jpg/axiom-ai-engine/archive/$ref.zip"
     & $uv pip install --quiet --python $python --refresh-package axiom-ai-engine --reinstall-package axiom-ai-engine "axiom-ai-engine[window,assist,voice,documents] @ $code"
