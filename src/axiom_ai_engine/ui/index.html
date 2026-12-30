@@ -293,6 +293,14 @@
       <span class="row"><button id="claude-save" type="button" class="ghost">Save</button><button id="claude-clear" type="button" class="ghost">Turn off</button><button id="claude-open" type="button" class="ghost">Show messages</button></span>
       <p id="claude-status" class="hint" role="status"></p>
     </section>
+    <section class="card" id="security-card" data-tab="People">
+      <h3>Security report</h3>
+      <p class="hint">Lets Sam read the security report from your own website and answer questions about it. She can only read it, and only while you are at this computer. In a chat where she has read it, messages to Claude and plugins are off. Off while Sam is locked.</p>
+      <label>Report address<input id="security-url" type="text" autocomplete="off" placeholder="https://…"></label>
+      <label>Key<input id="security-key" type="password" autocomplete="off" placeholder="Not set"></label>
+      <span class="row"><button id="security-save" type="button" class="ghost">Save</button><button id="security-clear" type="button" class="ghost">Turn off</button></span>
+      <p id="security-status" class="hint" role="status"></p>
+    </section>
     <section class="card" data-tab="Chat model">
       <h3>Models</h3>
       <ul id="model-list" class="model-list"></ul>
@@ -626,6 +634,7 @@
 <script src="/attach.js"></script>
 <script src="/app.js"></script>
 <script src="/claude.js"></script>
+<script src="/security_report.js"></script>
 <script src="/sealed.js"></script>
 <script src="/courses.js"></script>
 <script src="/people.js"></script>
