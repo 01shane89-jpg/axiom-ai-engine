@@ -51,6 +51,7 @@ function Events($log, [int[]]$ids, [scriptblock]$name) {
   ,@($found | ForEach-Object { @{ day = Day $_.TimeCreated; name = [string](Ask { & $name $_ }) } })
 }
 $mp = Ask { Get-MpComputerStatus }
+$defender = Ask { if ($mp) { @{ on = [bool]$mp.AntivirusEnabled; live = [bool]$mp.RealTimeProtectionEnabled; tamper = $mp.IsTamperProtected; age = [int64]$mp.AntivirusSignatureAge; quick = [int64]$mp.QuickScanAge; full = [int64]$mp.FullScanAge } } }
 $av = Ask { @(Get-CimInstance -Namespace root/SecurityCenter2 -ClassName AntiVirusProduct | ForEach-Object { @{ name = $_.displayName; state = [int64]$_.productState } }) }
 $fw = Ask { @(Get-NetFirewallProfile -PolicyStore ActiveStore | ForEach-Object { @{ name = [string]$_.Name; on = ([string]$_.Enabled -eq 'True') } }) }
 $guard = Ask { Get-CimInstance -Namespace root/Microsoft/Windows/DeviceGuard -ClassName Win32_DeviceGuard }
@@ -64,7 +65,7 @@ $programs = Ask { @('HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*
 @{
   today = Day (Get-Date)
   system = Ask { (Get-CimInstance Win32_OperatingSystem).Caption }
-  defender = if ($mp) { @{ on = [bool]$mp.AntivirusEnabled; live = [bool]$mp.RealTimeProtectionEnabled; tamper = $mp.IsTamperProtected; age = [int64]$mp.AntivirusSignatureAge; quick = [int64]$mp.QuickScanAge; full = [int64]$mp.FullScanAge } }
+  defender = $defender
   antivirus = $av
   ransomware = Ask { [int](Get-MpPreference).EnableControlledFolderAccess }
   firewall = $fw
@@ -72,7 +73,7 @@ $programs = Ask { @('HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*
   old_sharing = $old
   encryption = Ask { [int](New-Object -ComObject Shell.Application).NameSpace($env:SystemDrive + '\').Self.ExtendedProperty('System.Volume.BitLockerProtection') }
   secure_boot = Reg 'HKLM:\SYSTEM\CurrentControlSet\Control\SecureBoot\State' 'UEFISecureBootEnabled'
-  memory_integrity = if ($guard) { [bool](@($guard.SecurityServicesRunning) -contains 2) }
+  memory_integrity = Ask { if ($guard) { [bool](@($guard.SecurityServicesRunning) -contains 2) } }
   uac = Reg 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' 'EnableLUA'
   uac_prompt = Reg 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' 'ConsentPromptBehaviorAdmin'
   winlogon = Ask { Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon' }
