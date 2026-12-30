@@ -16,6 +16,7 @@ import shutil
 import struct
 import threading
 import time
+import webbrowser
 from dataclasses import asdict
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -60,10 +61,11 @@ from .jobs import GpuArbiter, Handler, JobError, JobQueue
 from .llm import ChatClient, LLMError
 from .lookup import SearchKey
 from .plugins import PluginBroker, PluginError
-from .courses import CourseDesk, CourseError, courses_line, shown_with
+from .courses import CourseError, courses_line, shown_with
 from .lessons import GaveWay, LessonBook, LessonError
 from .skills import SkillError, SkillLibrary
 from .models import ModelError, ModelLibrary, default_search_folders, find_gguf_files, find_llama_server
+from .exams import ExamDesk
 from .evals import EvalError, EvalRunner, EvalCase, load_tests
 from .store import CHAT_FLAGS, ConversationStore, MemoryStore, ProjectStore, read_rules
 from .talkover import MAX_TALK_BYTES, TalkOverDetector
@@ -222,7 +224,7 @@ class Services:
         self.library = ModelLibrary(home)
         self.skills = SkillLibrary(home)
         self.lessons = LessonBook(home, self.skills, conversation=self.conversations.get, memory=self.memory.load, audit=self.audit.record)
-        self.courses = CourseDesk(home)
+        self.courses = ExamDesk(home)
         self.plugins = PluginBroker(home)
         self.search_key = SearchKey(home)
         self.engine = EngineManager(home, self.library)
@@ -1731,6 +1733,43 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
             raise ApiError(400, str(error)) from error
         services.audit.record("course_signed_off", course=str(body.get("course") or ""), lesson=str(body.get("lesson") or ""))
         return record
+
+    @route("POST", "/api/courses/review")
+    def course_review(body: dict, query: dict) -> Any:
+        """A person's verdict on a hands-on test's report, from the page. Sam has no way to do this."""
+        met = body.get("met")
+        try:
+            verdict = services.courses.review(str(body.get("learner") or ""), str(body.get("course") or ""), str(body.get("lesson") or ""), str(body.get("reviewer") or ""), met if isinstance(met, list) else [], body.get("live") is True, str(body.get("note") or ""))
+        except CourseError as error:
+            raise ApiError(400, str(error)) from error
+        services.audit.record("course_report_reviewed", course=str(body.get("course")), lesson=str(body.get("lesson")), passed=verdict["passed"])
+        return verdict
+
+    @route("POST", "/api/courses/certificate")
+    def course_certificate(body: dict, query: dict) -> Any:
+        """Makes a certificate, from the page. Sam has no way to do this."""
+        try:
+            facts = services.courses.certify(str(body.get("learner") or ""), str(body.get("course") or ""), str(body.get("name") or ""), str(body.get("signer") or ""))
+        except CourseError as error:
+            raise ApiError(400, str(error)) from error
+        services.audit.record("certificate_made", course=facts["course"], number=facts["number"])
+        return facts
+
+    @route("GET", "/api/courses/certificates/(?P<number>[A-Za-z0-9-]{1,24})")
+    def certificate_check(body: dict, query: dict, number: str) -> Any:
+        try:
+            return services.courses.certificate(number)
+        except CourseError as error:
+            raise ApiError(404, str(error)) from error
+
+    @route("POST", "/api/courses/certificates/(?P<number>[A-Za-z0-9-]{1,24})/open")
+    def certificate_open(body: dict, query: dict, number: str) -> Any:
+        """Opens the certificate's page in this computer's browser, where it can be printed."""
+        try:
+            path = services.courses.certificate_file(number)
+        except CourseError as error:
+            raise ApiError(404, str(error)) from error
+        return {"file": str(path), "opened": webbrowser.open(path.as_uri())}
 
     @route("GET", r"/api/courses/(?P<course_id>[a-z0-9][a-z0-9-]{0,39})/pictures/(?P<name>[A-Za-z0-9_-]{1,81}\.(?:png|jpg))")
     def course_picture(body: dict, query: dict, course_id: str, name: str) -> Any:

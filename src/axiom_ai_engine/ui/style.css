@@ -408,6 +408,11 @@ body.locked #chat-project, body.locked #add-project, body.locked .project-list, 
 .learner:first-child { border-top: 0; }
 .learner > button, .learner-lessons button { align-self: flex-start; }
 .learner-lessons li { display: flex; flex-direction: column; gap: 2px; font-size: var(--fs-2); }
+.learner fieldset { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin: 0; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.learner legend { float: left; width: 100%; padding: 0; font-weight: 600; } .learner textarea { width: 100%; }
+.report-answer { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--bg); border-radius: 6px; padding: 8px; }
+.certificate { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: var(--fs-2); }
+#courses-said:empty { display: none; }
 .learner-words { margin: 6px 0; font-size: var(--fs-2); overflow-wrap: anywhere; }
 .learner-words dt { color: var(--muted); } .learner-words dd { margin: 0 0 8px; white-space: pre-wrap; }
 
