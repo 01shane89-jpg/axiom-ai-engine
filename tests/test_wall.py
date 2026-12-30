@@ -256,6 +256,14 @@ def test_a_real_windows_computer_answers():
     print(json.dumps(raw)[:6000])
 
 
+def test_an_empty_list_from_powershell_is_nothing_found():
+    raw = {**GOOD, "antivirus": {}, "firewall": {}, "ports": {}, "defender": {}, "memory_integrity": {}, "week": {"programs": {}}}
+    assert states(raw)["firewall"] == states(raw)["antivirus"] == states(raw)["memory_integrity"] == "unknown"
+    assert open_doors(raw) == []
+    lanes = {lane["id"]: lane["total"] for lane in week_of(raw, TODAY)["lanes"]}
+    assert lanes["programs"] == 0 and lanes["services"] is None
+
+
 def test_the_page_and_its_routes(app):  # noqa: F811
     server, services, *_ = app
     services.wall._looker = lambda: GOOD

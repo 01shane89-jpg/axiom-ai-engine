@@ -169,9 +169,11 @@ def _number(value: Any) -> int | None:
 
 
 def _list(value: Any) -> list[dict[str, Any]] | None:
-    """PowerShell writes a list of one as the thing itself. None means it could not be read."""
+    """PowerShell writes a list of one as the thing itself and an empty list as {}. None means it could not be read."""
     if value is None:
         return None
+    if value == {}:
+        return []
     return [entry for entry in (value if isinstance(value, list) else [value]) if isinstance(entry, dict)]
 
 
