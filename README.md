@@ -369,7 +369,8 @@ you, the assistant can read it and answer "How secure are we today?" or "What sh
   plugins are off in it. Safe mode and people on a phone can't use it.
 - The site answers `GET` with `{"v": 1, "made": "...", "headline": "...", "sections": [{"id", "title",
   "state", "checked", "lines": ["..."]}]}`. Write finished sentences, the summary first: the assistant
-  is told to copy numbers, not work them out.
+  is told to copy numbers, not work them out. Up to about 14,000 characters it reads the whole report at
+  once; a longer one starts with the first line of each section.
 
 ## A room with Claude and ChatGPT
 

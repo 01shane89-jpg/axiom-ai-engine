@@ -37,6 +37,7 @@ MAX_BYTES = 128 * 1024
 MAX_SECTIONS = 40
 MAX_LINES = 60
 MAX_LINE_CHARS = 1200
+WHOLE_CHARS = 14000  # about 3,500 tokens: fits the smaller 16K window with room for the chat
 HOW = (
     "Answer from these lines only. Copy numbers, dates and names as they are written, and say when the check ran. "
     "Late, Not checked and Not confirmed never mean safe: say so. If the lines don't answer the question, say what is missing."
@@ -101,12 +102,15 @@ class SecurityReport:
         self._locked = locked
         self._get = get or fetch
 
-    def _url(self) -> str:
+    def _setup(self) -> dict[str, Any]:
         try:
             value = json.loads((self.home / SETUP_FILE).read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            return ""
-        return str(value.get("url") or "") if isinstance(value, dict) else ""
+            return {}
+        return value if isinstance(value, dict) else {}
+
+    def _url(self) -> str:
+        return str(self._setup().get("url") or "")
 
     def _key(self) -> str:
         try:
@@ -145,20 +149,44 @@ class SecurityReport:
     def status(self) -> dict[str, Any]:
         return {"ready": self.ready(), "url": self._url(), "key_set": bool(self._key())}
 
-    def read(self, section: str = "") -> dict[str, Any]:
-        """The overview (one line per section), or every line of one section."""
+    def titles(self) -> list[str]:
+        """Section titles from the last good read, so the tool's description can say what is in there."""
+        value = self._setup().get("titles")
+        return [title for title in value if isinstance(title, str)][:MAX_SECTIONS] if isinstance(value, list) else []
+
+    def check(self) -> str:
+        """Read once, right after setting up. Returns what went wrong, or ''."""
+        try:
+            self.read()
+        except ReportError as error:
+            return str(error)
+        return ""
+
+    def read(self, section: str = "") -> dict[str, str]:
+        """The whole report when it is short enough, otherwise one summary line per section; or one
+        whole section. A small model rarely makes a second call, so a normal report comes in one."""
         if self._locked():
             raise ReportError("Sam is locked in safe mode. Nothing was read.")
         if not self.ready():
             raise ReportError("The security report isn't set up (Settings > Security report).")
         report = parse(self._get(self._url(), self._key()))
-        names = [item["id"] for item in report["sections"]]
+        sections = report["sections"]
+        titles = [item["title"] for item in sections]
+        if titles != self.titles():
+            atomic_write_json(self.home / SETUP_FILE, {**self._setup(), "titles": titles})
+        top = f"Security report, made {report['made']}. {report['headline']}."
         wanted = str(section or "").strip().lower()
-        if wanted and wanted != "overview":
-            found = next((item for item in report["sections"] if wanted in (item["id"], item["title"].lower())), None)
-            if found is None:
-                raise ReportError(f"The report has no section called {wanted[:40]!r}. Its sections: overview, {', '.join(names)}.")
-            return {"report_made": report["made"], "headline": report["headline"], "section": found}
-        first = report["sections"][0]
-        return {"report_made": report["made"], "headline": report["headline"], "section": first,
-                "other_sections": [{"id": item["id"], "title": item["title"], "state": item["state"], "checked": item["checked"], "summary": item["lines"][0]} for item in report["sections"][1:]]}
+        if wanted and wanted not in ("overview", "all"):
+            found = next((item for item in sections if wanted in (item["id"], item["title"].lower())), None)
+            if found is not None:
+                return {"what": found["title"], "text": f"{top}\n\n{_block(found)}"}
+        # A section that doesn't exist gets the whole report too: the answer is usually in it.
+        whole = "\n\n".join([top, *(_block(item) for item in sections)])
+        if len(whole) <= WHOLE_CHARS:
+            return {"what": "the whole report", "text": whole}
+        rest = "\n\n".join(_block({**item, "lines": item["lines"][:1]}) for item in sections)
+        return {"what": "the overview", "text": f"{top}\nOnly the first line of each section is shown. Before you say something isn't in the report, call security_report again with the section it belongs to.\n\n{rest}"}
+
+
+def _block(item: dict[str, Any]) -> str:
+    return "\n".join([f"## {item['title']} (section {item['id']}). State: {item['state']}. Checked: {item['checked']}.", *(f"- {line}" for line in item["lines"])])

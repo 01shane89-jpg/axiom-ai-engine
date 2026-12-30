@@ -64,15 +64,35 @@ def test_off_by_default_and_listed_only_for_the_lead_once_set_up(report, parts):
     assert not report.calls
 
 
-def test_overview_then_one_section(report):
+def test_a_short_report_comes_whole_and_one_section_alone(report):
     ready(report)
     first = report.read()
-    assert first["headline"] == REPORT["headline"] and first["section"]["lines"] == REPORT["sections"][0]["lines"]
-    assert first["other_sections"] == [{"id": "backups", "title": "Backups", "state": "Late", "checked": "last week", "summary": "This result is old."}]
-    assert report.read("Backups")["section"]["lines"][1] == "3 of 4 copies made."
-    with pytest.raises(ReportError, match="Its sections: overview, risks, backups"):
-        report.read("passwords")
+    first = report.read()
+    assert first["what"] == "the whole report" and REPORT["headline"] in first["text"]
+    assert all(line in first["text"] for item in REPORT["sections"] for line in item["lines"]) and "State: Late. Checked: last week." in first["text"]
+    one = report.read("Backups")
+    assert one["what"] == "Backups" and "3 of 4 copies made." in one["text"] and "Spare door" not in one["text"]
+    assert report.read("alerts") == first, "a made-up section name still gets the answer"
     assert set(report.calls) == {(URL, KEY)}
+
+
+def test_a_long_report_starts_with_summaries_and_says_so(report):
+    ready(report).site["sections"][1]["lines"] = ["Short summary."] + [f"Detail {n} " + "x" * 900 for n in range(20)]
+    first = report.read()
+    assert first["what"] == "the overview" and "Short summary." in first["text"] and "Detail 1 " not in first["text"]
+    assert "call security_report again" in first["text"] and len(first["text"]) < module.WHOLE_CHARS
+    assert "Detail 19 " in report.read("backups")["text"]
+
+
+def test_the_tool_says_what_the_last_report_covered(report, parts):
+    team = make_team(parts, ScriptedClient([]))
+    team.security = ready(report)
+    about = lambda: next(tool["function"]["description"] for tool in team.tools("lead") if tool["function"]["name"] == "security_report")
+    assert "It covers" not in about()
+    report.read()
+    assert about().endswith("It covers: Biggest risks; Backups.")
+    report.set_up(url="https://other.example/report", key=KEY)
+    assert "It covers" not in about()
 
 
 def test_a_new_address_never_gets_the_old_key(report):
@@ -104,7 +124,7 @@ def test_the_chat_stays_home_after_reading(report, parts, home):
     run = Run("c")
     assert "message_claude" in names(team)
     content, summary, extra = team._call("security_report", {}, run, "lead")
-    assert run.packets and "UNTRUSTED" in content and "Biggest risks" in summary and extra == {}
+    assert run.packets and "UNTRUSTED" in content and "Biggest risks" in content and "whole report" in summary and extra == {}
     assert "message_claude" not in names(team, packets=run.packets)
 
 
@@ -180,8 +200,11 @@ def server(home):
 
 def test_key_is_never_returned_or_logged_and_safe_mode_blocks_it(server, home):
     app, services = server
+    services.security._get = lambda url, key: json.dumps(REPORT).encode()
     status, data, _ = request(app, "POST", "/api/security-report", {"url": URL, "key": KEY})
-    assert status == 200 and json.loads(data)["ready"]
+    assert status == 200 and json.loads(data)["ready"] and json.loads(data)["problem"] == ""
+    services.security._get = lambda url, key: b"<html>"
+    assert "isn't a security report" in json.loads(request(app, "POST", "/api/security-report", {"key": KEY})[1])["problem"]
     assert request(app, "POST", "/api/security-report", {"url": "http://x"})[0] == 400
     for path in ("/api/security-report", "/api/state", "/api/audit"):
         assert KEY.encode() not in request(app, "GET", path)[1]

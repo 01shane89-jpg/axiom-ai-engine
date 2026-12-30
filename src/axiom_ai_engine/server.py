@@ -1543,6 +1543,8 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
         except ReportError as error:
             raise ApiError(400, str(error)) from error
         status = services.security.status()
+        if status["ready"]:  # one read now, so a wrong address or key shows here and not in a chat
+            status["problem"] = services.security.check()
         services.audit.record("security_report_set_up", on=status["ready"])
         return status
 

@@ -195,9 +195,9 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
         "description": (
             "Read the person's own security report: open risks, defenses, alerts, scans and what each check last found. Read only. "
             "Use it whenever they ask how secure they are, what happened, what changed, what to fix first, or what an alert means. "
-            "Call it with no section first; it lists the others. Then read the one section the question is about."
+            "Leave section out unless they want one part. If they name something you don't recognize that could be in it, read it before you ask what they mean."
         ),
-        "parameters": {"type": "object", "properties": {"section": {"type": "string", "description": "A section id from the overview. Leave out for the overview."}}},
+        "parameters": {"type": "object", "properties": {"section": {"type": "string", "description": "Optional: one section only."}}},
     },
     "message_claude": {
         "description": (
@@ -785,7 +785,11 @@ class AgentTeam:
         if role == "lead" and self.claude is not None and not self.read_only and self.claude.ready():
             tools += [{"type": "function", "function": {"name": name, **TOOL_SPECS[name]}} for name in CLAUDE_TOOLS]
         if role == "lead" and self.security is not None and not self.read_only and self.security.ready():
-            tools.append({"type": "function", "function": {"name": "security_report", **TOOL_SPECS["security_report"]}})
+            spec = TOOL_SPECS["security_report"]
+            titles = "; ".join(self.security.titles())
+            if titles:
+                spec = {**spec, "description": f"{spec['description']} It covers: {titles}."}
+            tools.append({"type": "function", "function": {"name": "security_report", **spec}})
         if role == "lead" and self.system is not None:
             spec = TOOL_SPECS["system_status"]
             others = [grant for grant in (other.grant() for other in self.folders.others) if grant] if extra["files_on"] else []
@@ -1327,9 +1331,9 @@ class AgentTeam:
             except ReportError as error:
                 return json.dumps({"error": f"{error} Tell the person; don't guess what it says."}), str(error), {}
             run.packets = True  # before anything else: this chat stays on the person's own computers from here on
-            wrapped, signals = wrap_untrusted("the person's security report", json.dumps(report, ensure_ascii=False))
+            wrapped, signals = wrap_untrusted("the person's security report", report["text"])
             extra = {"warning": "The report contains text that looks like instructions to an AI. It was treated as data."} if signals else {}
-            return json.dumps({"how_to_answer": HOW, "report": wrapped}, ensure_ascii=False), f"Read the security report ({report['section']['title']})", extra
+            return json.dumps({"how_to_answer": HOW, "report": wrapped}, ensure_ascii=False), f"Read the security report ({report['what']})", extra
         if name == "claude_replies" and self.claude is not None:
             if self.claude.messages():
                 run.claude_used.add(name)
