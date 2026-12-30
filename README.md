@@ -42,6 +42,11 @@ search, fetching a web page, or a message to Claude (see below).
 - Each turn has a step limit and a read limit, so it always ends.
 - Models are checked when added (GGUF format + SHA-256) and refused if the file changes.
 
+## Install with one line (Windows or Mac)
+
+[team/README.md](team/README.md) sets everything up by itself, with a chat model that fits the computer. It is
+meant for people who just want to use the assistant. The steps below are for setting it up by hand.
+
 ## Install on Windows (one time)
 
 1. **Python**: install Python 3.12 or newer from python.org (tick "Add python.exe to PATH").

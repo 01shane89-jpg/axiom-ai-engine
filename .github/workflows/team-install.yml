@@ -1,0 +1,67 @@
+# Runs the team installers for real on a Windows computer and a Mac: downloads everything, starts the
+# model and has it answer, speaks, and opens the app.
+name: team install
+on:
+  pull_request:
+    paths:
+      - "team/**"
+      - "src/axiom_ai_engine/team_setup.py"
+      - "src/axiom_ai_engine/hardware.py"
+      - "pyproject.toml"
+      - ".github/workflows/team-install.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  AXIOM_SAM_REF: ${{ github.event.pull_request.head.sha || github.sha }}
+  AXIOM_SETUP_STRICT: "1"
+  GITHUB_TOKEN: ${{ github.token }}
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install, the way the line in the guide does
+        shell: powershell
+        run: Get-Content -Raw team\install-windows.ps1 | Invoke-Expression
+      - name: Open Sam from the desktop shortcut
+        shell: powershell
+        run: |
+          Start-Process (Join-Path ([Environment]::GetFolderPath('Desktop')) 'Sam.lnk')
+          Start-Sleep 60
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $size = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $picture = New-Object System.Drawing.Bitmap $size.Width, $size.Height
+          [System.Drawing.Graphics]::FromImage($picture).CopyFromScreen(0, 0, 0, 0, $picture.Size)
+          $picture.Save("$PWD\sam-windows.png")
+          if (-not (Get-Process pythonw -ErrorAction SilentlyContinue)) { throw 'Sam did not stay open.' }
+          if (-not (Get-Process llama-server -ErrorAction SilentlyContinue)) { throw 'The chat model did not start with Sam.' }
+          Get-Process pythonw, llama-server | Stop-Process -Force
+      - name: Run it again, as an update
+        shell: powershell
+        run: Get-Content -Raw team\install-windows.ps1 | Invoke-Expression
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: windows-window, path: sam-windows.png, if-no-files-found: ignore }
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install, the way the line in the guide does
+        run: cat team/install-mac.sh | bash
+      - name: Open the Sam app
+        run: |
+          open "$HOME/Applications/Sam.app"
+          sleep 60
+          screencapture -x sam-mac.png || true
+          cat "$HOME/Library/Application Support/Sam/app.log"
+          pgrep -f axiom_ai_engine || { echo "Sam did not stay open."; exit 1; }
+          pgrep -f llama-server || { echo "The chat model did not start with Sam."; exit 1; }
+          pkill -f axiom_ai_engine; pkill -f llama-server; sleep 3
+      - name: Run it again, as an update
+        run: cat team/install-mac.sh | bash
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: mac-window, path: sam-mac.png, if-no-files-found: ignore }

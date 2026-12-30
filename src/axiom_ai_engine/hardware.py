@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import platform
 import shutil
 import subprocess
 import sys
@@ -91,6 +92,15 @@ def _windows_gpus() -> list[dict[str, Any]]:
     return [{"name": str(item.get("name")), "vram_gb": round(int(item.get("bytes") or 0) / GIB, 1), "source": "registry"} for item in data if item.get("name")]
 
 
+def _apple_gpu(ram_gb: float) -> list[dict[str, Any]]:
+    """A Mac with an Apple chip has one memory for everything; macOS lets the graphics part use
+    about two thirds of it."""
+    if sys.platform != "darwin" or platform.machine() != "arm64" or not ram_gb:
+        return []
+    name = _run(["/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string"]).strip() or "Apple chip"
+    return [{"name": name, "vram_gb": round(ram_gb * 2 / 3, 1), "source": "shared memory"}]
+
+
 def total_ram_gb() -> float:
     if sys.platform == "win32":
         import ctypes
@@ -119,8 +129,8 @@ def suggest(vram_gb: float, ram_gb: float) -> dict[str, Any]:
 
 
 def detect() -> dict[str, Any]:
-    gpus = _nvidia_gpus() or _windows_gpus()
+    ram = total_ram_gb()
+    gpus = _nvidia_gpus() or _windows_gpus() or _apple_gpu(ram)
     best = max(gpus, key=lambda gpu: gpu["vram_gb"], default=None)
     vram = best["vram_gb"] if best else 0.0
-    ram = total_ram_gb()
     return {"gpus": gpus, "best_gpu": best, "vram_gb": vram, "ram_gb": ram, "cpu_threads": os.cpu_count() or 0, "suggestion": suggest(vram, ram)}
