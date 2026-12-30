@@ -37,13 +37,23 @@ MAX_BYTES = 128 * 1024
 MAX_SECTIONS = 40
 MAX_LINES = 60
 MAX_LINE_CHARS = 1200
+MAX_NAMES = 200
+MAX_ASK_CHARS = 200  # a question about the report is short; pasted text isn't one
+PLAIN = re.compile(r"[A-Za-z0-9 ,'-]{3,100}")
+GENERAL = re.compile(
+    r"\b(?:how|are) (?:secure|safe) (?:are|am) (?:we|i)\b|\b(?:are|am) (?:we|i) (?:secure|safe|protected)\b|\b(?:our|my) (?:cyber ?)?security\b|"
+    r"\bsecurity (?:report|update|status|summary)\b|\bopen risks?\b|\bfix first\b|\b(?:our|my) defen[cs]es\b",
+    re.IGNORECASE,
+)
+# Too common to say what a line is about.
+COMMON = frozenset("a an and are as at by for from in into is it its of on or our the to with both all each every new old main app data time".split())
 WHOLE_CHARS = 14000  # about 3,500 tokens: fits the smaller 16K window with room for the chat
 HOW = (
-    "Answer from these lines only, and say when the check ran. For a general question, start with the report's first line. "
+    "Answer from these lines only, and say when the check ran. "
     "Copy numbers, dates and names as written; a number belongs only to the line it is in. Never add up numbers from "
     "different lines: if a total isn't written there, say the report gives none and why. "
     "Late, Not checked and Not confirmed never mean safe: say so. If the lines don't answer the question, say what is missing. "
-    "You can only read this report: don't offer to run a check or change anything."
+    "You can only read this report. You can't run, schedule or repeat a check, or fix anything: say so if asked, and never offer it."
 )
 
 
@@ -157,6 +167,20 @@ class SecurityReport:
         value = self._setup().get("titles")
         return [title for title in value if isinstance(title, str)][:MAX_SECTIONS] if isinstance(value, list) else []
 
+    def note(self, text: str) -> str:
+        """A line to put after the person's message when it is about something in the report, or ''.
+        Only a pointer: nothing is read here, and the model may still decide it isn't needed. Without
+        it a small model now and then asks "which backups?" when the answer is one call away."""
+        if len(text or "") > MAX_ASK_CHARS or self._locked() or not self.ready():
+            return ""
+        asked = _words(text)
+        names = self._setup().get("names")
+        found = next((name for name in names if isinstance(name, str) and _about(asked, _words(name))), "") if isinstance(names, list) else ""
+        if not found and not GENERAL.search(text or ""):
+            return ""
+        about = f"a line about \"{found}\"" if found else "an answer to this"
+        return f"\n\n(The person's security report probably has {about}. Unless they clearly mean something else, call security_report before you answer or ask what they mean.)"
+
     def check(self) -> str:
         """Read once, right after setting up. Returns what went wrong, or ''."""
         try:
@@ -175,20 +199,47 @@ class SecurityReport:
         report = parse(self._get(self._url(), self._key()))
         sections = report["sections"]
         titles = [item["title"] for item in sections]
-        if titles != self.titles():
-            atomic_write_json(self.home / SETUP_FILE, {**self._setup(), "titles": titles})
+        known = {"titles": titles, "names": _names(sections)}
+        if {name: self._setup().get(name) for name in known} != known:
+            atomic_write_json(self.home / SETUP_FILE, {**self._setup(), **known})
         top = f"Security report, made {report['made']}. {report['headline']}."
+        # Only plain words are repeated outside the part marked as data.
+        start = report["headline"] if PLAIN.fullmatch(report["headline"]) else ""
         # The whole report goes first, even when one section was asked for: a small model often picks
         # the wrong section and then says the answer isn't there.
         whole = "\n\n".join([top, *(_block(item) for item in sections)])
         if len(whole) <= WHOLE_CHARS:
-            return {"what": "the whole report", "text": whole}
+            return {"what": "the whole report", "text": whole, "start": start}
         wanted = str(section or "").strip().lower()
         found = next((item for item in sections if wanted in (item["id"], item["title"].lower())), None)
         if found is not None:
-            return {"what": found["title"], "text": f"{top}\n\n{_block(found)}"}
+            return {"what": found["title"], "text": f"{top}\n\n{_block(found)}", "start": start}
         rest = "\n\n".join(_block({**item, "lines": item["lines"][:1]}) for item in sections)
-        return {"what": "the overview", "text": f"{top}\nOnly the first line of each section is shown. Before you say something isn't in the report, call security_report again with the section it belongs to.\n\n{rest}"}
+        return {"what": "the overview", "text": f"{top}\nOnly the first line of each section is shown. Before you say something isn't in the report, call security_report again with the section it belongs to.\n\n{rest}", "start": start}
+
+
+def _words(text: str) -> list[str]:
+    """Lower-case words without endings, so "backups" finds "backup" and "copies" finds "copy"."""
+    return [re.sub(r"(?:'?s)?$", "", word, count=1).rstrip("ey").removesuffix("i") for word in re.findall(r"[a-z0-9][a-z0-9']*", str(text or "").lower()) if word not in COMMON]
+
+
+def _names(sections: list[dict[str, Any]]) -> list[str]:
+    """What the report's lines are about: each section's title, and the words before a line's first
+    comma, colon or bracket ("Failed sign-ins")."""
+    names = [item["title"] for item in sections]
+    for item in sections:
+        for line in item["lines"]:
+            line = re.sub(r"^\d+\. ", "", line)
+            head = re.split(r"[,:(]", line, maxsplit=1)
+            if len(head) > 1 and not line[0].isdigit() and 2 <= len(_words(head[0])) <= 9 and head[0].strip() not in names:
+                names.append(head[0].strip()[:120])
+    return names[:MAX_NAMES]
+
+
+def _about(asked: list[str], name: list[str]) -> bool:
+    """Two words of the name side by side in the name, both in the question and close together there."""
+    spots = {word: place for place, word in enumerate(asked)}
+    return any(a in spots and b in spots and a != b and abs(spots[a] - spots[b]) <= 2 for a, b in zip(name, name[1:]))
 
 
 def _block(item: dict[str, Any]) -> str:

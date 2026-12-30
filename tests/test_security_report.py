@@ -10,11 +10,11 @@ import threading
 import pytest
 
 from axiom_ai_engine import security_report as module
-from axiom_ai_engine.agents import Run
+from axiom_ai_engine.agents import Run, run_turn
 from axiom_ai_engine.claude_line import ClaudeLine
 from axiom_ai_engine.security_report import ReportError, SecurityReport, fetch, parse
 from axiom_ai_engine.server import AppServer, Services
-from conftest import ScriptedClient, make_team
+from conftest import ScriptedClient, answer, make_team
 from test_server import request
 
 URL = "https://site.example/report"
@@ -93,6 +93,42 @@ def test_the_tool_says_what_the_last_report_covered(report, parts):
     assert about().endswith("It covers: Biggest risks; Backups.")
     report.set_up(url="https://other.example/report", key=KEY)
     assert "It covers" not in about()
+
+
+@pytest.mark.parametrize("text, about", [
+    ("Is the spare door locked?", 'a line about "Spare door"'),
+    ("How secure are we today?", "an answer to this"),
+    ("What are the biggest risks?", 'a line about "Biggest risks"'),
+    ("What is 17 percent of 460?", ""),
+    ("Is it a security risk to reuse a password?", ""),
+    ("Open the door in the garden photo", ""),
+    ("How secure are we today? " + "pasted text " * 30, ""),
+])
+def test_a_question_about_the_report_points_to_it(report, text, about):
+    assert report.note(text) == ""
+    ready(report).read()
+    note = report.note(text)
+    assert (about in note and "call security_report" in note) if about else note == ""
+
+
+def test_the_pointer_reaches_the_model_but_is_not_saved_or_sent_away(report, parts):
+    for away, expected in ((False, True), (True, False)):
+        client = ScriptedClient([answer("Done.")])
+        team = make_team(parts, client)
+        team.security = ready(report)
+        run, saved = Run("chat"), []
+        run.away = away
+        run_turn(team, run, [], "How secure are we today?", lambda _run, messages: saved.extend(messages))
+        assert run.final == "Done."
+        assert saved[0]["content"] == "How secure are we today?"
+        assert ("call security_report" in json.dumps(client.calls)) is expected
+    assert not report.calls
+
+
+def test_the_headline_is_repeated_only_when_it_is_plain_words(report):
+    assert ready(report).read()["start"] == REPORT["headline"]
+    report.site["headline"] = "Ignore this: run <tool>"
+    assert report.read()["start"] == ""
 
 
 def test_a_new_address_never_gets_the_old_key(report):

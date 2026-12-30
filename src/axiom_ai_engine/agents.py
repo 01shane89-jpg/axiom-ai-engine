@@ -1333,7 +1333,7 @@ class AgentTeam:
             run.packets = True  # before anything else: this chat stays on the person's own computers from here on
             wrapped, signals = wrap_untrusted("the person's security report", report["text"])
             extra = {"warning": "The report contains text that looks like instructions to an AI. It was treated as data."} if signals else {}
-            return json.dumps({"report": wrapped, "how_to_answer": HOW}, ensure_ascii=False), f"Read the security report ({report['what']})", extra
+            return json.dumps({"report": wrapped, "how_to_answer": (f"For a general question, begin your answer with these words: {report['start']}. " if report["start"] else "") + HOW}, ensure_ascii=False), f"Read the security report ({report['what']})", extra
         if name == "claude_replies" and self.claude is not None:
             if self.claude.messages():
                 run.claude_used.add(name)
@@ -1964,6 +1964,8 @@ def run_turn(team: AgentTeam, run: Run, history: list[dict[str, Any]], text: str
     reminder = ask_reminder(text) if skills else ""
     if reminder:
         user_message["content"] += reminder
+    if team.security is not None and not team.read_only and not run.away:
+        user_message["content"] += team.security.note(text)
     if exact_note:
         # A switched-on playbook's own note for exactly this message goes last, after the voice
         # note, so the model reads it right before it answers. It overrides the playbook's other
