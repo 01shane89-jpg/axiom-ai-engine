@@ -238,3 +238,10 @@ def test_an_index_from_before_titles_is_rebuilt(home, workspace):
     result = brain.refresh(grant)
     assert result["changed"] == result["files"] >= 1
     assert brain.search("drone flights over the harbour")[0]["path"] == "notes/harbour.md"
+
+
+def test_only_titles_with_a_document_number_are_searched():
+    from axiom_ai_engine.brain import passage_title
+    assert passage_title("NIST SP 800-123 Server Security/123 2.4 Principles.md") == "NIST 800 123 Server Security 123 Principles"
+    assert passage_title("OSAP/Lessons index.md") == ""
+    assert passage_title("Course/1 Axiom course 03.md") == ""

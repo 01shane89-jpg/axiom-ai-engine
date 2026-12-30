@@ -68,11 +68,15 @@ def passage_title(relative: str) -> str:
     """The words a passage is filed under: its note's name and the folder it sits in. A long
     manual split into many notes names the document only near the top of each note, so a later
     passage about "defense in depth" in the NIST 800-123 notes never matched "800-123"; with
-    its title indexed beside it, it does. Only these two names, not the whole path, so broad
-    folder names ("Knowledge", "Manuals") don't pull in unrelated passages."""
+    its title indexed beside it, it does. Only titles that carry a document number (a word of
+    three or more characters with a digit, such as 800, 123 or 12r1) are filed this way, and
+    only their words that are worth searching for: a title like "Lessons index" or "Course 03"
+    would otherwise outrank the notes that actually answer the question."""
     path = Path(relative)
-    words = [path.parent.name, path.stem] if path.parent.name else [path.stem]
-    return " ".join(re.sub(r"[_]+", " ", word) for word in words if word)
+    words = re.findall(r"[^\W_]+", f"{path.parent.name} {path.stem}")
+    if not any(len(word) >= 3 and any(ch.isdigit() for ch in word) for word in words):
+        return ""
+    return " ".join(word for word in words if len(word) >= 3 and word.lower() not in STOPWORDS)
 
 
 def split_passages(text: str) -> list[tuple[int, int, str]]:
