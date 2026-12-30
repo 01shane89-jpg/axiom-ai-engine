@@ -173,6 +173,19 @@ time. Say "start onboarding with Dana", or pick the course and the name there.
 - At this computer there is no sign-in between learners: anyone here can continue anyone's course, and the
   Courses list shows everyone's answers.
 
+A course can end in an exam, a hands-on test and a certificate:
+
+- **Exam.** Questions are drawn at random, with one answer each and a time limit. Sam doesn't help while it is
+  open, and a failed exam has a waiting time.
+- **Hands-on test.** The learner gets a test number for the practice shop, a made-up website with planted
+  weaknesses that only their own computer can reach (`python -m axiom_ai_engine.practice_lab --level 1`, or the one
+  file `practice_lab.py` copied anywhere). They hand in the codes they find and a written report.
+- **Review.** Someone other than the learner reads the report in the Courses list and ticks what it covers. The
+  app compares the names it is given; it can't tell who is really at the keyboard.
+- **Certificate.** Made in the Courses list once everything is passed, and signed by someone other than the
+  learner. Each has a number and a seal that shows if its record was changed. It is your own certificate, not an
+  accredited one.
+
 A course is one `.json` file in the `courses` folder of your data folder, with its pictures beside it in
 `<course id>.pictures`. The format is described at the top of `src/axiom_ai_engine/courses.py`. A file with a
 mistake isn't loaded, and the Courses list says what is wrong and where. No course comes with the app.

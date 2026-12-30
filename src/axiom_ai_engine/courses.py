@@ -31,6 +31,17 @@ live in <data home>/courses/<course id>.pictures/. A step only some people shoul
 or told about, a step that is for somebody else. Learners' records live in
 <data home>/courses/progress/, one file each; the model never sees them.
 
+A course can end in tests and a certificate (exams.py runs them, with no help from the model):
+
+    "needs": "security-1",                           the course whose certificate comes first
+    "certificate": {"name": "Axiom Security Tester", "level": "Level 1: Beginner", "prefix": "AST1",
+                    "shows": ["what a holder did to earn it", "..."]},
+    a lesson with "exam": {"draw": 20, "pass": 80, "minutes": 45, "wait_hours": 24}
+        its steps are the whole set of "check" questions, each with a "topic"
+    a lesson with "practical": {"level": 1, "needed": 3, "hours": 72, "pass": 80, "live": false}
+        "level" is a level of practice_lab.py; its steps are the report's "write" questions, whose
+        points only the reviewer sees
+
 A person who signs in from their own device (door.py) gets a desk of their own (for_person):
 only the courses the owner opened to them, only their own part of each, and a record kept in
 their own folder. The owner's desk can see and sign off everyone's.
@@ -51,6 +62,7 @@ from typing import Any, Callable
 
 from .brain import query_terms
 from .fileio import atomic_write_json
+from .practice_lab import FINDS
 
 SCHEMA = "sam-course/1"
 MAX_COURSE_BYTES = 4 * 1024 * 1024
@@ -155,6 +167,8 @@ def _check_step(step: Any, where: str) -> dict[str, Any]:
         if not isinstance(names, list) or not all(isinstance(name, str) and name.strip() for name in names):
             raise CourseError(f"{where}: \"for\" must be a list of first names, or \"others\".")
         clean["for"] = [name.strip() for name in names]
+    if step.get("topic"):
+        clean["topic"] = str(step["topic"]).strip()[:80]
     # The step's own id: a learner's place and answers survive edits to other steps.
     clean["key"] = hashlib.sha256(f"{kind}|{clean.get('q') or clean.get('text')}".encode()).hexdigest()[:10]
     return clean
@@ -171,6 +185,41 @@ def _steps_for(steps: list[dict[str, Any]], name: str) -> list[dict[str, Any]]:
 def _course_for(course: dict[str, Any], learner: dict[str, Any]) -> dict[str, Any]:
     """The course as one learner sees it. Everything said to them comes from this copy."""
     return {**course, "lessons": [{**lesson, "steps": _steps_for(lesson["steps"], learner["name"])} for lesson in course["lessons"]]}
+
+
+def _number(value: Any, what: str, low: int, high: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+        raise CourseError(f"{what} must be a whole number from {low} to {high}.")
+    return value
+
+
+def _check_test(raw: dict[str, Any], steps: list[dict[str, Any]], where: str) -> dict[str, Any] | None:
+    """What an exam or a hands-on test asks for, or None for an ordinary lesson."""
+    exam, practical = raw.get("exam"), raw.get("practical")
+    if exam is None and practical is None:
+        return None
+    test = exam if practical is None else practical
+    kind, step_type = ("exam", "check") if practical is None else ("practical", "write")
+    if (exam is not None and practical is not None) or not isinstance(test, dict):
+        raise CourseError(f"{where}: a lesson is an exam or a practical, with its settings.")
+    if not steps or any(step["type"] != step_type or step.get("for") for step in steps):
+        raise CourseError(f'{where}: every step of {"an exam" if kind == "exam" else "a practical"} must be a "{step_type}" for everyone.')
+    clean = {"kind": kind, "pass": _number(test.get("pass", 80), f"{where}: pass", 1, 100), "wait_hours": _number(test.get("wait_hours", 24), f"{where}: wait_hours", 0, 720)}
+    if kind == "exam":
+        return {**clean, "draw": _number(test.get("draw"), f"{where}: draw", 1, len(steps)), "minutes": _number(test.get("minutes"), f"{where}: minutes", 1, 600)}
+    level = _number(test.get("level"), f"{where}: level", min(FINDS), max(FINDS))
+    return {**clean, "level": level, "needed": _number(test.get("needed"), f"{where}: needed", 1, len(FINDS[level])), "hours": _number(test.get("hours", 72), f"{where}: hours", 1, 720), "live": test.get("live") is True}
+
+
+def _check_certificate(raw: Any) -> dict[str, Any] | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, dict) or not re.fullmatch(r"[A-Z0-9]{2,8}", str(raw.get("prefix") or "")):
+        raise CourseError("The certificate needs a prefix of 2 to 8 capital letters and digits.")
+    shows = raw.get("shows")
+    if not isinstance(shows, list) or not shows:
+        raise CourseError("The certificate must say what its holder did.")
+    return {"name": _text(raw.get("name"), "The certificate's name", 80), "level": str(raw.get("level") or "").strip()[:60], "prefix": raw["prefix"], "shows": [_text(item, "What the certificate shows", 200) for item in shows[:8]]}
 
 
 def parse_course(data: Any) -> dict[str, Any]:
@@ -195,10 +244,15 @@ def parse_course(data: Any) -> dict[str, Any]:
             raise CourseError(f'Lesson {lesson_id} has no steps. If it isn\'t written yet, say "written": false.')
         if written and not _steps_for(steps, ""):
             raise CourseError(f'Lesson {lesson_id} has nothing for people it doesn\'t name. Add a step for everyone, or one with "for": "others".')
-        lessons.append({"id": lesson_id, "title": _text(raw.get("title"), f"Lesson {lesson_id}: the title", 160), "minutes": max(0, int(raw.get("minutes") or 0)), "note": str(raw.get("note") or "").strip()[:500], "written": written, "steps": steps if written else []})
+        lessons.append({"id": lesson_id, "title": _text(raw.get("title"), f"Lesson {lesson_id}: the title", 160), "minutes": max(0, int(raw.get("minutes") or 0)), "note": str(raw.get("note") or "").strip()[:500], "written": written, "steps": steps if written else [], "test": _check_test(raw, steps, f"Lesson {lesson_id}") if written else None})
     if not any(lesson["written"] for lesson in lessons):
         raise CourseError("The course has no written lesson.")
-    return {"id": course_id, "title": title, "names": names or [said(title)], "lead": str(data.get("lead") or "").strip()[:60], "unit": str(data.get("unit") or "Lesson").strip()[:20], "lessons": lessons}
+    certificate, needs = _check_certificate(data.get("certificate")), str(data.get("needs") or "")
+    if certificate and not any(lesson["test"] for lesson in lessons):
+        raise CourseError("A course with a certificate needs an exam or a practical.")
+    if needs and (not ID_RE.match(needs) or needs == course_id):
+        raise CourseError('"needs" must be the id of another course.')
+    return {"certificate": certificate, "needs": needs, "id": course_id, "title": title, "names": names or [said(title)], "lead": str(data.get("lead") or "").strip()[:60], "unit": str(data.get("unit") or "Lesson").strip()[:20], "lessons": lessons}
 
 
 def shown_with(reply: "Reply") -> list[dict[str, Any]]:
@@ -426,6 +480,8 @@ class CourseDesk:
             desk, learner = next(((desk, learner) for desk, learner in self._everyone() if learner["key"] == learner_id), (None, None))
             if desk is None:
                 raise CourseError("I don't have that learner.")
+            if (self._lesson(course, lesson_id) or {}).get("test"):
+                raise CourseError("A test isn't signed off. It is passed or it isn't.")
             record = (learner["courses"].get(course_id) or {}).get("lessons", {}).get(lesson_id)
             if not record or not record.get("finished"):
                 raise CourseError(f"{learner['name']} hasn't finished {self._label(course, lesson_id)} yet.")
@@ -490,6 +546,8 @@ class CourseDesk:
             record["lessons"].setdefault(lesson["id"], {}).setdefault("started", _now())
         self._go(course, record, lesson["id"], record["step"])
         self._save(learner)
+        if lesson["test"]:
+            return self._show_test(course, learner, record, lesson, before)
         text, choices, picture = self._step(course, record, before)
         return Reply(text, choices, {**picture, "course": course["id"]} if picture else None, {"course": course["id"], "learner": learner["key"]})
 
@@ -499,10 +557,12 @@ class CourseDesk:
             self._go(course, record, lesson["id"], record["step"] + 1)
             return self._show(course, learner, record, before)
         # The end of a lesson.
-        kept = record["lessons"].setdefault(lesson["id"], {})
-        kept.setdefault("finished", _now())
         score = self._score(course, record, lesson)
-        lines = [before, f"That's the end of {self._label(course, lesson['id'])}." + (f" You got {score['first_time']} of {score['checks']} quick questions right first time." if score["checks"] else "") + (f" You skipped {score['skipped']} step{'s' if score['skipped'] != 1 else ''}." if score["skipped"] else "")]
+        return self._finish(course, learner, record, lesson, [before, f"That's the end of {self._label(course, lesson['id'])}." + (f" You got {score['first_time']} of {score['checks']} quick questions right first time." if score["checks"] else "") + (f" You skipped {score['skipped']} step{'s' if score['skipped'] != 1 else ''}." if score["skipped"] else "")])
+
+    def _finish(self, course: dict[str, Any], learner: dict[str, Any], record: dict[str, Any], lesson: dict[str, Any], lines: list[str]) -> Reply:
+        """Marks a lesson finished and leads on to the next one that is written."""
+        record["lessons"].setdefault(lesson["id"], {}).setdefault("finished", _now())
         place = course["lessons"].index(lesson)
         rest = course["lessons"][place + 1 :]
         following = next((item for item in rest if item["written"]), None)
@@ -510,13 +570,27 @@ class CourseDesk:
         if gap:
             lines.append(f"{_and(gap)} {'is' if len(gap) == 1 else 'are'} only an outline so far, so I can't teach {'it' if len(gap) == 1 else 'them'} yet.")
         if following is None:
-            lines.append(f"That's everything that's written. {course['lead'] or 'Your lead'} can look at how it went and sign it off.")
+            lead = course["lead"] or "Your lead"
+            lines.append(f"You've done everything for the certificate. {lead} can make it now, in the Courses list." if self._ready(learner, course, record) else f"That's everything that's written. {lead} can look at how it went and sign it off.")
             self._save(learner)
             return Reply("\n\n".join(line for line in lines if line), [], None, None)
         self._go(course, record, following["id"], 0, shown=False)
         self._save(learner)
         lines.append(f"Next is {self._label(course, following['id'])}, {following['title']}. Say next to start it, or stop for today.")
         return Reply("\n\n".join(line for line in lines if line), ["Next", "Stop for today"], None, {"course": course["id"], "learner": learner["key"]})
+
+    # ---- exams and hands-on tests (exams.py) -------------------------------------------
+    def _show_test(self, course: dict[str, Any], learner: dict[str, Any], record: dict[str, Any], lesson: dict[str, Any], before: str) -> Reply:
+        raise CourseError("This desk can't give tests.")
+
+    def _test_turn(self, course: dict[str, Any], learner: dict[str, Any], record: dict[str, Any], lesson: dict[str, Any], text: str) -> Reply | None:
+        raise CourseError("This desk can't give tests.")
+
+    def _ready(self, learner: dict[str, Any], course: dict[str, Any], record: dict[str, Any]) -> bool:
+        return False
+
+    def _test_facts(self, record: dict[str, Any], lesson: dict[str, Any]) -> dict[str, Any] | None:
+        return None
 
     def _score(self, course: dict[str, Any], record: dict[str, Any], lesson: dict[str, Any]) -> dict[str, int]:
         checks = [step for step in lesson["steps"] if step["type"] == "check"]
@@ -627,6 +701,10 @@ class CourseDesk:
         step = lesson["steps"][record["step"]]
         plain = said(text)
         here = {"course": course["id"], "learner": learner["key"]}
+        if lesson["test"] and record["shown"]:
+            reply = self._test_turn(course, learner, record, lesson, text)
+            if reply is not None:
+                return reply
         if plain in STOP:
             self._save(learner)
             return Reply(f"Stopping here. Your place is saved at {self._label(course, lesson['id'])}, step {record['step'] + 1}. Say \"continue {course['names'][0]}\" when you want to carry on.", [], None, None)
@@ -722,7 +800,7 @@ class CourseDesk:
                   + f"\n\nCOURSE TEXT\n{self._passages(course, lesson, step, text)}")
         # The model answers an open quiz question when it sees one, whatever it is told. So it doesn't see it.
         talk = [{"role": item["role"], "content": str(item["content"])[:1500]} for item in history[-HISTORY_MESSAGES:]
-                if item.get("role") in ("user", "assistant") and isinstance(item.get("content"), str) and not (open_check and step["q"] in item["content"])]
+                if item.get("role") in ("user", "assistant") and isinstance(item.get("content"), str) and not (open_check and step["q"] in item["content"]) and not item["content"].startswith("**Question ")]
         ask = [{"role": "system", "content": system}, *talk, {"role": "user", "content": text.strip()[:4000]}]
         _shown, choices, _picture = self._step(course, record)
         if not record["shown"]:
@@ -792,13 +870,13 @@ class CourseDesk:
                 for lesson in course["lessons"]:
                     kept = record["lessons"].get(lesson["id"])
                     if kept:
-                        lessons.append({"id": lesson["id"], "label": self._label(course, lesson["id"]), "title": lesson["title"], "finished": kept.get("finished"), "signed_off": kept.get("signed_off"), **self._score(course, record, lesson)})
+                        lessons.append({"id": lesson["id"], "label": self._label(course, lesson["id"]), "title": lesson["title"], "finished": kept.get("finished"), "signed_off": kept.get("signed_off"), **self._score(course, record, lesson), "test": self._test_facts(record, lesson)})
                 here = self._lesson(course, record["lesson"])
-                people.append({"learner": learner["key"], "name": learner["name"], "signs_in": desk is not self, "course": course["id"], "at": f"{self._label(course, here['id'])}, step {record['step'] + 1} of {len(here['steps'])}", "lessons": lessons,
+                people.append({"learner": learner["key"], "name": learner["name"], "signs_in": desk is not self, "course": course["id"], "at": f"{self._label(course, here['id'])}, step {record['step'] + 1} of {len(here['steps'])}", "lessons": lessons, "certificate": record.get("certificate"), "ready": self._ready(learner, course, record),
                                "questions": record["questions"][-20:], "written": record["written"][-20:], "updated": record.get("updated") or record["started"]})
         shared = self.shared()
         return {"folder": str(self.folder), "problems": problems, "learners": people, "members": len(self.members()),
-                "courses": [{"id": course["id"], "title": course["title"], "shared": course["id"] in shared, "lessons": [{"id": item["id"], "label": self._label(course, item["id"]), "title": item["title"], "written": item["written"]} for item in course["lessons"]]} for course in courses]}
+                "courses": [{"id": course["id"], "title": course["title"], "shared": course["id"] in shared, "certificate": bool(course["certificate"]), "lessons": [{"id": item["id"], "label": self._label(course, item["id"]), "title": item["title"], "written": item["written"]} for item in course["lessons"]]} for course in courses]}
 
     def report(self, course: dict[str, Any], people: list[dict[str, Any]] | None = None) -> str:
         """"How is Dana doing with onboarding": facts from the record, no opinion."""
@@ -810,6 +888,9 @@ class CourseDesk:
         for row in rows:
             lines = [f"**{row['name']}** is at {row['at']}."]
             for lesson in row["lessons"]:
+                if lesson["test"]:
+                    lines.append(f"- {lesson['label']}: {lesson['test']['state']}")
+                    continue
                 state = "signed off" if lesson["signed_off"] else "finished, waiting for your sign-off" if lesson["finished"] else "in progress"
                 line = f"- {lesson['label']}: {state}"
                 if lesson["answered"]:
