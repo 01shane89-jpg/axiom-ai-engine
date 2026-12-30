@@ -82,7 +82,7 @@ WHISPER_MODEL = _hf("ggerganov/whisper.cpp", "5359861c739e955e79d9a303bcbc70fb98
 # the processor. The Mac file uses the Mac's own graphics.
 ENGINE = Release("ggml-org/llama.cpp", "b12909", "llama-server", {"windows": r"-bin-win-vulkan-x64\.zip$", "mac": r"-bin-macos-arm64\.(zip|tar\.gz)$"})
 # whisper.cpp (MIT) publishes no ready-made program for the Mac.
-HEARING = Release("ggml-org/whisper.cpp", "v1.9.5", "whisper-server", {"windows": r"^whisper-bin-x64\.zip$"})
+HEARING = Release("ggml-org/whisper.cpp", "v1.9.5", "whisper-server", {"windows": r"^whisper-(v[\d.]+-)?bin-(win-)?(cpu-)?x64\.zip$"})
 
 
 def this_system() -> str:
@@ -144,6 +144,7 @@ def fetch(item: Download, folder: Path, *, say: Callable[[str], None] = print, a
 
 
 def _download(item: Download, part: Path, have: int, say: Callable[[str], None]) -> None:
+    size = f"{item.bytes / GB:.1f} GB" if item.bytes >= GB else f"{max(1, item.bytes // 1000 ** 2)} MB"
     with _open(item.url, {"Range": f"bytes={have}-"} if have else None) as response:
         if have and response.status != 206:
             have = 0  # the server sends the whole file again
@@ -157,7 +158,7 @@ def _download(item: Download, part: Path, have: int, say: Callable[[str], None])
                 step = have * 10 // item.bytes
                 if step != shown:
                     shown = step
-                    say(f"  {item.name}: {step * 10}% of {item.bytes / GB:.1f} GB")
+                    say(f"  {item.name}: {step * 10}% of {size}")
 
 
 def release_file(release: Release, system: str) -> Download:
@@ -175,7 +176,7 @@ def release_file(release: Release, system: str) -> Download:
 def choose_asset(assets: list[dict[str, Any]], release: Release, system: str) -> Download:
     found = [asset for asset in assets if re.search(release.files[system], str(asset.get("name")))]
     if len(found) != 1:
-        raise SetupError(f"{release.repo} {release.tag} has no single file for this computer.")
+        raise SetupError(f"{release.repo} {release.tag} has no single file for this computer. It offers: {', '.join(str(asset.get('name')) for asset in assets) or 'nothing'}.")
     kind, _, digest = str(found[0].get("digest") or "").partition(":")
     if kind != "sha256" or not re.fullmatch(r"[0-9a-f]{64}", digest):
         raise SetupError(f"{found[0]['name']} has no published fingerprint, so it can't be checked.")
@@ -325,10 +326,12 @@ def main(argv: list[str] | None = None) -> int:
         if free < needed:
             raise SetupError(f"Not enough room on the disk: {needed / GB:.0f} GB is needed and {free / GB:.0f} GB is free.")
         print("Downloading. If it breaks off, run the setup again and it goes on where it stopped.")
-        paths = {"engine": install_program(ENGINE, system, parts)}
+        paths = {"engine": install_program(ENGINE, system, parts)}  # the small ones first: trouble shows early
+        if system in HEARING.files:
+            paths["hearing"] = install_program(HEARING, system, parts)
         paths |= {"model": fetch(model, parts), "kokoro_model": fetch(KOKORO_MODEL, parts), "kokoro_voices": fetch(KOKORO_VOICES, parts)}
         if system in HEARING.files:
-            paths |= {"hearing": install_program(HEARING, system, parts), "hearing_model": fetch(WHISPER_MODEL, parts)}
+            paths["hearing_model"] = fetch(WHISPER_MODEL, parts)
         write_settings(home, paths, update=update, context_size=32768 if model is MODEL_9B else 16384)
         try_out(home)
     except SetupError as error:
