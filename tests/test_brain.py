@@ -206,42 +206,18 @@ def test_auto_context_searches_the_ask_not_the_pasted_material(app, workspace): 
     assert [hit["path"] for hit in services.context_for(team, settings, "tankers struck mines near the strait?")] == ["mines.md"]
 
 
-def test_a_later_passage_is_found_by_the_name_of_the_document_it_belongs_to(home, workspace):
-    # The document's name sits in the folder and note names, not in the passage itself.
-    filler = "\n\n".join(f"Section {n}. Routine setup steps for the server, item {n}." * 4 for n in range(12))
-    write(workspace / "Manual SP 900-777 Mail Servers" / "777 2.4 Principles.md",
-          filler + "\n\nLayered protection: several independent safeguards, so one failure does not open the system.\n")
-    write(workspace / "Manual SP 900-120 Introduction" / "120 2.6 Overview.md",
-          "Layered protection combines administrative and technical safeguards.\n")
-    for n in range(20):
-        write(workspace / f"other {n}" / f"note {n}.md", f"Note {n}: a manual on garden protection and layered cakes.\n")
-    registry = FolderRegistry(home)
-    brain = FileIndex(home, registry)
-    brain.refresh(registry.add(str(workspace), "read"))
-    hits = brain.search("What does Manual SP 900-777 say about layered protection?", limit=3, min_terms=2)
-    assert hits[0]["path"].startswith("Manual SP 900-777") and "independent safeguards" in hits[0]["text"]
-    # The title only ranks; what is shown and cited is still the passage itself.
-    assert "Manual SP 900-777" not in hits[0]["text"]
-
-
-def test_an_index_from_before_titles_is_rebuilt(home, workspace):
+def test_an_index_with_titles_is_rebuilt_without_them(home, workspace):
     import sqlite3
     write(workspace / "notes" / "harbour.md", "The council voted to ban drone flights over the harbour.\n")
     (home / "index").mkdir(parents=True, exist_ok=True)
     with sqlite3.connect(home / "index" / "brain.db") as db:
         db.execute("CREATE TABLE files (folder_id TEXT, path TEXT, mtime REAL, size INTEGER, PRIMARY KEY (folder_id, path))")
-        db.execute("CREATE VIRTUAL TABLE passages USING fts5(text, folder_id UNINDEXED, path UNINDEXED, start_line UNINDEXED, end_line UNINDEXED)")
+        db.execute("CREATE VIRTUAL TABLE passages USING fts5(text, title, folder_id UNINDEXED, path UNINDEXED, start_line UNINDEXED, end_line UNINDEXED)")
         db.execute("INSERT INTO files VALUES ('x', 'notes/harbour.md', 0, 0)")
     registry = FolderRegistry(home)
     brain = FileIndex(home, registry)
-    grant = registry.add(str(workspace), "read")
-    result = brain.refresh(grant)
+    with sqlite3.connect(home / "index" / "brain.db") as db:
+        assert "title" not in [row[1] for row in db.execute("PRAGMA table_info(passages)")]
+    result = brain.refresh(registry.add(str(workspace), "read"))
     assert result["changed"] == result["files"] >= 1
     assert brain.search("drone flights over the harbour")[0]["path"] == "notes/harbour.md"
-
-
-def test_only_titles_with_a_document_number_are_searched():
-    from axiom_ai_engine.brain import passage_title
-    assert passage_title("NIST SP 800-123 Server Security/123 2.4 Principles.md") == "NIST 800 123 Server Security 123 Principles"
-    assert passage_title("OSAP/Lessons index.md") == ""
-    assert passage_title("Course/1 Axiom course 03.md") == ""
