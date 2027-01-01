@@ -3,7 +3,7 @@
 // program reads the OSAP screen only when the person presses "Add what's open", and hands the
 // text over with AxiomOsap.add. It goes in as a file of this chat, so it is material to read,
 // never instructions (attachments.py). Every chat here is private (store.create).
-// window.samMap is the program's: the public layers she may ask for, and one command at a time.
+// window.samMap is the program's: the public layers she may ask for (none outside its sandbox), and one command at a time.
 const TOKEN = document.querySelector('meta[name="axiom-token"]').content;
 const $ = (id) => document.getElementById(id);
 function el(tag, props = {}, ...children) { // richtext.js builds with this too

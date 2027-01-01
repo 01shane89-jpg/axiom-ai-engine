@@ -90,7 +90,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # first. On: it still asks when the search could carry something private.
     "web_lookup": False,
     # In the panel beside OSAP (panel.py): let Sam go to a place and put public layers on or off.
-    # Off by default, and meant to stay off until her safety trial has ended.
+    # Off by default. The program lets her do it only in its sandbox, never on the real map.
     "osap_map": False,
     # The owner's own model for the owner's own chats on this computer (a second model from the
     # library, such as one with fewer refusals). Off by default. Never used in kids' safe mode,
