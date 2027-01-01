@@ -46,6 +46,7 @@ const AxiomOsap = (() => {
   function lock(now) {
     locked = now;
     $("o-locked").hidden = !now;
+    if (now) window.dispatchEvent(new Event("sam-locked"));
     $("o-log").hidden = $("o-form").hidden = now;
     if (now) clear();
   }
@@ -192,5 +193,6 @@ const AxiomOsap = (() => {
   window.addEventListener("focus", () => { if (!run) call("GET", "/api/guard").then((guard) => { if (guard.locked !== locked) lock(Boolean(guard.locked)); }).catch(() => {}); });
   busy();
   start().catch((error) => { if (error.status !== 423) put(el("p", { class: "o-error", role: "alert", text: error.message })); });
-  return { add };
+  const show = (chatting) => { $("o-log").hidden = $("o-form").hidden = !chatting; };
+  return { add, call, show, busy: () => Boolean(run), locked: () => locked };
 })();

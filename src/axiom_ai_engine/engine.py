@@ -127,7 +127,24 @@ def build_args(engine_path: str, model_path: str, port: int, settings: dict[str,
         args += ["--n-cpu-moe", str(int(settings["cpu_moe_layers"]))]
     if int(settings.get("threads") or 0) > 0:
         args += ["--threads", str(int(settings["threads"]))]
+    eyes = vision_file(model_path) if settings.get("photo_places") else None
+    if eyes:
+        # Kept off the graphics card: the chat model already fills an 8 GB one.
+        args += ["--mmproj", str(eyes), "--no-mmproj-offload"]
     return args
+
+
+def vision_file(model_path: str) -> Path | None:
+    """The file that lets this model take in pictures: LM Studio and Unsloth put it in the same folder."""
+    try:
+        found = sorted(path for path in Path(model_path).parent.glob("*.gguf") if "mmproj" in path.name.lower())
+    except OSError:
+        return None
+    name = Path(model_path).stem.lower()
+    # A folder with several models: only the one that carries this model's name.
+    named = [path for path in found if name.rsplit("-", 1)[0] in path.name.lower()]
+    models = [path for path in Path(model_path).parent.glob("*.gguf") if "mmproj" not in path.name.lower()]
+    return named[0] if named else found[0] if found and len(models) == 1 else None
 
 
 class EngineManager:
@@ -147,6 +164,7 @@ class EngineManager:
         # The model key, for a server that asks for one (never stored here).
         self.key: Callable[[], str] = lambda: ""
         self.paused_for_job = False
+        self.sees_pictures = False  # started with its vision file
 
     @property
     def base_url(self) -> str:
@@ -225,6 +243,7 @@ class EngineManager:
                 from .models import gguf_block_count
                 auto_layers = estimate_gpu_layers(model.bytes, gguf_block_count(Path(model.path)), free_vram_gb())
             args = build_args(str(engine), model.path, self.port, settings, auto_layers=auto_layers)
+            self.sees_pictures = "--mmproj" in args
             self._log = (self.home / "engine.log").open("ab")
             kwargs: dict[str, Any] = {"stdout": self._log, "stderr": subprocess.STDOUT, "stdin": subprocess.DEVNULL, "cwd": str(engine.parent)}
             if sys.platform == "win32":

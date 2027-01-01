@@ -19,6 +19,24 @@
 </main>
 <div id="o-asks" class="o-asks" aria-live="assertive"></div>
 <section id="o-locked" class="o-empty" hidden><p><span data-name>Sam</span> is locked. Unlock her in her own window to use her here.</p></section>
+<section id="o-photo" class="o-photo" aria-labelledby="p-title" hidden>
+  <div class="p-head"><h2 id="p-title">Place a photo</h2><button id="p-close" type="button">Back to chat</button></div>
+  <label id="p-drop" class="p-drop">Drop a photo here, or press to choose one
+    <input id="p-file" type="file" accept="image/*" class="sr-only"></label>
+  <div id="p-work" hidden>
+    <img id="p-img" alt="The photo to place">
+    <fieldset><legend>How was it taken?</legend>
+      <label><input type="radio" name="p-view" value="ground" checked> From the ground</label>
+      <label><input type="radio" name="p-view" value="slant"> From the air, at a slant</label>
+      <label><input type="radio" name="p-view" value="above"> Straight down</label></fieldset>
+    <label for="p-hint">What you already know (optional)</label>
+    <input id="p-hint" type="text" maxlength="300" autocomplete="off" placeholder="A caption, a country, a date">
+    <div class="o-row"><button id="p-sam" type="button" class="primary">Ask <span data-name>Sam</span></button><button id="p-claude" type="button">Ask Claude</button></div>
+    <p class="o-quiet"><span data-name>Sam</span> reads it on this computer. <strong>Ask Claude</strong> sends this photo to Anthropic on your Claude plan.</p>
+    <p id="p-status" class="o-status" role="status" hidden></p><button id="p-stop" type="button" hidden>Stop</button>
+    <div id="p-out"></div>
+  </div>
+</section>
 <form id="o-form" class="o-form">
   <ul id="o-items" class="o-items" aria-label="Added from OSAP" hidden></ul>
   <p id="o-status" class="o-status" role="status" hidden></p>
@@ -26,11 +44,13 @@
   <textarea id="o-input" rows="2" autocomplete="off" placeholder="Ask a question"></textarea>
   <div class="o-row">
     <button id="o-new" type="button">New chat</button>
+    <button id="o-place" type="button" hidden>Place a photo</button>
     <button id="o-stop" type="button" hidden>Stop</button>
     <button id="o-send" class="primary" type="submit">Send</button>
   </div>
 </form>
 <script src="/richtext.js"></script>
 <script src="/osap.js"></script>
+<script src="/photo.js"></script>
 </body>
 </html>

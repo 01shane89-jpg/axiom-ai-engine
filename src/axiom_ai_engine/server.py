@@ -7,6 +7,7 @@ other web pages open in a browser can't drive the app.
 
 from __future__ import annotations
 
+import base64
 import hmac
 import math
 import json
@@ -47,7 +48,8 @@ from .claude_line import ClaudeLine
 from .guard import Guard, GuardError, safe_reply
 from .people import People
 from .remote import FallbackClient, ModelKey, RemoteModel
-from .room import Room
+from .photo import PhotoError, PhotoReader
+from .room import ClaudeSeat, Room
 from .other_computer import OtherComputer, PairingCode
 from .prefsync import PrefSync
 from .gpustat import computer_name, local_gpus, remote_gpus, report_url
@@ -99,6 +101,7 @@ STATIC_FILES = {
     "/moves.js": ("moves.js", "text/javascript; charset=utf-8"),
     "/assist_core.js": ("assist_core.js", "text/javascript; charset=utf-8"),
     "/osap.html": ("osap.html", "text/html; charset=utf-8"),
+    "/photo.js": ("photo.js", "text/javascript; charset=utf-8"),
     "/osap.js": ("osap.js", "text/javascript; charset=utf-8"),
     "/osap.css": ("osap.css", "text/css; charset=utf-8"),
     "/terminal.html": ("terminal.html", "text/html; charset=utf-8"),
@@ -216,6 +219,7 @@ class Services:
         self.desktop.guard_own()
         self.claude = ClaudeLine(home, self.guard.locked)
         self.security = SecurityReport(home, self.guard.locked)
+        self.photos = PhotoReader(self.private_reader, ClaudeSeat(), self.home / "photo-seat" / "empty")
         self.room = Room(
             home, locked=self.guard.locked, record=self.audit.record, sam_ready=self.chat_ready,
             sam_name=lambda: self.settings.load().get("assistant_name") or "the assistant",
@@ -299,6 +303,7 @@ class Services:
         for run in list(self.runs.values()):
             run.stop.set()
         self.room.stop()
+        self.photos.stop()
         self.door.close()
         self.commands.terminal.close()
         until = time.monotonic() + wait
@@ -358,6 +363,14 @@ class Services:
             raise LLMError("this chat stays on this computer, and this computer's own model isn't running. " + (self.engine.status().get("error") or "Start it in Settings."))
         return self.client_factory(self.engine.base_url, self.engine.model_name or "local", settings)
 
+    def private_reader(self) -> Any:
+        """This computer's own model with its eyes on, for a photo (photo.py)."""
+        settings = self.settings.load()
+        client = self.private_client(settings)
+        if settings["engine_mode"] == "managed" and not self.engine.sees_pictures:
+            raise LLMError("Sam's model started without its vision file. Keep the file with \"mmproj\" in its name in the same folder as her model, then stop and start the engine.")
+        return client
+
     def _remote_checked(self, state: str) -> None:
         """Free this computer's graphics card while the other computer answers, and load
         this computer's model again when that one is away."""
@@ -393,7 +406,7 @@ class Services:
         return False
 
     def answering(self) -> bool:
-        return any(not run.done for run in list(self.runs.values())) or self.door.answering() or self.room.busy()
+        return any(not run.done for run in list(self.runs.values())) or self.door.answering() or self.room.busy() or self.photos.busy()
 
     def _unused(self) -> bool:
         """Nobody is using the assistant, here or from a phone, and no job has the graphics card."""
@@ -2129,6 +2142,31 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
     @route("DELETE", "/api/attachments/(?P<attachment_id>a[0-9a-f]{12})")
     def remove_attachment(body: dict, query: dict, attachment_id: str) -> Any:
         return {"removed": services.attachments.discard(attachment_id)}
+
+    @route("GET", "/api/photo")
+    def photo_state(body: dict, query: dict) -> Any:
+        return {"on": bool(services.settings.load().get("photo_places")), **services.photos.state()}
+
+    @route("POST", "/api/photo")
+    def photo_read(body: dict, query: dict) -> Any:
+        """One photo, for the one reader the person pressed the button for (photo.py)."""
+        if not services.settings.load().get("photo_places"):
+            raise ApiError(403, "Photo places is switched off. Turn it on in Settings > Computer and network.")
+        by = str(body.get("by") or "")
+        if by == "sam" and services.answering():
+            raise ApiError(409, "Sam is answering something. Try again when she is done.")
+        try:
+            photo = base64.b64decode(str(body.get("photo") or ""), validate=True)
+            number = services.photos.start(photo, by=by, view=str(body.get("view") or ""), hint=str(body.get("hint") or ""), photo_sha256=str(body.get("sha256") or ""))
+        except ValueError as error:
+            raise ApiError(400, str(error) if isinstance(error, PhotoError) else "That isn't a photo Sam can read.") from error
+        services.audit.record("photo_read", by=by, bytes=len(photo))  # never what it shows or where
+        return {"id": number}
+
+    @route("POST", "/api/photo/stop")
+    def photo_stop(body: dict, query: dict) -> Any:
+        services.photos.clear()
+        return {"ok": True}
 
     # The terminal window: only to watch and to stop. Commands start from a chat, after Allow.
     @route("GET", "/api/terminal")
