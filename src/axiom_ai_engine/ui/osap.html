@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="axiom-token" content="__AXIOM_TOKEN__">
+<title>Sam</title>
+<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/osap.css">
+<link rel="icon" href="data:,">
+</head>
+<body class="osap">
+<main id="o-log" class="o-log" aria-live="polite">
+  <div id="o-empty" class="o-empty">
+    <p>Ask <span data-name>Sam</span> about what you're looking at.</p>
+    <p class="o-quiet"><strong>Add what's open</strong> gives her the text on your OSAP screen, or just the words you've selected. She sees nothing until you press it.</p>
+    <p class="o-quiet">Chats here stay on this computer, so the first answer can take a little longer.</p>
+  </div>
+</main>
+<div id="o-asks" class="o-asks" aria-live="assertive"></div>
+<section id="o-locked" class="o-empty" hidden><p><span data-name>Sam</span> is locked. Unlock her in her own window to use her here.</p></section>
+<form id="o-form" class="o-form">
+  <ul id="o-items" class="o-items" aria-label="Added from OSAP" hidden></ul>
+  <p id="o-status" class="o-status" role="status" hidden></p>
+  <label for="o-input" class="sr-only">Message</label>
+  <textarea id="o-input" rows="2" autocomplete="off" placeholder="Ask a question"></textarea>
+  <div class="o-row">
+    <button id="o-new" type="button">New chat</button>
+    <button id="o-stop" type="button" hidden>Stop</button>
+    <button id="o-send" class="primary" type="submit">Send</button>
+  </div>
+</form>
+<script src="/richtext.js"></script>
+<script src="/osap.js"></script>
+</body>
+</html>

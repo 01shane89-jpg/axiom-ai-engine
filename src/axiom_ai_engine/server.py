@@ -26,7 +26,7 @@ from typing import Any, Callable
 from urllib.parse import parse_qs, urlsplit
 
 from .mathtext import plain_maths
-from . import APP_NAME, __version__
+from . import APP_NAME, __version__, panel
 from .agents import ask_part, turn_record, SCREEN_STEPS, AgentTeam, DraftStream, Run, lead_system, memory_block, rules_block, run_turn
 from .artifacts import ArtifactServer, ArtifactStore, ChatArtifacts, artifacts_note, file_for, render
 from .brain import FileIndex
@@ -98,6 +98,9 @@ STATIC_FILES = {
     "/assist.js": ("assist.js", "text/javascript; charset=utf-8"),
     "/moves.js": ("moves.js", "text/javascript; charset=utf-8"),
     "/assist_core.js": ("assist_core.js", "text/javascript; charset=utf-8"),
+    "/osap.html": ("osap.html", "text/html; charset=utf-8"),
+    "/osap.js": ("osap.js", "text/javascript; charset=utf-8"),
+    "/osap.css": ("osap.css", "text/css; charset=utf-8"),
     "/terminal.html": ("terminal.html", "text/html; charset=utf-8"),
     "/terminal.js": ("terminal.js", "text/javascript; charset=utf-8"),
     "/terminal.css": ("terminal.css", "text/css; charset=utf-8"),
@@ -942,7 +945,7 @@ class Services:
             settings = {**settings, "max_steps_per_turn": max(SCREEN_STEPS, settings["max_steps_per_turn"])}
         if away:
             settings = {**settings, "network_scan": False, "wireshark": False}
-        team = self.make_team(client, settings, remember, assist=assist and not away and self.desktop.available, screen=not away, chat=conversation_id)
+        team = self.make_team(client, settings, remember, assist=assist and not away and self.desktop.available, screen=not away and not conversation.get("osap"), chat=conversation_id)
         memory = self.instructions(conversation_id)
         try:
             self.attachments.send(conversation_id, added)
@@ -1974,6 +1977,8 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
     def new_conversation(body: dict, query: dict) -> Any:
         if services.guard.locked():
             return services.conversations.create(safe=True)
+        if body.get("osap") is True:
+            return services.conversations.create(osap=True)
         return services.conversations.create(project_id=project_or_none(body.get("project_id")))
 
     @route("POST", "/api/conversations/(?P<conversation_id>c[0-9a-f]{12})")
@@ -2380,7 +2385,7 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
             if method == "GET" and parts.path in STATIC_FILES:
                 name, kind = STATIC_FILES[parts.path]
                 data = resources.files("axiom_ai_engine").joinpath("ui", name).read_bytes()
-                if name in ("index.html", "assist.html", "terminal.html"):
+                if name in ("index.html", "assist.html", "terminal.html", "osap.html"):
                     data = data.replace(b"__AXIOM_TOKEN__", token.encode("ascii"))
                     theme = services.settings.load().get("theme", "light")
                     data = data.replace(b'data-theme="light"', f'data-theme="{theme}"'.encode("ascii"), 1)
@@ -2490,10 +2495,12 @@ class AppServer:
     def start(self) -> None:
         self._thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
         self._thread.start()
+        panel.announce(self.services.home, self.port)
         self.services.artifact_pages.start()
         self.services.traffic.start()
 
     def stop(self) -> None:
+        panel.withdraw(self.services.home, self.port)
         self.services.face.stop()
         for other in self.services.folders.others:
             other.stop()
