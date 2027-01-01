@@ -71,7 +71,7 @@ WRITE_TOOLS = CODE_TOOLS | {"write_draft"}
 FOLDER_TOOLS = set(READ_TOOLS) | {"write_draft"} | CODE_TOOLS
 # What still works in a chat that holds something from her own website (desktop.own_site).
 # Everything else could carry it off this computer or into another chat.
-PRIVATE_TOOLS = set(READ_TOOLS) | DESKTOP_TOOLS | {"use_computer", "read_attachment", "update_tasks", "calculate", "delegate", "use_skill", "system_status"} | set(ARTIFACT_TOOLS)
+PRIVATE_TOOLS = set(READ_TOOLS) | DESKTOP_TOOLS | {"use_computer", "read_attachment", "update_tasks", "calculate", "delegate", "use_skill", "system_status", "osap_map"} | set(ARTIFACT_TOOLS)
 PRIVATE_REFUSAL = "This chat holds things from your own website, which stay on this computer, so {} is off in this chat. Give the answer here instead; for anything else the person can start a new chat."
 # A chat that has looked inside recorded traffic, or read the owner's security report
 # (security_report.py): packets show who this computer talks to, and
@@ -399,6 +399,23 @@ VAULT_NOTE_FOR_AI = (
 )
 
 
+MAP_WAIT_SECONDS = 30
+MAP_MOVES = 6
+
+
+def osap_map_spec(layers: list[str]) -> dict[str, Any]:
+    return {"type": "function", "function": {
+        "name": "osap_map",
+        "description": "Move the OSAP map beside this chat, only when the person asks to see or go somewhere or to turn a layer on or off. One move per call. "
+                       "It changes what they see, not what you know: you can't see the map, so never describe what is on it.",
+        "parameters": {"type": "object", "properties": {
+            "action": {"type": "string", "enum": ["go", "show", "hide"], "description": "go to a place; show or hide a layer."},
+            "place": {"type": "string", "description": "For go: one place name with its country, or a latitude, longitude or MGRS grid the person gave."},
+            "layer": {"type": "string", "enum": layers, "description": "For show and hide."},
+        }, "required": ["action"]},
+    }}
+
+
 def tools_for(role: str, grants: list[FolderGrant], *, files_on: bool = True, skills_on: bool = False, extra: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
     modes = {grant.mode for grant in grants}
     names = list(ROLE_TOOLS[role])
@@ -494,6 +511,29 @@ class Run:
         self.web_found: dict[str, str] = {}  # address -> title, from this turn's searches
         self.web_opened: list[str] = []
         self._lock = threading.Lock()
+        self.map_moves: dict[str, dict[str, Any] | None] = {}  # what was asked of the OSAP map, and what it said
+
+    def ask_map(self, command: dict[str, str]) -> dict[str, Any]:
+        """Hand one command to the panel beside OSAP (ui/osap.js) and wait for what happened."""
+        map_id = f"m{uuid4().hex[:10]}"
+        with self._cond:
+            self.map_moves[map_id] = None
+        self.emit("osap_map", map_id=map_id, **command)
+        deadline = time.monotonic() + MAP_WAIT_SECONDS
+        with self._cond:
+            while self.map_moves[map_id] is None and not self.stop.is_set() and time.monotonic() < deadline:
+                self._cond.wait(0.25)
+            if self.map_moves[map_id] is None:
+                self.map_moves[map_id] = {"ok": False, "text": "The OSAP map didn't answer."}
+            return self.map_moves[map_id]
+
+    def map_answer(self, map_id: str, ok: bool, text: str) -> bool:
+        with self._cond:
+            if map_id not in self.map_moves or self.map_moves[map_id] is not None:
+                return False
+            self.map_moves[map_id] = {"ok": ok, "text": " ".join(text.split())[:300]}
+            self._cond.notify_all()
+            return True
 
     def emit(self, kind: str, **data: Any) -> dict[str, Any]:
         if kind in ("draft", "final") and isinstance(data.get("text"), str):
@@ -689,6 +729,7 @@ class AgentTeam:
         self.skills = skills
         self.plugins = plugins
         self._extras: dict[str, Any] | None = None
+        self.osap_layers: list[str] = []  # the OSAP panel's layers, when she may move its map; set by the server
         self.attached: ChatFiles | None = None  # files added to this chat (attachments.py); set by the server
         self.client = client
         self.folders = folders
@@ -811,6 +852,8 @@ class AgentTeam:
             tools = tools + [USE_COMPUTER_SPEC]
         if role == "lead" and self.attached is not None and self.attached.files:
             tools = tools + [{"type": "function", "function": {"name": "read_attachment", **TOOL_SPECS["read_attachment"]}}]
+        if role == "lead" and self.osap_layers and not self.read_only:
+            tools = tools + [osap_map_spec(self.osap_layers)]
         if self.brain is None or not self.brain.available:
             tools = [tool for tool in tools if tool["function"]["name"] != "find_passages"]
         # Network scanning: only the lead, only when the person switched it on, never in a
@@ -1194,6 +1237,8 @@ class AgentTeam:
             return json.dumps({"passages": wrapped, "count": len(hits)}), f"Searched the file brain for “{_short(args.get('query'), 40)}” ({len(hits)} passages{': ' + where if where else ''})", extra
         if name == "read_attachment" and self.attached is not None:
             return self._read_attachment(args, run)
+        if name == "osap_map" and self.osap_layers:
+            return self._osap_map(args, run)
         if name == "network_safety_check":
             return self._safety_check(run, agent)
         if name == "nmap_scan":
@@ -1470,6 +1515,21 @@ class AgentTeam:
         return (ASSIST_RULES.replace(ASSIST_INTRO, "") + self.desktop.own_rule()).strip(), front, looked
 
     # ---- network scanning ----------------------------------------------------------
+    def _osap_map(self, args: dict[str, Any], run: Run) -> tuple[str, str, dict[str, Any]]:
+        """Go to a place or put a public layer on or off (the program checks it again: desktop/sam-map.js in OSAP)."""
+        action, place, layer = str(args.get("action") or ""), " ".join(str(args.get("place") or "").split()), str(args.get("layer") or "")
+        if action == "go" and 2 <= len(place) <= 80:
+            command = {"action": action, "place": place}
+        elif action in ("show", "hide") and layer in self.osap_layers:
+            command = {"action": action, "layer": layer}
+        else:
+            return json.dumps({"error": "Nothing was done. Use action go with a place of 2 to 80 characters, or show or hide with a layer from the list."}), "OSAP map: not a move it knows", {}
+        if len(run.map_moves) >= MAP_MOVES:
+            return json.dumps({"error": f"Nothing was done: the map was already moved {MAP_MOVES} times for this message. Answer now."}), "OSAP map: enough moves for one message", {}
+        result = run.ask_map(command)
+        text, _signals = wrap_untrusted("the OSAP map", result["text"])  # a place's name comes from an online search
+        return json.dumps({"done" if result["ok"] else "error": text}), "Moved the OSAP map" if result["ok"] else "The OSAP map didn't move", {}
+
     def _scans_dir(self):
         return self.audit.path.parent / "scans"
 
