@@ -403,6 +403,31 @@ MAP_WAIT_SECONDS = 30
 MAP_MOVES = 6
 
 
+@dataclass
+class MapRequest:
+    """A map move the person's own message didn't name, so they are asked first."""
+    command: str
+    folder_id: str = "osap"
+    folder_label: str = "OSAP"
+    cwd: str = "."
+    timeout: int = MAP_WAIT_SECONDS
+    kind: str = "osap_map"
+
+
+def map_move_asked_for(command: dict[str, Any], said: str, added: bool) -> bool:
+    """Whether the person's own words this turn name this move. Text from OSAP or a file can carry
+    instructions, and the local model has followed them, so this is decided here and not by it.
+
+    added: the chat holds added text. Then every word must be theirs. Without it the country she
+    adds to a place they named is fine, and so is any layer on the list."""
+    def words(text: str) -> set[str]:
+        return {word[:-1] if len(word) > 3 and word.endswith("s") else word for word in re.findall(r"\w+", text.casefold())}
+    if command["action"] == "go":
+        named = command["place"] if added else command["place"].split(",")[0]
+        return bool(words(named)) and words(named) <= words(said)
+    return not added or words(command["layer"]) <= words(said)
+
+
 def osap_map_spec(layers: list[str]) -> dict[str, Any]:
     return {"type": "function", "function": {
         "name": "osap_map",
@@ -1238,7 +1263,7 @@ class AgentTeam:
         if name == "read_attachment" and self.attached is not None:
             return self._read_attachment(args, run)
         if name == "osap_map" and self.osap_layers:
-            return self._osap_map(args, run)
+            return self._osap_map(args, run, agent)
         if name == "network_safety_check":
             return self._safety_check(run, agent)
         if name == "nmap_scan":
@@ -1515,7 +1540,7 @@ class AgentTeam:
         return (ASSIST_RULES.replace(ASSIST_INTRO, "") + self.desktop.own_rule()).strip(), front, looked
 
     # ---- network scanning ----------------------------------------------------------
-    def _osap_map(self, args: dict[str, Any], run: Run) -> tuple[str, str, dict[str, Any]]:
+    def _osap_map(self, args: dict[str, Any], run: Run, agent: str) -> tuple[str, str, dict[str, Any]]:
         """Go to a place or put a public layer on or off (the program checks it again: desktop/sam-map.js in OSAP)."""
         action, place, layer = str(args.get("action") or ""), " ".join(str(args.get("place") or "").split()), str(args.get("layer") or "")
         if action == "go" and 2 <= len(place) <= 80:
@@ -1526,6 +1551,10 @@ class AgentTeam:
             return json.dumps({"error": "Nothing was done. Use action go with a place of 2 to 80 characters, or show or hide with a layer from the list."}), "OSAP map: not a move it knows", {}
         if len(run.map_moves) >= MAP_MOVES:
             return json.dumps({"error": f"Nothing was done: the map was already moved {MAP_MOVES} times for this message. Answer now."}), "OSAP map: enough moves for one message", {}
+        if not map_move_asked_for(command, run.asked, bool(self.attached is not None and self.attached.files)):
+            what = f"Look up this place online and move the map there: {command['place']}" if action == "go" else f"{'Turn on' if action == 'show' else 'Turn off'} this map layer: {layer}"
+            if run.request_approval(MapRequest(what), agent) == "deny":
+                return json.dumps({"error": "Nothing was done: the person did not ask for this move and did not allow it. Don't try it again. Answer their message."}), "OSAP map: not allowed", {}
         result = run.ask_map(command)
         text, _signals = wrap_untrusted("the OSAP map", result["text"])  # a place's name comes from an online search
         return json.dumps({"done" if result["ok"] else "error": text}), "Moved the OSAP map" if result["ok"] else "The OSAP map didn't move", {}
