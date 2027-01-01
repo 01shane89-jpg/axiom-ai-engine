@@ -109,7 +109,7 @@ def suggestion(answer: str, *, by: str, view: str, photo_sha256: str) -> dict[st
         if not isinstance(item, dict) or len(places) == MAX_PLACES:
             continue
         name, lat, lon, within = _words(item.get("name"), 120), _number(item.get("lat")), _number(item.get("lon")), _number(item.get("within_m"))
-        if not name or lat is None or lon is None or not -90 <= lat <= 90 or not -180 <= lon <= 180 or (lat == 0 and lon == 0):
+        if not name or lat is None or lon is None or not -85 <= lat <= 85 or not -180 <= lon <= 180 or (lat == 0 and lon == 0):
             continue
         places.append({"name": name, "why": _words(item.get("why"), 300), "lat": round(lat, 6), "lon": round(lon, 6),
                        "within_m": int(min(max(within if within and within > 0 else WITHIN[1], WITHIN[0]), WITHIN[1])),
