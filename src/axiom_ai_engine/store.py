@@ -198,13 +198,17 @@ class ConversationStore:
             raise KeyError("Unknown conversation.")
         return self.root / f"{conversation_id}.json"
 
-    def create(self, title: str = "New chat", project_id: str | None = None, *, safe: bool = False) -> dict[str, Any]:
+    def create(self, title: str = "New chat", project_id: str | None = None, *, safe: bool = False, osap: bool = False) -> dict[str, Any]:
         """safe=True: a chat started while the app was locked. It stays in safe mode for good
-        (see guard.py); nothing in the page can turn that off."""
+        (see guard.py); nothing in the page can turn that off.
+        osap=True: a chat from the panel in the OSAP desktop program (panel.py). What is open
+        there can be sent to it, so it is private from its first word, also for good."""
         now = datetime.now(timezone.utc).isoformat()
         conversation = {"id": f"c{uuid4().hex[:12]}", "title": title, "created_at": now, "updated_at": now, "project_id": project_id, "turns": [], "history": []}
         if safe:
             conversation["safe"] = True
+        if osap:
+            conversation.update(osap=True, private=True, section="OSAP")
         with self._lock:
             atomic_write_json(self._path(conversation["id"]), conversation)
         return conversation
