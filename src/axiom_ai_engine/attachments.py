@@ -28,7 +28,7 @@ from . import doctext
 from .fileio import atomic_write_bytes, atomic_write_json, read_text_shared
 from .folders import MAX_SEARCH_FILE_BYTES, FolderError
 
-MAX_UPLOAD_BYTES = doctext.MAX_DOC_BYTES  # PDF and Word
+MAX_UPLOAD_BYTES = doctext.MAX_DOC_BYTES  # PDF and Office files
 MAX_TEXT_BYTES = MAX_SEARCH_FILE_BYTES  # everything else
 MAX_FILES_PER_MESSAGE = 5
 UNSENT_SECONDS = 24 * 3600
@@ -37,8 +37,8 @@ MAX_HITS = 8
 PICTURES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tif", ".tiff", ".heic", ".svg", ".ico"}
 SAVE_AS = {
     ".doc": "Word (.docx) or PDF", ".rtf": "Word (.docx) or PDF", ".odt": "Word (.docx) or PDF", ".pages": "Word (.docx) or PDF",
-    ".xls": "CSV", ".xlsx": "CSV", ".xlsm": "CSV", ".ods": "CSV", ".numbers": "CSV",
-    ".ppt": "PDF", ".pptx": "PDF", ".odp": "PDF",
+    ".xls": "Excel (.xlsx) or CSV", ".ods": "Excel (.xlsx) or CSV", ".numbers": "CSV",
+    ".ppt": "PowerPoint (.pptx) or PDF", ".odp": "PowerPoint (.pptx) or PDF",
 }
 _ID = re.compile(r"^a[0-9a-f]{12}$")
 _CHAT = re.compile(r"^c[0-9a-f]{12}$")
@@ -98,7 +98,7 @@ def read_upload(name: str, data: bytes) -> tuple[str, bool]:
         raise AttachmentError(f"{name} is too big. The limit for this kind of file is {MAX_TEXT_BYTES // 1024 ** 2} MB.")
     text = _plain_text(data)
     if text is None:
-        raise AttachmentError(f"{name} isn't a text file, so Sam can't read it. PDF, Word (.docx), text, CSV and code files work.")
+        raise AttachmentError(f"{name} isn't a text file, so Sam can't read it. PDF, Word, Excel, PowerPoint, text, CSV and code files work.")
     if not text.strip():
         raise AttachmentError(f"{name} has no text in it.")
     return text, False

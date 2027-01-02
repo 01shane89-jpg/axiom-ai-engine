@@ -68,7 +68,7 @@ def test_kinds_of_files():
     assert read_upload("a.csv", "naïve;1".encode("cp1252"))[0] == "naïve;1"
     assert read_upload("a.txt", "héllo".encode("utf-16"))[0] == "héllo"
     assert read_upload("a.docx", docx("From Word"))[0] == "From Word"
-    for name, data, why in [("a.png", b"\x89PNG", "picture"), ("a.xlsx", b"PK", "CSV"), ("a.zip", b"PK\x00\x01", "isn't a text file"),
+    for name, data, why in [("a.png", b"\x89PNG", "picture"), ("a.xls", b"\xd0\xcf", "Excel"), ("a.xlsx", b"PK", "No text"), ("a.zip", b"PK\x00\x01", "isn't a text file"),
                             ("a.txt", b"", "empty"), ("a.docx", b"broken", "No text"), ("a.pdf", b"%PDF-broken", "No text"), ("a.txt", b"x" * (2 * 1024 * 1024 + 1), "too big")]:
         with pytest.raises(AttachmentError, match=why):
             read_upload(name, data)
