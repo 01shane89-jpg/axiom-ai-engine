@@ -391,6 +391,36 @@ def test_the_owner_uses_the_room_from_the_phone(house, room):
     assert owner.call("POST", "/api/rooms/stop")[0] == 200
 
 
+def test_a_quiet_page_always_has_the_last_answer(house, room, monkeypatch):
+    """The answer lands just after the phone's page read the room. The page may not say that
+    all is quiet then, or the phone stops asking and never shows it."""
+    _, _, _, owner, _ = house
+    may_answer, get = threading.Event(), room.get
+    seat = room.seats["claude"]
+    ask = seat.ask
+    seat.ask = lambda *args: may_answer.wait(10) and ask(*args)
+    room_id = owner.call("POST", "/api/rooms")[1]["id"]
+    assert owner.call("POST", f"/api/rooms/{room_id}/messages", {"text": "Ideas?", "seats": ["claude"], "rounds": 1})[1]["working"]
+
+    def read_then_answered(asked):
+        found = get(asked)
+        if threading.current_thread() is not room_thread() and not may_answer.is_set():
+            may_answer.set()
+            deadline = time.monotonic() + 10
+            while room.busy() and time.monotonic() < deadline:
+                time.sleep(0.01)
+        return found
+
+    def room_thread():
+        return next((thread for thread in threading.enumerate() if getattr(thread, "_target", None) == room._rounds), None)
+
+    monkeypatch.setattr(room, "get", read_then_answered)
+    page = owner.call("GET", f"/api/rooms/{room_id}?after=0")[1]
+    assert may_answer.is_set() and not room.busy()
+    assert page["working"] or len(page["messages"]) == 2
+    assert [message["text"] for message in until_quiet(owner, room_id)["messages"]] == ["Ideas?", "claude says"]
+
+
 def test_a_document_from_the_phone_shows_by_name_and_size(house, room):
     _, services, _, owner, _ = house
     path = f"/api/rooms/{owner.call('POST', '/api/rooms')[1]['id']}"
