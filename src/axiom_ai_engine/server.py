@@ -891,8 +891,10 @@ class Services:
         except (ModelError, SettingsError, OSError) as error:
             self.switching = {"state": "failed", "name": self.switching.get("name", ""), "stage": "", "error": str(error)}
 
-    def start_chat(self, conversation_id: str, text: str, *, voice: bool = False, assist: bool = False, away: bool = False, files: Any = None) -> Run:
+    def start_chat(self, conversation_id: str, text: str, *, voice: bool = False, assist: bool = False, away: bool = False, files: Any = None, osap_layers: Any = None) -> Run:
         """files: ids of files added to this message (attachments.py).
+        osap_layers: the map layers the OSAP program offers (ui/osap.js); used only with the
+        osap_map setting on, in a chat from its panel.
         away: the owner, signed in on another device (door.py). Kids' safe mode locks this
         computer's window, not the owner's phone. The screen, network scans and recordings
         are left out: those need the person at the computer."""
@@ -946,6 +948,8 @@ class Services:
         if away:
             settings = {**settings, "network_scan": False, "wireshark": False}
         team = self.make_team(client, settings, remember, assist=assist and not away and self.desktop.available, screen=not away and not conversation.get("osap"), chat=conversation_id)
+        if settings.get("osap_map") and conversation.get("osap") and not away and isinstance(osap_layers, list):
+            team.osap_layers = [name for name in osap_layers[:60] if isinstance(name, str) and re.fullmatch(r"[a-z][a-z ]{1,39}", name)]
         memory = self.instructions(conversation_id)
         try:
             self.attachments.send(conversation_id, added)
@@ -2107,7 +2111,7 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
 
     @route("POST", "/api/conversations/(?P<conversation_id>c[0-9a-f]{12})/messages")
     def send_message(body: dict, query: dict, conversation_id: str) -> Any:
-        run = services.start_chat(conversation_id, str(body.get("text") or ""), voice=body.get("voice") is True, assist=body.get("assist") is True, files=body.get("files"))
+        run = services.start_chat(conversation_id, str(body.get("text") or ""), voice=body.get("voice") is True, assist=body.get("assist") is True, files=body.get("files"), osap_layers=body.get("osap_layers"))
         return {"run_id": run.id}
 
     @route("POST", "/api/attachments")
@@ -2163,6 +2167,12 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
         if not run.answer(approval_id, decision):
             raise ApiError(400, "That request was already answered or has expired.")
         services.audit.record("command_decision", run_id=run_id, approval_id=approval_id, decision=decision)
+        return {"ok": True}
+
+    @route("POST", "/api/runs/(?P<run_id>r[0-9a-f]{12})/map/(?P<map_id>m[0-9a-f]{10})")
+    def map_moved(body: dict, query: dict, run_id: str, map_id: str) -> Any:
+        if not services.run(run_id).map_answer(map_id, body.get("ok") is True, str(body.get("text") or "")):
+            raise ApiError(400, "That move was already answered or has expired.")
         return {"ok": True}
 
     @route("GET", "/api/runs/(?P<run_id>r[0-9a-f]{12})/changes")

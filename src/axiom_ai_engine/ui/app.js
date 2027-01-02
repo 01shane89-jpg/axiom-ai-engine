@@ -1104,6 +1104,7 @@ function fillSettings() {
   $("network_scan").checked = Boolean(settings.network_scan);
   $("wireshark").checked = Boolean(settings.wireshark);
   $("web_lookup").checked = Boolean(settings.web_lookup);
+  $("osap_map").checked = Boolean(settings.osap_map);
   $("search-key").value = "";
   renderSearchKey();
   $("self_check").checked = Boolean(settings.self_check);
@@ -1350,6 +1351,7 @@ async function saveSettings() {
   body.network_scan = $("network_scan").checked;
   body.wireshark = $("wireshark").checked;
   body.web_lookup = $("web_lookup").checked;
+  body.osap_map = $("osap_map").checked;
   body.owner_model_id = $("owner_model_id").value;
   body.owner_model_on = $("owner_model_on").checked && Boolean(body.owner_model_id);
   body.self_check = $("self_check").checked;

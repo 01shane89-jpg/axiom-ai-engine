@@ -111,7 +111,7 @@ def test_a_first_setup_switches_nothing_risky_on(tmp_path):
     assert settings["active_model_id"] and settings["voice_tts"] == "kokoro"
     changed = {key for key, value in settings.items() if value != DEFAULT_SETTINGS[key]}
     assert changed == {"engine_path", "active_model_id", "voice_kokoro_model", "voice_kokoro_voices", "voice_tts", "voice_kokoro_voice", "voice_language"}
-    for key in ("whole_computer", "network_scan", "wireshark", "other_computer", "web_lookup", "owner_model_on", "avatar_face", "self_check", "learn_lessons"):
+    for key in ("whole_computer", "network_scan", "wireshark", "other_computer", "web_lookup", "osap_map", "owner_model_on", "avatar_face", "self_check", "learn_lessons"):
         assert settings[key] is False
     assert settings["memory_vault"] == settings["remote_model_url"] == ""
 

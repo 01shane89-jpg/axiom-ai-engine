@@ -3,6 +3,7 @@
 // program reads the OSAP screen only when the person presses "Add what's open", and hands the
 // text over with AxiomOsap.add. It goes in as a file of this chat, so it is material to read,
 // never instructions (attachments.py). Every chat here is private (store.create).
+// window.samMap is the program's: the public layers she may ask for (none outside its sandbox), and one command at a time.
 const TOKEN = document.querySelector('meta[name="axiom-token"]').content;
 const $ = (id) => document.getElementById(id);
 function el(tag, props = {}, ...children) { // richtext.js builds with this too
@@ -112,7 +113,8 @@ const AxiomOsap = (() => {
     const box = el("div", { class: "o-sam" });
     const write = (words) => { if (!box.isConnected) put(box); const log = $("o-log"); const end = log.scrollHeight - log.scrollTop - log.clientHeight < 80; box.replaceChildren(renderText(words)); if (end) log.scrollTop = log.scrollHeight; };
     try {
-      const { run_id } = await post({ text, files: sent.map((item) => item.id) });
+      const layers = await Promise.resolve(window.samMap?.layers()).catch(() => null);
+      const { run_id } = await post({ text, files: sent.map((item) => item.id), ...(layers?.length ? { osap_layers: layers } : {}) });
       run.id = run_id;
       if (run.stopped) call("POST", `/api/runs/${run_id}/stop`).catch(() => {});
       let after = 0;
@@ -123,6 +125,7 @@ const AxiomOsap = (() => {
           if (event.type === "draft" || event.type === "final") write(event.text);
           else if (event.type === "draft_cleared") box.remove();
           else if (event.type === "step") status(event.summary);
+          else if (event.type === "osap_map") await moveMap(event, run_id);
           else if (event.type === "error") put(el("p", { class: "o-error", role: "alert", text: event.text }));
           else if (event.type === "approval_needed") askCard(event, run_id);
           else if (event.type === "approval_answered") document.getElementById(`ask-${event.approval_id}`)?.remove();
@@ -139,6 +142,12 @@ const AxiomOsap = (() => {
     $("o-asks").replaceChildren();
     status("");
     busy();
+  }
+
+  async function moveMap(event, runId) {
+    const result = await window.samMap.run({ action: event.action, place: event.place, layer: event.layer }).catch(() => ({ ok: false, text: "OSAP didn't answer." }));
+    put(el("p", { class: "o-from", text: result.text }));
+    await call("POST", `/api/runs/${runId}/map/${event.map_id}`, { ok: result.ok === true, text: String(result.text || "") }).catch(() => {});
   }
 
   function askCard(event, runId) {

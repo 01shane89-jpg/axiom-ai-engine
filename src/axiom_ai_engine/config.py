@@ -89,6 +89,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # Search the internet by herself when she doesn't know (lookup.py). Off: every search asks
     # first. On: it still asks when the search could carry something private.
     "web_lookup": False,
+    # In the panel beside OSAP (panel.py): let Sam go to a place and put public layers on or off.
+    # Off by default. The program lets her do it only in its sandbox, never on the real map.
+    "osap_map": False,
     # The owner's own model for the owner's own chats on this computer (a second model from the
     # library, such as one with fewer refusals). Off by default. Never used in kids' safe mode,
     # private or recording chats, from the phone page, or for other people: those keep the usual
@@ -294,6 +297,8 @@ def validate_settings(value: dict[str, Any]) -> dict[str, Any]:
         raise SettingsError("wireshark must be true or false.")
     if not isinstance(result["web_lookup"], bool):
         raise SettingsError("web_lookup must be true or false.")
+    if not isinstance(result["osap_map"], bool):
+        raise SettingsError("osap_map must be true or false.")
     runtime = str(result.get("avatar_face_runtime") or "").strip().strip('"')
     if len(runtime) > 1024 or "\x00" in runtime:
         raise SettingsError("avatar_face_runtime is not a valid path.")
