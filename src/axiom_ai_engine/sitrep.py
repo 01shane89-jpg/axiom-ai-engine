@@ -44,8 +44,8 @@ NAMED_TWICE = re.compile(r"[\s:·,-]*\b(?:weekly|daily|event|24[\s-]?hour)?\s*(?
 _NAME = r"(?:sit[\s-]?reps?|situation(?:al)? reports?)"
 _SITREP = re.compile(rf"\b{_NAME}\b", re.I)
 _MAKE = re.compile(rf"\b(?:make|making|write|writing|create|build|produce|draft|prepare|generate|compile|do|give|get|need|want|like|turn|put|update|change|redo|finish|format|lay)\b(?P<between>[^.?!;]{{0,120}}?)\b{_NAME}\b", re.I)
-# "write an email about the sitrep", "I need you to read this sitrep", "how do I write a sitrep"
-_ELSE = re.compile(r"\b(?:about|from|read|reading|check|review|proofread|summari[sz]e|summary|translate|explain|send|find|open|email|question|know|mean|means|understand|title|headline)\b", re.I)
+# "write an email about the sitrep", "I need you to read this sitrep", "draft only the last section of the sitrep"
+_ELSE = re.compile(r"\bfrom\s+(?:\w+\s+){0,2}$|\b(?:about|whether|only the|just the|sections?|parts?|paragraph|block|header|lines?|bluf|gaps|opinion|caption|post|read|reading|check|review|proofread|summari[sz]e|summary|translate|explain|send|find|open|email|question|know|mean|means|understand|title|headline)\b", re.I)
 _QUESTION = re.compile(r"^\W*(?:what|why|when|who|which|where|how|is|are|was|were|does|do (?:you|i|we|they)|did|has|have|explain|define|tell me)\b|\bhow (?:to|do|does|you|i|we)\b", re.I)
 _TEXT_ONLY = re.compile(r"\b(?:one|two|three|a few|few|single|short)[\s-](?:lines?|sentences?|words?)\b|\b(?:text only|only text|just (?:the )?text|plain text|in the chat|as text|no (?:pdf|map|page))\b|\b(?:don['\u2019]?t|do not|never) (?:make|write|create|build|do)\b", re.I)
 URL = re.compile(r"https?://[^\s\"<>]+")

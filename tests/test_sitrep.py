@@ -234,6 +234,7 @@ def test_the_local_time_follows_when_the_report_time_changes(store, no_browser):
     "Make a sitrep on Sudan", "Write a SITREP on the strikes with a map", "Can you write me a situation report on Iran?", "I need a situation report", "Turn this into a sitrep", "Could you put this in a sitrep for me",
     "Sudan sitrep please", "Weekly SITREP on Ukraine", "sitrep", "Read these three articles and make a sitrep from them.", "Update the sitrep with the El Obeid strike", "Here are the sources.\nDo a sit-rep for the week.",
     "I'd like a 24 hour sitrep on Gaza", "What happened in Sudan? Write a sitrep on it.", "Give me a sitrep",
+    "Write a full SITREP from the material below on the tanker collision.", "Using only these reports, produce a complete situation report about the quake.", "Make from these three reports a sitrep",
 ])
 def test_an_ask_for_a_sitrep(said):
     assert asked_for(said)
@@ -243,6 +244,10 @@ def test_an_ask_for_a_sitrep(said):
     "What is a SITREP?", "How do I write a sitrep?", "Explain how to write a good situation report", "Give me a one-line sitrep on my day", "Write a short email about the sitrep to the team", "Summarize this sitrep",
     "I need you to proofread this sitrep", "What does the sitrep say about Gedaref?", "Did you write the sitrep?", "The UN situation report says 40 were killed.", "Write a sitrep in two sentences, text only",
     "Don't make a sitrep, just answer", "Who reads situation reports?", "Let's sit, reply later", "Is this sitrep any good?",
+    "Write only the final section of the SITREP from these notes.", "Write just the conflicting reports section for the sitrep.", "Give me only the header block of a SITREP: title, as-of line and byline.",
+    "Rewrite this line for a SITREP without words like probably: The port is probably shut.", "List the information gaps for a SITREP on the port strike.", "Write a 150-word summary of this note on SITREP corrections.",
+    "Write a short paragraph giving your opinion on whether this coverage is enough for a weekly SITREP.", "Write a one-line caption announcing our new weekly SITREP.", "Write the bottom line for a SITREP on the quake.",
+    "Draft the BLUF of the situation report.", "Get the death toll from this sitrep",
 ])
 def test_naming_a_sitrep_is_not_asking_for_one(said):
     assert not asked_for(said)
