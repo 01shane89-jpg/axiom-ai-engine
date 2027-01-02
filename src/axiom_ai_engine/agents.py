@@ -1982,7 +1982,7 @@ def run_turn(team: AgentTeam, run: Run, history: list[dict[str, Any]], text: str
     run.personal = any((call.get("function") or {}).get("name") not in IMPERSONAL_TOOLS for item in history for call in item.get("tool_calls") or [])
     if team.artifacts is not None:
         # A SITREP's links are checked against everything read in this chat, not what the model wrote.
-        team.artifacts.begin(run.said, lambda url: url in run.web_found or any(url in str(item.get("content") or "") for item in messages if item.get("role") != "assistant"))
+        team.artifacts.begin(run.said, lambda: "\n".join([*run.web_found, *(str(item.get("content") or "") for item in messages if item.get("role") != "assistant")]))
     run.emit("started")
     try:
         user_message["content"] = files_note(team, run, files or []) + user_message["content"]

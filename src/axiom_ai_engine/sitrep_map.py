@@ -14,6 +14,7 @@ import json
 import math
 import re
 import unicodedata
+from difflib import SequenceMatcher
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -90,7 +91,7 @@ def find_place(name: Any, focus: list[str] | tuple[str, ...] = ()) -> dict[str, 
         names, shown, cc, lat, lon, people = text[start:text.index("\n", at)].split("\t")
         if not code or cc == code:
             own = wanted in names.strip("|").split("|")[:2]
-            found.append(((cc in near, own, int(people)), shown, cc, float(lat), float(lon), own or plain(shown) == wanted))
+            found.append(((cc in near, own, int(people)), shown, cc, float(lat), float(lon), own or SequenceMatcher(None, wanted, plain(shown)).ratio() >= 0.45))  # Gedaref is Al Qadarif; Gallabat is not Metemma
     if not found:
         return None
     _rank, shown, cc, lat, lon, own = max(found)

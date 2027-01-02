@@ -21,6 +21,7 @@ import subprocess
 import tempfile
 import time
 from datetime import datetime, timezone
+from difflib import SequenceMatcher
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable
@@ -39,6 +40,7 @@ LISTS: dict[str, tuple[int, dict[str, int]]] = {
     "sources": (60, {"name": 60, "url": 800}),
 }
 PLAIN_LISTS = {"about": (6, 40), "other_places": (24, 60), "observations": (10, 400), "not_known": (10, 400)}
+NAMED_TWICE = re.compile(r"[\s:·,-]*\b(?:weekly|daily|event|24[\s-]?hour)?\s*(?:sit[\s-]?rep|situation report)\s*$", re.I)  # the page adds it itself
 ASKED = re.compile(r"\bsit[\s-]?reps?\b|\bsituation(?:al)? reports?\b", re.I)
 URL = re.compile(r"https?://[^\s\"<>]+")
 # A report may be read months later: the date or the time, never "today". Quoted words are the speaker's own.
@@ -166,6 +168,8 @@ def placed(report: dict[str, Any]) -> dict[str, Any]:
         else:
             problems.append(f"{title}: not in the list of towns, so it is not on the map. Name the nearest town, or give at from a source. Never guess a position.")
             continue
+        if twin := next((one for one in marks if abs(one["lat"] - mark["lat"]) + abs(one["lon"] - mark["lon"]) < 0.02), None):
+            problems.append(f"{title} and {twin['title']} are on the same spot. If they are two towns, give at from a source for one; if not, keep one.")
         marks.append(mark)
     dots = []
     for name in report.get("other_places", []):
@@ -193,7 +197,7 @@ def problems(report: dict[str, Any], spots: dict[str, Any], was_read: Callable[[
                 out.append(f"{start} has no source, and the page says so. Give the number of its source, or leave it out.")
             elif any(not 1 <= one <= len(sources) for one in item["sources"]):
                 out.append(f"{start} names a source number that isn't in the list.")
-    for key, ask in (("bottom_line", "bottom_line"), ("events", "events"), ("places", "places for the map"), ("not_known", "not_known")):
+    for key, ask in (("bottom_line", "bottom_line"), ("events", "events"), ("places", "places for the map"), ("numbers", "numbers"), ("observations", "observations"), ("not_known", "not_known")):
         if not report.get(key):
             out.append(f"Still missing: {ask}.")
     if not re.fullmatch(r"\d{6}Z [A-Z]{3} \d{2}", report["time"]):
@@ -217,6 +221,22 @@ def _all_text(report: dict[str, Any]) -> list[tuple[str, str]]:
     for key, part in (("events", "text"), ("timeline", "what"), ("places", "note"), ("numbers", "means"), ("claims", "claim")):
         out += [(f"{key} {number}", item.get(part, "")) for number, item in enumerate(report.get(key, []), 1)]
     return out
+
+
+def real_links(report: dict[str, Any], read: str) -> list[str]:
+    """A small model drops a letter now and then when it copies a long address. When exactly one
+    address that was read here is nearly the same, that one is used; anything less is left as a problem."""
+    fixed, known = [], list(dict.fromkeys(found.rstrip(".,;:)]}'") for found in URL.findall(read)))
+    for number, source in enumerate(report.get("sources", []), 1):
+        url = source.get("url", "")
+        if not URL.fullmatch(url) or url in read:
+            continue
+        host = url.split("/")[2]
+        close = sorted(((SequenceMatcher(None, url, one, autojunk=False).ratio(), one) for one in known if one.split("/")[2] == host), reverse=True)[:2]
+        if len(url) > 40 and close and close[0][0] >= 0.95 and (len(close) == 1 or close[1][0] < close[0][0] - 0.05):
+            source["url"] = close[0][1]
+            fixed.append(f"Source {number}: the address was copied wrong, so I put back the one you read.")
+    return fixed
 
 
 # ---- the page -----------------------------------------------------------------------------
@@ -263,6 +283,9 @@ def _body(title: str, report: dict[str, Any], spots: dict[str, Any], *, checked:
     if report.get("bottom_line"):
         out.append(f'<div class="srbluf"><b class="k">BLUF</b>{_say(report["bottom_line"])}</div>')
 
+    found, gaps = report.get("observations", []), report.get("not_known", [])
+    notes = [part for part in ('<div><h2>Key observations</h2>' + listed(found) + "</div>" if found else "", '<div class="srgaps"><h2>Gaps</h2>' + listed(gaps) + "</div>" if gaps else "") if part]
+    beside = not (report.get("numbers") or report.get("claims"))  # nothing else for the space next to the map
     out.append('<div class="srtop"><figure class="srmap">')
     if marks or spots["dots"] or spots["focus"]:
         said = [report["map_note"]] if report.get("map_note") else []
@@ -278,7 +301,7 @@ def _body(title: str, report: dict[str, Any], spots: dict[str, Any], *, checked:
         out.append(f'<h2>{summary}</h2><div class="srstats">' + "".join(f'<div class="srstat"><b>{_say(item.get("value", ""))}</b><span>{_say(item.get("means", ""))}</span></div>' for item in report["numbers"]) + "</div>")
     if report.get("claims"):
         out.append('<h2>Who says what</h2><table class="srtable"><tr><th>Claim</th><th>Who says so</th></tr>' + "".join(f'<tr><td>{_say(item.get("claim", ""))}</td><td>{_say(item.get("who", ""))}</td></tr>' for item in report["claims"]) + "</table>")
-    out.append("</div></div>")
+    out.append(("".join(notes) if beside else "") + "</div></div>")
 
     areas: dict[str, list[dict[str, Any]]] = {}
     for item in report.get("events", []):
@@ -290,7 +313,9 @@ def _body(title: str, report: dict[str, Any], spots: dict[str, Any], *, checked:
     for area, items in areas.items():
         rows = []
         for item in items:
-            letter = letters.get(item.get("place", "").partition(",")[0].strip().casefold(), "")
+            said = item.get("text", "").casefold()
+            named = sorted((said.find(name), mark) for name, mark in letters.items() if name in said)
+            letter = letters.get(item.get("place", "").partition(",")[0].strip().casefold(), "") or (named[0][1] if named else "")
             side = item.get("side", "").upper()
             rows.append("<li>" + (f'<span class="srcl">{letter}</span>' if letter else "") + (f'<span class="srside srs{sides.index(side) % 6}">{_say(side)}</span> ' if side else "") + f'{_say(item.get("text", ""))} {read_in(item["sources"])}</li>')
         blocks.append((sum(len(item.get("text", "")) + 60 for item in items), [f"<h3>{_say(area)}</h3>", *rows]))
@@ -318,8 +343,8 @@ def _body(title: str, report: dict[str, Any], spots: dict[str, Any], *, checked:
                 opened = True
             columns.append("<div>" + text + ("</ul>" if opened else "") + "</div>")
         out.append('<h2>Key events by area</h2><div class="srcols">' + "".join(columns) + "</div>")
-    if report.get("observations") or report.get("not_known"):
-        out.append('<div class="srcols srlow"><div><h2>Key observations</h2>' + listed(report.get("observations", [])) + '</div><div class="srgaps"><h2>Gaps</h2>' + listed(report.get("not_known", [])) + "</div></div>")
+    if notes and not beside:
+        out.append(f'<div class="{"srcols " if len(notes) == 2 else ""}srlow">{"".join(notes)}</div>')
     method = report.get("method") or "Built from the open sources linked in each line. Figures are the claims of whoever gave them."
     out.append(f'<div class="srfoot"><div><b>Sources and method.</b> {_say(method)} Town positions: GeoNames. Map: Natural Earth. <span class="srai">{"AI-assisted" if checked else "AI generated"}</span></div><div class="srfr">AXIOM Intelligence Systems<br>OSAP · {_say(report["time"].replace(" ", ""))}</div></div></section>')
     if timeline:
@@ -443,10 +468,10 @@ SITREP_SPEC: dict[str, Any] = {
 }
 
 
-def report_back(title: str, report: dict[str, Any], was_read: Callable[[str], bool] | None) -> dict[str, Any]:
+def report_back(title: str, report: dict[str, Any], read: str | None) -> dict[str, Any]:
     """What the model hears after a change: where the towns were put, what is wrong, whether it fits."""
     spots = placed(report)
-    wrong = problems(report, spots, was_read)
+    wrong = problems(report, spots, None if read is None else lambda url: url in read)
     answer: dict[str, Any] = {"placed": [f"{item.get('mark', 'dot')}: {item.get('title') or item['name']} at {item['found']}" for item in [*spots["marks"], *spots["dots"]]], "sources_so_far": len(report.get("sources", []))}
     if report.get("bottom_line") and report.get("events"):  # not worth printing before it has its main parts
         try:

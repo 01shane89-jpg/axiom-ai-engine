@@ -41,7 +41,7 @@ from typing import Any, Callable
 from .fileio import atomic_write_json, read_text_shared
 from .folders import _near_miss, _repair_copy
 from .safety import envelope_lines
-from .sitrep import ASKED, SITREP_SPEC, SitrepError, clean, file_name, make_pdf, merged, print_html, report_back, view_html
+from .sitrep import ASKED, NAMED_TWICE, SITREP_SPEC, SitrepError, clean, file_name, make_pdf, merged, print_html, real_links, report_back, view_html
 from .store import TRASH_DAYS
 
 KINDS = ("page", "document", "chart")  # and "sitrep", which only make_sitrep makes (sitrep.py)
@@ -745,18 +745,19 @@ class ChatArtifacts:
         self.chat = chat
         self.turn = secrets.token_hex(8)
         self.sitrep = False
-        self.was_read: Callable[[str], bool] | None = None
+        self.read: Callable[[], str] | None = None
 
-    def begin(self, said: str, was_read: Callable[[str], bool]) -> None:
-        """said: the person's own words in this chat. was_read: is this address in what was read here?"""
+    def begin(self, said: str, read: Callable[[], str]) -> None:
+        """said: the person's own words in this chat. read: everything that came from outside the model here."""
         self.sitrep = bool(ASKED.search(said)) or any(item["kind"] == "sitrep" for item in self.store.list(self.chat))
-        self.was_read = was_read
+        self.read = read
 
     def tools(self) -> tuple[str, ...]:
         return (*ARTIFACT_TOOLS, SITREP_TOOL) if self.sitrep else ARTIFACT_TOOLS
 
     def _sitrep(self, args: dict[str, Any]) -> tuple[dict[str, Any], str, dict[str, Any]]:
-        title = _title(args.get("title"))
+        title = _title(NAMED_TWICE.sub("", str(args.get("title") or "")) or args.get("title"))
+        read = self.read() if self.read else None
         old = next((item for item in self.store.list(self.chat) if item["kind"] == "sitrep" and item["title"].casefold() == title.casefold()), None)
         given = {key: value for key, value in args.items() if key not in ("title", "add")}
         try:
@@ -765,12 +766,13 @@ class ChatArtifacts:
                 tidy = clean({"type": "event", **given})
                 given = {key: tidy[key] for key in given if key in tidy}
                 given = merged(json.loads(self.store.get(self.chat, old["id"])[1]["content"]), given, args.get("add") is True)
-            about = self.store.make(self.chat, title, "sitrep", given, self.turn)
-            report = clean(self.store.get(self.chat, about["id"])[1]["content"])
-            back = report_back(about["title"], report, self.was_read)
+            report = clean(given)
+            fixed = real_links(report, read) if read is not None else []
+            about = self.store.make(self.chat, title, "sitrep", report, self.turn)
+            back = report_back(about["title"], report, read)
         except SitrepError as error:
             raise ArtifactError(str(error)) from None
-        answer = {"id": about["id"], "version": about["version"], **back}
+        answer = {"id": about["id"], "version": about["version"], **back, **({"fixed": fixed} if fixed else {})}
         answer["shown"] = ("Fix what is under fix with make_sitrep and the same title: a list you give replaces the old one. What you can't fix, tell the person. " if "fix" in back else "") + (
             "The SITREP is beside the chat. Say in a sentence or two what it covers, that it is an unchecked draft, and that Save makes the PDF. Do not repeat its content.")
         return answer, f"{'Changed' if old else 'Made'} the SITREP “{about['title']}”" + (f" (version {about['version']})" if about["version"] > 1 else ""), {"id": about["id"], "title": about["title"], "artifact_kind": "sitrep", "version": about["version"]}
@@ -804,7 +806,7 @@ class ChatArtifacts:
         if note:
             answer["note"] = note
         if about["kind"] == "sitrep":
-            return {**answer, **report_back(about["title"], clean(self.store.get(self.chat, about["id"])[1]["content"]), self.was_read)}, f"Changed the SITREP “{about['title']}” (version {number})", {"id": about["id"], "title": about["title"], "artifact_kind": "sitrep", "version": number}
+            return {**answer, **report_back(about["title"], clean(self.store.get(self.chat, about["id"])[1]["content"]), self.read() if self.read else None)}, f"Changed the SITREP “{about['title']}” (version {number})", {"id": about["id"], "title": about["title"], "artifact_kind": "sitrep", "version": number}
         if about["kind"] == "page":
             source = self.store.get(self.chat, about["id"])[1]["content"]
             if re.search(r"\b(?:localStorage|sessionStorage|indexedDB)\b", source):

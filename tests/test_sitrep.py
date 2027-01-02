@@ -20,7 +20,7 @@ REPORT = {
     "type": "event", "time": "2027-01-01T23:45Z", "about": ["Iran", "Israel"], "bottom_line": "Israel's military said it struck Iran on 1 Jan.",
     "places": [{"place": "Mashhad", "note": "3 explosions reported"}, {"place": "Tehran", "note": "Explosions, Fars says"}], "other_places": ["Tabriz"],
     "events": [{"area": "Strikes", "place": "Mashhad", "side": "IL", "text": "Israel's military said it struck launch sites.", "sources": [1]}],
-    "not_known": ["How many were hurt."], "sources": [{"name": "AP", "url": AP}],
+    "not_known": ["How many were hurt."], "observations": ["Reports name two cities."], "numbers": [{"value": "2", "means": "cities named by AP"}], "sources": [{"name": "AP", "url": AP}],
 }
 
 
@@ -34,7 +34,7 @@ def store(home):
     return ArtifactStore(home)
 
 
-def call(store, said="Make a SITREP", read=lambda url: True, **args):
+def call(store, said="Make a SITREP", read=lambda: AP, **args):
     chat = ChatArtifacts(store, CHAT)
     chat.begin(said, read)
     return chat.call("make_sitrep", args, 9000)
@@ -142,6 +142,24 @@ def test_no_bad_address_becomes_a_link_and_the_view_has_none():
 
 def test_a_box_letter_follows_its_town_into_the_events():
     assert '<span class="srcl">A</span>' in print_html("Iran", REPORT)
+    unnamed = {**REPORT, "events": [{"area": "a", "text": "Fars reported explosions in Tehran.", "sources": [1]}]}
+    assert '<span class="srcl">B</span>' in print_html("Iran", unnamed)
+
+
+def test_an_address_copied_with_a_slip_is_put_right_and_a_made_up_one_is_not(store, no_browser):
+    good = "https://www.dabangasudan.org/en/all-news/article/ethiopian-hospital-treats-150-wounded-after-clashes"
+    other = "https://www.dabangasudan.org/en/all-news/article/at-least-thirty-killed-in-darfur"
+    saved = lambda url: call(store, title="Sudan weekly SITREP", read=lambda: f"{good}\n{other}", sources=[{"name": "Dabanga", "url": url}])[0]  # noqa: E731
+    assert "put back" in saved(good.replace("wounded", "wonded"))["fixed"][0]
+    about, version = store.get(CHAT, "a1")
+    assert about["title"] == "Sudan" and json.loads(version["content"])["sources"][0]["url"] == good
+    answer_ = saved("https://www.dabangasudan.org/en/all-news/article/hospital-overwhelmed")
+    assert "fixed" not in answer_ and "nowhere in what you read" in answer_["fix"][0]
+
+
+def test_two_towns_on_one_spot_are_pointed_out():
+    spots = placed(clean({"about": ["Sudan", "Ethiopia"], "places": [{"place": "Metema"}, {"place": "Gallabat"}, {"place": "Gedaref"}]}))
+    assert any("same spot" in line for line in spots["problems"]) and not any(line.startswith("Gedaref") for line in spots["problems"])
 
 
 @pytest.mark.skipif(find_browser() is None, reason="no Edge or Chrome here")
@@ -160,7 +178,7 @@ def test_parts_add_up_and_the_same_part_twice_is_one(store, no_browser):
     assert first[0]["placed"][0] == "A: Mashhad at Mashhad, Iran" and "Still missing: events." in first[0]["fix"]
     for _ in range(2):
         call(store, title="iran", add=True, events=REPORT["events"])
-    call(store, title="Iran", not_known=REPORT["not_known"])
+    call(store, title="Iran", **{key: REPORT[key] for key in ("not_known", "observations", "numbers")})
     about, version = store.get(CHAT, "a1")
     report = json.loads(version["content"])
     assert len(store.list(CHAT)) == 1 and len(report["events"]) == 1 and report["bottom_line"] == REPORT["bottom_line"] and report["type"] == "event"
