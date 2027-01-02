@@ -18,9 +18,10 @@ body.sam-on.artifact-open .sam-panel { display: none; }
 .artifact-tabs button { border-color: transparent; }
 .artifact-tabs button[aria-pressed="true"] { background: var(--panel); border-color: var(--line); font-weight: 600; }
 .artifact-version { color: var(--muted); white-space: nowrap; }
-.artifact-save { display: flex; gap: 8px; align-items: center; padding: 10px 14px; border-bottom: 1px solid var(--line); }
+.artifact-save { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 10px 14px; border-bottom: 1px solid var(--line); }
 .artifact-save select { flex: 1; min-width: 0; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); }
 .artifact-save .hint { margin: 0; }
+.artifact-checked { flex-basis: 100%; font-size: var(--fs-2); }
 .artifact-line { margin: 0; padding: 8px 14px; font-size: var(--fs-2); border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
 .artifact-problem { display: flex; gap: 10px; align-items: center; justify-content: space-between; padding: 8px 14px; font-size: var(--fs-2); background: var(--warn-soft); border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
 .artifact-problem button { white-space: nowrap; }

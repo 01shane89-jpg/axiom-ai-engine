@@ -1,0 +1,51 @@
+/* The SITREP sheet, from Claude's sitrep-print.css: one US Letter page, a second for the timeline. */
+@page{size:Letter;margin:0}
+*{box-sizing:border-box}
+body{margin:0;width:8.5in;font:7.15pt/1.28 Inter,system-ui,"Segoe UI",sans-serif;color:#16181d;background:#fff;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+.srep a{color:inherit;text-decoration:none;border-bottom:.4pt dotted #8a93a3}
+.srep h1,.srep h2,.srep h3,.srep p,.srep ul,.srep figure{margin:0;padding:0}
+.srfirst{display:flex;flex-direction:column;min-height:11in;padding:.32in .38in .2in}
+.srsecond{break-before:page;padding:.26in .38in .2in;font-size:7.6pt}
+.srband{display:flex;justify-content:space-between;align-items:center;gap:8px;text-transform:uppercase;letter-spacing:.08em;color:#5a6270;border-bottom:1.4pt solid #16181d;padding-bottom:4pt;font-size:6.6pt}
+.srband b{color:#16181d;letter-spacing:.12em}
+.srband .srdraft{color:#b3261e;font-weight:700}
+.srep .srhead{margin:6pt 0 5pt}
+.srep h1{font-size:16pt;font-weight:800;letter-spacing:-.01em;line-height:1.08}
+.srep h1 span{font-weight:500;color:#5a6270}
+.srep .srdtg{margin-top:2px;font-size:7pt;line-height:1.35;color:#3b414c;font-variant-numeric:tabular-nums}
+.srdtg b{font-size:10.5pt;color:#16181d;letter-spacing:.02em}
+.srep .srperiod{color:#5a6270;margin-top:2pt;font-size:7pt}
+.srbluf{background:#f1f2f4;border-left:3pt solid #b3261e;padding:4pt 7pt;margin-bottom:5pt;font-size:7.6pt;line-height:1.32}
+.srbluf .k{letter-spacing:.1em;color:#b3261e;margin-right:4pt;font-size:7pt}
+.srtop{display:grid;grid-template-columns:4.7in 1fr;gap:9pt;margin-bottom:6pt}
+.srmap svg{width:100%;height:auto;display:block;border:.6pt solid #16181d;font-family:Inter,system-ui,"Segoe UI",sans-serif}
+.srmap figcaption{color:#5a6270;font-size:6.2pt;margin-top:2.5pt;line-height:1.3}
+.srep h2{font-size:7pt;font-weight:800;letter-spacing:.1em;text-transform:uppercase;border-bottom:.8pt solid #16181d;padding-bottom:1.5pt;margin-bottom:3pt}
+.srep h3{font-size:7.6pt;font-weight:700;margin:4pt 0 1pt}
+.srep .srcols>div>h3:first-child{margin-top:0}
+.srep ul{list-style:none}
+.srep li{position:relative;padding-left:7pt;margin-bottom:1.6pt}
+.srep li::before{content:"";position:absolute;left:1pt;top:3.6pt;width:2.6pt;height:2.6pt;background:#16181d}
+.srgaps li::before{background:#b3261e!important}
+.srstats{display:grid;grid-template-columns:1fr 1fr;gap:4pt 8pt;margin-bottom:5pt}
+.srstat{border-top:.6pt solid #c9cdd4;padding-top:2pt}
+.srstat b{display:block;font-size:12pt;font-weight:800;line-height:1.1;font-variant-numeric:tabular-nums}
+.srstat span{display:block;color:#5a6270;font-size:6.3pt;line-height:1.25}
+.srright>div+div{margin-top:7pt}
+.srcols{display:grid;grid-template-columns:1fr 1fr;gap:0 12pt}
+.srlow{margin:3pt 0 6pt}
+.srcl{display:inline-block;background:#16181d;color:#fff;font-weight:800;text-align:center;border-radius:1.5pt;font-size:5.6pt;width:7.5pt;margin-right:2pt;vertical-align:.5pt}
+.srside{font-weight:700;letter-spacing:.06em;border-radius:1.5pt;padding:0 2pt;font-size:5.8pt;vertical-align:.5pt}
+.srs0{background:#dfe8f5;color:#1f4f8f}.srs1{background:#f6e1df;color:#8f2a1f}.srs2{background:#ece6f5;color:#5a3d8f}.srs3{background:#e3efe6;color:#2d6a3e}.srs4{background:#f5eedc;color:#7a5a12}.srs5{background:#e6eef0;color:#2f5d66}
+.srref{color:#5a6270;font-size:6.2pt}
+.srmiss,.srnewtag{color:#b3261e;font-size:.85em}
+.srtable{width:100%;border-collapse:collapse;font-size:6.2pt;margin-bottom:4pt}
+.srtable td,.srtable th{text-align:left;vertical-align:top;border-bottom:.4pt solid #e1e4e8;padding:.6pt 4pt .6pt 0}
+.srtable th{font-weight:700;color:#5a6270}
+.srtime{font-size:6.9pt;line-height:1.2}
+.srtime td:first-child{white-space:nowrap}
+.srep .srposnote{font-size:6.6pt;margin:3pt 0 5pt}
+.srep .srsecond h2{margin:5pt 0 3pt}
+.srfoot{margin-top:auto;border-top:.8pt solid #16181d;color:#5a6270;display:flex;justify-content:space-between;gap:12pt;padding-top:3pt;font-size:5.9pt;line-height:1.32}
+.srfr{white-space:nowrap;text-align:right}
+.srai{display:inline-block;border:.5pt solid #8a93a3;border-radius:2pt;padding:0 2.5pt;letter-spacing:.04em;color:#3b414c;font-size:5.6pt}

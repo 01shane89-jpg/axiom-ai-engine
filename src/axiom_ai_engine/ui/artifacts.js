@@ -22,15 +22,21 @@ const AxiomArtifacts = (() => {
   const save = button("Save…", () => { where.hidden = !where.hidden; if (!where.hidden) fillFolders(); }, { "aria-haspopup": "true" });
   const close = button("Close", () => shut(true));
   const folder = el("select", { "aria-label": "Folder" });
+  // Only a person can take the draft line off a SITREP, and only on the copy they save.
+  const checked = el("input", { type: "checkbox" });
+  const checkedLine = el("label", { class: "artifact-checked", hidden: true }, checked, " I have checked every line against its source: leave out the draft mark");
   const saveNow = el("button", { class: "primary", type: "button", text: "Save", onclick: async () => {
+    const sitrep = now.shown.kind === "sitrep";
+    saveNow.disabled = true;
+    if (sitrep) say("Making the PDF…");
     try {
-      const saved = await api("POST", path("save"), { folder_id: folder.value, version: now.shown.showing });
+      const saved = await api("POST", path("save"), { folder_id: folder.value, version: now.shown.showing, checked: sitrep && checked.checked });
       where.hidden = true;
       say(`Saved in ${saved.folder}: ${saved.path}`);
-    } catch (error) { say(error.message); }
+    } catch (error) { say(error.message); } finally { saveNow.disabled = false; }
   } });
   const noFolder = el("p", { class: "hint", text: "Add a folder in Draft or Code mode first (Folders, on the left)." });
-  const where = el("div", { class: "artifact-save", hidden: true }, folder, saveNow, noFolder);
+  const where = el("div", { class: "artifact-save", hidden: true }, folder, saveNow, noFolder, checkedLine);
   const line = el("p", { class: "artifact-line", role: "status", hidden: true });
   const problemText = el("span");
   const problem = el("div", { class: "artifact-problem", role: "status", hidden: true }, problemText, button("Ask for a fix", () => {
@@ -59,6 +65,9 @@ const AxiomArtifacts = (() => {
     folder.replaceChildren(...folders.map((item) => el("option", { value: item.id, text: `${item.label}, in “AI drafts”` })));
     folder.hidden = saveNow.hidden = !folders.length;
     noFolder.hidden = Boolean(folders.length);
+    saveNow.textContent = now.shown.kind === "sitrep" ? "Save PDF" : "Save";
+    checkedLine.hidden = now.shown.kind !== "sitrep" || !folders.length;
+    checked.checked = false;
   }
 
   function step(by) {
@@ -121,9 +130,9 @@ const AxiomArtifacts = (() => {
   // Kids' safe mode: nothing the owner made stays on screen.
   new MutationObserver(() => { if (document.body.classList.contains("locked")) shut(); }).observe(document.body, { attributes: true, attributeFilter: ["class"] });
   // Documents and charts are drawn in the theme they were opened in.
-  new MutationObserver(() => { if (now.shown && now.shown.kind !== "page") open(now.chat, now.id, now.shown.showing); }).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+  new MutationObserver(() => { if (now.shown && !["page", "sitrep"].includes(now.shown.kind)) open(now.chat, now.id, now.shown.showing); }).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
 
-  const KIND = { page: "Page", document: "Document", chart: "Chart" };
+  const KIND = { page: "Page", document: "Document", chart: "Chart", sitrep: "SITREP" };
   return {
     // The card in the chat. A live one opens by itself; one from an older message waits for a click.
     card(view, event, replay) {
