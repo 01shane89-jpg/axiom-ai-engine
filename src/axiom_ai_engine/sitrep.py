@@ -313,7 +313,7 @@ def _body(title: str, report: dict[str, Any], spots: dict[str, Any], *, checked:
     for area, items in areas.items():
         rows = []
         for item in items:
-            said = item.get("text", "").casefold()
+            said = f"{area} {item.get('text', '')}".casefold()
             named = sorted((said.find(name), mark) for name, mark in letters.items() if name in said)
             letter = letters.get(item.get("place", "").partition(",")[0].strip().casefold(), "") or (named[0][1] if named else "")
             side = item.get("side", "").upper()
