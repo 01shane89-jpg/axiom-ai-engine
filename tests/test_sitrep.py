@@ -187,6 +187,13 @@ def test_parts_add_up_and_the_same_part_twice_is_one(store, no_browser):
     assert json.loads(store.get(CHAT, "a1")[1]["content"])["time"] == "012345Z JAN 27"
 
 
+def test_she_is_told_to_stop_polishing_after_three_tries(store, no_browser):
+    chat = ChatArtifacts(store, CHAT)
+    chat.begin("sitrep", lambda: AP)
+    said = [chat.call("make_sitrep", {"title": "Iran", "bottom_line": f"Words {at}."}, 9000)[0]["shown"] for at in range(3)]
+    assert "only the parts that change" in said[1] and "Don't call it again" in said[2] and "unchecked draft" in said[2]
+
+
 def test_bad_parts_are_refused_with_a_reason(store, no_browser):
     for args in ({"events": ["words"]}, {"type": "hourly"}, {"places": [{"place": str(at)} for at in range(9)]}):
         with pytest.raises(ArtifactError):

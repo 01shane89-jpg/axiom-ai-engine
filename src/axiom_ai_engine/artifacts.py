@@ -745,6 +745,7 @@ class ChatArtifacts:
         self.chat = chat
         self.turn = secrets.token_hex(8)
         self.sitrep = False
+        self.tries = 0
         self.read: Callable[[], str] | None = None
 
     def begin(self, said: str, read: Callable[[], str]) -> None:
@@ -772,8 +773,11 @@ class ChatArtifacts:
             back = report_back(about["title"], report, read)
         except SitrepError as error:
             raise ArtifactError(str(error)) from None
+        self.tries += 1
+        again = ("Fix what is under fix: call make_sitrep with the same title and only the parts that change. A list you give replaces the old one. " if self.tries < 3
+                 else "Don't call it again now. Tell the person what is still under fix. ")  # or a small model goes on polishing for minutes
         answer = {"id": about["id"], "version": about["version"], **back, **({"fixed": fixed} if fixed else {})}
-        answer["shown"] = ("Fix what is under fix with make_sitrep and the same title: a list you give replaces the old one. What you can't fix, tell the person. " if "fix" in back else "") + (
+        answer["shown"] = (again if "fix" in back else "") + (
             "The SITREP is beside the chat. Say in a sentence or two what it covers, that it is an unchecked draft, and that Save makes the PDF. Do not repeat its content.")
         return answer, f"{'Changed' if old else 'Made'} the SITREP “{about['title']}”" + (f" (version {about['version']})" if about["version"] > 1 else ""), {"id": about["id"], "title": about["title"], "artifact_kind": "sitrep", "version": about["version"]}
 
