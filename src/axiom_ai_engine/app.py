@@ -299,6 +299,7 @@ def main(argv: list[str] | None = None) -> int:
     server = AppServer(services, args.port)
     server.start()
     services.brain.start()  # the file brain indexes approved folders in the background
+    services.shadow.start()  # the brain record, only if it is switched on
     services.prefsync.start()  # same voice and answers on all your computers (via the vault)
     autostart_engine(services)
     services.door.apply()  # phones and other people, only if switched on
@@ -331,6 +332,7 @@ def main(argv: list[str] | None = None) -> int:
         services.stop_work()
         services.jobs.stop()
         services.brain.stop()
+        services.shadow.stop()
         services.plugins.stop_all()
         services.engine.stop()
         services.owner_engine.stop()

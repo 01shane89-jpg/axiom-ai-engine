@@ -60,6 +60,7 @@ from .sealed_net import NetError
 from .sealed_vm import SealedBrowser, SealedError
 from .sysinfo import SystemInfo
 from .selfcheck import Hooks, OverlaySkills, SelfCheck
+from .shadow import Shadow
 from .hardware import detect
 from .jobs import GpuArbiter, Handler, JobError, JobQueue
 from .llm import ChatClient, LLMError
@@ -232,6 +233,7 @@ class Services:
         self.projects = ProjectStore(home)
         self.memory = MemoryStore(home, vault)
         self.brain = FileIndex(home, self.folders, vault)
+        self.shadow = Shadow(home, self.brain, self.settings.load, answering=self.answering)
         self.library = ModelLibrary(home)
         self.skills = SkillLibrary(home)
         self.lessons = LessonBook(home, self.skills, conversation=self.conversations.get, memory=self.memory.load, audit=self.audit.record)
@@ -971,6 +973,8 @@ class Services:
             run.done = True
             raise ApiError(500, "The added files could not be saved. Remove them and add them again.") from error
         passages = [] if added else self.context_for(team, settings, text)  # the added file is what the question is about
+        if not (added or run.private or run.packets or away or conversation.get("osap")) and team.extras()["files_on"]:
+            self.shadow.observe(run.id, ask_part(text) or text, passages)  # writes down what meaning search would have found; changes nothing here
         self.audit.record("turn_started", run_id=run.id, conversation_id=conversation_id, chars=len(text), voice=voice, assist=assist, away=away, files=len(added))
 
         def on_done(finished: Run, history: list[dict[str, Any]]) -> None:

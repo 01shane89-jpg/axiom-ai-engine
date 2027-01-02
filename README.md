@@ -622,6 +622,26 @@ under `people`), then stop sharing in Tailscale.
 Everything lives in `%LOCALAPPDATA%\AxiomAIEngine`: settings, chats, the activity log, and
 backups of every file the AI changed. Set `AXIOM_AI_ENGINE_HOME` to keep it elsewhere.
 
+### The brain record (off by default)
+
+A first, measuring step toward a better memory. With `"brain_record": true` in the settings file, Sam keeps
+`brain-record.db` beside her other files: a lasting id for every passage in the folders she may read, the
+fingerprint of the original file, and a log of her searches. If `"meaning_model"` names a folder holding
+multilingual-e5-small (`model_quantized.onnx` and `tokenizer.json`), each question is also searched by meaning.
+
+- **No answer changes.** That second search is only written down. What goes to the model is the same with it on
+  or off, and it waits while Sam is answering.
+- **No words are kept.** The record holds ids, file names, fingerprints, scores and times: never the text of a
+  note or a question. Private chats, network captures, phone chats and added files are not logged at all.
+- **Your notes stay the real thing.** The searches' own files in `index` can be deleted at any time and come
+  back the same. The record never changes a note.
+- **Only you approve.** Every passage starts as "proposed". A change of status needs a decision in your name
+  with a reason, the database refuses one without it, and it lapses when the words change. Sam has no tool for it.
+
+`python -m axiom_ai_engine.braincheck questions.jsonl --vault FOLDER --model FOLDER --gate 0.84` then says whether
+searching by words and meaning finds more than today's search. It prints counts only.
+Needs `pip install "axiom-ai-engine[meaning]"`.
+
 ## Developing
 
 ```
