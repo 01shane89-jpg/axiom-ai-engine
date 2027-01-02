@@ -1050,6 +1050,12 @@ class AgentTeam:
     def dispatch(self, role: str, call: dict[str, Any], run: Run, agent: str) -> str:
         name = call["name"]
         raw = call["arguments"]
+        if call.get("looped"):
+            run.emit("step", agent=agent, tool=name, ok=False, summary=f"{name}: stopped, the same text kept repeating")
+            self.audit.record("tool_call_looped", run_id=run.id, agent=agent, tool=name, size=len(raw) if isinstance(raw, str) else 0)
+            return json.dumps({"error": f"Your {name} call started repeating the same text over and over, so it was stopped "
+                                        "and nothing was done. Read the lines you want to change again, then make one "
+                                        "small edit_file change with the exact old text and the new text written once."})
         try:
             args = json.loads(raw) if isinstance(raw, str) else dict(raw or {})
             if not isinstance(args, dict):
