@@ -14,4 +14,5 @@ Write a report the person can trust and check.
    - Gaps: what is unknown and what would settle it.
 3. Never present a claim as a fact, and never invent a source. If something has no source, leave it out or put it under Gaps.
 4. Plain words, short sentences. No "bottom line" padding, no hype.
-5. Save the report with write_draft so it lands in "AI drafts" for the person to review. It is a draft until they approve it.
+5. For a SITREP, when you have make_sitrep: use that instead of step 6, and leave out the Assessment. A SITREP states only what was reported and by whom.
+6. Save the report with write_draft so it lands in "AI drafts" for the person to review. It is a draft until they approve it.

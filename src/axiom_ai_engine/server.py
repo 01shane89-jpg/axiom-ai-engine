@@ -2091,7 +2091,7 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
         if services.conversations.get(conversation_id).get("private"):
             raise ApiError(400, "This chat holds things from your own website, so what is made in it stays here.")
         about, version = services.artifacts.get(conversation_id, artifact_id, version_wanted(body.get("version")))
-        name, text = file_for(about, version["content"])
+        name, text = file_for(about, version["content"], checked=body.get("checked") is True)
         stem, dot, ending = name.rpartition(".")
         for number in range(1, 100):
             try:
@@ -2102,7 +2102,7 @@ def make_handler(services: Services, token: str, port_holder: dict[str, int]) ->
                     raise ApiError(400, str(error)) from error
         else:
             raise ApiError(400, "There are too many files with that name already.")
-        services.audit.record("artifact_saved", conversation_id=conversation_id, artifact=artifact_id, version=version["n"], path=saved["path"])
+        services.audit.record("artifact_saved", conversation_id=conversation_id, artifact=artifact_id, version=version["n"], path=saved["path"], **({"checked": body.get("checked") is True} if about["kind"] == "sitrep" else {}))
         return saved
 
     @route("POST", "/api/conversations/(?P<conversation_id>c[0-9a-f]{12})/messages")
