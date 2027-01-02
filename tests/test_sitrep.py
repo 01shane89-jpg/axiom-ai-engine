@@ -60,14 +60,25 @@ def test_towns_are_found_in_the_countries_the_report_is_about():
 def test_another_towns_name_is_told_not_hidden():
     spots = placed(clean({"about": ["Sudan"], "places": [{"place": "Gallabat", "note": "x"}, {"place": "Nowhereville", "note": "y"}]}))
     assert [mark["title"] for mark in spots["marks"]] == ["Gallabat"]
-    assert "Metemma, Ethiopia" in spots["problems"][0] and "Never guess" in spots["problems"][1]
+    assert "Metemma, Ethiopia" in spots["problems"][0] and "nearest town" in spots["problems"][1]
 
 
-def test_a_guessed_position_far_from_the_town_is_caught():
-    spots = placed(clean({"places": [{"place": "Mashhad", "at": [33.0, 55.0]}]}))
-    assert "is not near Mashhad" in spots["problems"][0]
+def test_a_position_nobody_read_is_never_drawn(store, no_browser):
+    places = [{"place": "Gedaref", "note": "x", "at": [14.1833, 34.5167]}]
+    back = call(store, title="Sudan", about=["Sudan"], places=places)[0]
+    assert "it is in nothing you read" in back["fixed"][0] and back["placed"] == ["A: Gedaref at Al Qadarif, Sudan"]
+    assert "at" not in json.loads(store.get(CHAT, "a1")[1]["content"])["places"][0]
+    back = call(store, title="Sudan", places=[{"place": "Camp 7", "at": [14.1833, 34.5167]}], read=lambda: "The camp is at 14.1833 N, 34.5167 E.")[0]
+    assert back["placed"] == ["A: Camp 7 at the position in the source"]
+    with pytest.raises(ArtifactError, match="make_sitrep"):
+        ChatArtifacts(store, CHAT).call("change_artifact", {"old_text": "x", "new_text": "y"}, 9000)
     with pytest.raises(SitrepError):
         clean({"places": [{"place": "Mashhad", "at": [136.3, 59.6]}]})
+
+
+def test_the_article_may_be_spelled_any_way():
+    assert find_place("El Roseires, Sudan")["lat"] == pytest.approx(11.87, abs=0.05)
+    assert find_place("El Gedaref", ["Sudan"])["country"] == find_place("Fasher", ["Sudan"])["country"] == "Sudan"
 
 
 def test_crimea_is_drawn_with_ukraine_and_no_line_between():

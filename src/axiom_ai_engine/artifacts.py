@@ -41,7 +41,7 @@ from typing import Any, Callable
 from .fileio import atomic_write_json, read_text_shared
 from .folders import _near_miss, _repair_copy
 from .safety import envelope_lines
-from .sitrep import ASKED, NAMED_TWICE, SITREP_SPEC, SitrepError, clean, file_name, make_pdf, merged, print_html, real_links, report_back, view_html
+from .sitrep import ASKED, NAMED_TWICE, SITREP_SPEC, SitrepError, clean, file_name, make_pdf, merged, print_html, real_links, real_positions, report_back, view_html
 from .store import TRASH_DAYS
 
 KINDS = ("page", "document", "chart")  # and "sitrep", which only make_sitrep makes (sitrep.py)
@@ -768,7 +768,7 @@ class ChatArtifacts:
                 given = {key: tidy[key] for key in given if key in tidy}
                 given = merged(json.loads(self.store.get(self.chat, old["id"])[1]["content"]), given, args.get("add") is True)
             report = clean(given)
-            fixed = real_links(report, read) if read is not None else []
+            fixed = real_links(report, read) + real_positions(report, read) if read is not None else []
             about = self.store.make(self.chat, title, "sitrep", report, self.turn)
             back = report_back(about["title"], report, read)
         except SitrepError as error:
@@ -804,13 +804,13 @@ class ChatArtifacts:
             content = args.get("chart") or args.get("content") if kind == "chart" else args.get("content")
             about = self.store.make(self.chat, args.get("title"), kind, content, self.turn)
         else:
+            if self.store.find(self.chat, args.get("id"))["kind"] == "sitrep":  # its links and positions are checked there
+                raise ArtifactError("Change a SITREP with make_sitrep and its title, giving only the parts that change.")
             about, note = self.store.change(self.chat, args.get("id"), str(args.get("old_text") or ""), str(args.get("new_text") or ""), self.turn)
         number = about["version"]
         answer = {"id": about["id"], "version": number, "shown": "It is beside the chat now. Say in a sentence what it is, and that you have not tried it out if it is a page with buttons; do not repeat its content."}
         if note:
             answer["note"] = note
-        if about["kind"] == "sitrep":
-            return {**answer, **report_back(about["title"], clean(self.store.get(self.chat, about["id"])[1]["content"]), self.read() if self.read else None)}, f"Changed the SITREP “{about['title']}” (version {number})", {"id": about["id"], "title": about["title"], "artifact_kind": "sitrep", "version": number}
         if about["kind"] == "page":
             source = self.store.get(self.chat, about["id"])[1]["content"]
             if re.search(r"\b(?:localStorage|sessionStorage|indexedDB)\b", source):

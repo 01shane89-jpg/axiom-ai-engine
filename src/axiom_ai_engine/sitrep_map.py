@@ -22,6 +22,7 @@ from typing import Any
 DATA = Path(__file__).with_name("sitrep_data")
 W, H = 1325, 883
 SEA, LAND, FOCUS, COAST, BORDER, GRID, MUTE, INK, WHITE, TEXT, DOT = "#d7e6f2", "#ecebe5", "#fdfcf8", "#7c8796", "#4b5563", "#1d2b3a", "#5f6b7a", "#16181d", "#ffffff", "#2b313b", "#e8c547"
+ARTICLES = ("el", "al", "ar", "ad", "ed", "as", "es", "at", "et", "az", "an", "en", "er", "ash", "esh")
 ALIASES = {
     "us": "United States", "usa": "United States", "united states of america": "United States", "america": "United States", "uk": "United Kingdom", "britain": "United Kingdom", "great britain": "United Kingdom",
     "uae": "United Arab Emirates", "emirates": "United Arab Emirates", "drc": "DR Congo", "democratic republic of the congo": "DR Congo", "congo": "Republic of the Congo", "ivory coast": "Côte d'Ivoire", "burma": "Myanmar",
@@ -85,13 +86,20 @@ def find_place(name: Any, focus: list[str] | tuple[str, ...] = ()) -> dict[str, 
             return None
         code = countries[known]["cc"]
     near = {countries[item]["cc"] for item in focus if item in countries}
-    text, found, at = _places(), [], -1
-    while (at := text.find(f"|{wanted}|", at + 1)) >= 0:
-        start = text.rfind("\n", 0, at) + 1
-        names, shown, cc, lat, lon, people = text[start:text.index("\n", at)].split("\t")
-        if not code or cc == code:
-            own = wanted in names.strip("|").split("|")[:2]
-            found.append(((cc in near, own, int(people)), shown, cc, float(lat), float(lon), own or SequenceMatcher(None, wanted, plain(shown)).ratio() >= 0.45))  # Gedaref is Al Qadarif; Gallabat is not Metemma
+    text, found = _places(), []
+    article, _, rest = wanted.partition(" ")
+    # El Roseires, Ar-Ruseiris, Roseires: the article is spelled every way there is.
+    spellings = [wanted] + ([rest, *(f"{one} {rest}" for one in ARTICLES)] if article in ARTICLES and len(rest) > 2 else [f"{one} {wanted}" for one in ARTICLES])
+    for spelling in spellings:
+        at = -1
+        while (at := text.find(f"|{spelling}|", at + 1)) >= 0:
+            start = text.rfind("\n", 0, at) + 1
+            names, shown, cc, lat, lon, people = text[start:text.index("\n", at)].split("\t")
+            if not code or cc == code:
+                own = spelling in names.strip("|").split("|")[:2]
+                found.append(((cc in near, own, int(people)), shown, cc, float(lat), float(lon), own or SequenceMatcher(None, wanted, plain(shown)).ratio() >= 0.45))  # Gedaref is Al Qadarif; Gallabat is not Metemma
+        if found:
+            break
     if not found:
         return None
     _rank, shown, cc, lat, lon, own = max(found)

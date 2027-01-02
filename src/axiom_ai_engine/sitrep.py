@@ -158,26 +158,28 @@ def placed(report: dict[str, Any]) -> dict[str, Any]:
         title = name.partition(",")[0].strip() or "Place"
         mark = {"mark": "ABCDEFGH"[len(marks)], "title": title, "note": item.get("note", ""), "place": name}
         if "at" in item:
-            mark.update(lat=item["at"][0], lon=item["at"][1], found="the position you gave")
+            mark.update(lat=item["at"][0], lon=item["at"][1], found="the position in the source")
             if known and known["same_name"] and abs(known["lat"] - mark["lat"]) + abs(known["lon"] - mark["lon"]) > 0.5:
-                problems.append(f"{title}: the position given is not near {known['name']}, {known['country']} ({known['lat']:.2f}, {known['lon']:.2f}). Leave out at unless a source gives it.")
+                problems.append(f"{title}: the position in the source is not near {known['name']}, {known['country']} ({known['lat']:.2f}, {known['lon']:.2f}). Tell the person.")
         elif known:
             mark.update(lat=known["lat"], lon=known["lon"], found=f"{known['name']}, {known['country']}")
             if not known["same_name"]:
-                problems.append(f"{title}: I put it at {known['name']}, {known['country']}, which also goes by that name. If that is wrong, write the country too, or give at from a source.")
+                problems.append(f"{title}: I put it at {known['name']}, {known['country']}, which also goes by that name. Tell the person, or name another town nearby.")
         else:
-            problems.append(f"{title}: not in the list of towns, so it is not on the map. Name the nearest town, or give at from a source. Never guess a position.")
+            problems.append(f"{title}: not in the list of towns, so it is not on the map. Name the nearest town instead.")
             continue
         if twin := next((one for one in marks if abs(one["lat"] - mark["lat"]) + abs(one["lon"] - mark["lon"]) < 0.02), None):
-            problems.append(f"{title} and {twin['title']} are on the same spot. If they are two towns, give at from a source for one; if not, keep one.")
+            problems.append(f"{title} and {twin['title']} are on the same spot. Keep one of them.")
         marks.append(mark)
-    dots = []
+    dots, lost = [], []
     for name in report.get("other_places", []):
         known = find_place(name, focus)
         if known is None:
-            problems.append(f"{name}: not in the list of towns, so it has no dot.")
+            lost.append(name)
         elif not any(abs(known["lat"] - mark["lat"]) + abs(known["lon"] - mark["lon"]) < 0.02 for mark in marks):
             dots.append({"name": name.partition(",")[0].strip(), "lat": known["lat"], "lon": known["lon"], "found": f"{known['name']}, {known['country']}"})
+    if lost:
+        problems.append(f"No dot for {', '.join(lost)}: not in the list of towns. Leave them out of other_places.")
     return {"focus": focus, "marks": marks, "dots": dots, "problems": problems}
 
 
@@ -221,6 +223,17 @@ def _all_text(report: dict[str, Any]) -> list[tuple[str, str]]:
     for key, part in (("events", "text"), ("timeline", "what"), ("places", "note"), ("numbers", "means"), ("claims", "claim")):
         out += [(f"{key} {number}", item.get(part, "")) for number, item in enumerate(report.get(key, []), 1)]
     return out
+
+
+def real_positions(report: dict[str, Any], read: str) -> list[str]:
+    """A position counts only if both its numbers stand in what was read here. Asked for one, the 9B
+    made up all eight, with MGRS to match; the list of towns is right and a guess never is."""
+    dropped = []
+    for item in report.get("places", []):
+        if "at" in item and not all(re.search(rf"(?<![\d.]){re.escape(f'{abs(number)}')}", read) and "." in f"{number}" and len(f"{number}".partition(".")[2]) >= 2 for number in item["at"]):
+            del item["at"]
+            dropped.append(item.get("place", ""))
+    return [f"I left out the position you gave for {', '.join(dropped)}: it is in nothing you read. The list of towns is used. Don't send at again."] if dropped else []
 
 
 def real_links(report: dict[str, Any], read: str) -> list[str]:
@@ -454,7 +467,7 @@ SITREP_SPEC: dict[str, Any] = {
         "bottom_line": {"type": "string", "description": "Two to five sentences: what happened, who says so, what is not confirmed."},
         "about": {"type": "array", "items": _TEXT, "description": "The countries it is about."},
         "sources": _items("Every page you used. The first is number 1.", {"name": {"type": "string", "description": "Outlet, like 'AP 2215Z'."}, "url": _TEXT}, ["name", "url"]),
-        "places": _items("Up to 8 towns that get a lettered box on the map.", {"place": {"type": "string", "description": "A town, like 'Mashhad' or 'Tripoli, Lebanon'."}, "note": {"type": "string", "description": "What happened there, under 60 characters."}, "at": {"type": "array", "items": {"type": "number"}, "description": "[latitude, longitude], only when a source gives it. Never guess."}}, ["place", "note"]),
+        "places": _items("Up to 8 towns that get a lettered box on the map.", {"place": {"type": "string", "description": "A town, like 'Mashhad' or 'Tripoli, Lebanon'."}, "note": {"type": "string", "description": "What happened there, under 60 characters."}, "at": {"type": "array", "items": {"type": "number"}, "description": "[latitude, longitude], only if a source prints those numbers. The app knows where towns are."}}, ["place", "note"]),
         "other_places": {"type": "array", "items": _TEXT, "description": "More towns, shown as dots."},
         "other_places_mean": {"type": "string", "description": "What the dots mean, like 'Explosions reported'."},
         "events": _items("What happened, by area.", {"area": _TEXT, "place": {"type": "string", "description": "The same town as in places, when it has a box."}, "side": {"type": "string", "description": "Who says it, short: US, UN, ARMY."}, "text": _TEXT, "sources": _NUMBERS}, ["area", "text", "sources"]),
