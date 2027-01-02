@@ -362,6 +362,17 @@ def test_a_tool_call_written_as_text_on_the_last_step_is_not_the_answer(parts, w
     assert run.final == "Two fixes are left." and len(kept.calls) == 4
 
 
+def test_a_k2_style_written_call_is_cut_on_both_last_step_asks(parts, workspace):
+    registry, *_ = parts
+    grant = registry.add(str(workspace), "read")
+    leaked = answer('<ifm|tool_calls><ifm|tool_call>read_file{"path": "a.py"}<ifm|end>')
+    client = ScriptedClient([tool_call("list_folder", call_id=str(i), folder_id=grant.id) for i in range(3)]
+                            + [leaked, answer('Done so far: the parser. <ifm|tool_calls>read_file')])
+    run = Run("c000000000002")
+    _finish(make_team(parts, client, max_steps_per_turn=3), run)
+    assert run.final == "Done so far: the parser." and client.calls[-1]["tools"] == []
+
+
 def test_the_same_call_a_third_time_is_not_run_until_something_changes(parts, workspace):
     registry, *_ = parts
     grant = registry.add(str(workspace), "code")
