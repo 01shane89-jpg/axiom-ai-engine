@@ -62,6 +62,10 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # answer length.
     "model_thinking": False,
     "auto_context": True,
+    # The brain record (shadow.py): ids, hashes and a log of searches, plus meaning search run
+    # beside today's word search and only written down. It never changes an answer.
+    "brain_record": False,
+    "meaning_model": "",  # folder with multilingual-e5-small (model_quantized.onnx, tokenizer.json)
     # Load the chat model when the app opens, so chat and conversation mode answer at once.
     "engine_autostart": True,
     # Sam checks herself once a day while the computer is idle: her health, then her tests.
@@ -283,7 +287,7 @@ def validate_settings(value: dict[str, Any]) -> dict[str, Any]:
         raise SettingsError("auto_context must be true or false.")
     if not isinstance(result["engine_autostart"], bool):
         raise SettingsError("engine_autostart must be true or false.")
-    for key in ("self_check", "self_improve", "learn_lessons", "remote_frees_gpu", "share_preferences", "owner_model_on"):
+    for key in ("brain_record", "self_check", "self_improve", "learn_lessons", "remote_frees_gpu", "share_preferences", "owner_model_on"):
         if not isinstance(result[key], bool):
             raise SettingsError(f"{key} must be true or false.")
     try:
@@ -337,6 +341,10 @@ def validate_settings(value: dict[str, Any]) -> dict[str, Any]:
     if rules and (len(rules) > 120 or not rules.lower().endswith(".md") or re.search(r'[\\/:*?"<>|\x00]', rules) or rules.startswith(".")):
         raise SettingsError("The rules note is the name of a note in your vault, like 'Sam Rules.md'.")
     result["rules_note"] = rules
+    meaning = str(result.get("meaning_model") or "").strip().strip('"')
+    if meaning and (len(meaning) > 1024 or "\x00" in meaning or not Path(meaning).expanduser().is_absolute()):
+        raise SettingsError("The meaning model must be a full folder path.")
+    result["meaning_model"] = meaning
     tests = str(result.get("tests_folder") or "").strip().strip('"')
     if tests and (len(tests) > 1024 or "\x00" in tests or not Path(tests).expanduser().is_absolute()):
         raise SettingsError("The tests folder must be a full folder path.")

@@ -479,6 +479,17 @@ class FileIndex:
             return found
         return found
 
+    def stored_files(self, folder_id: str) -> dict[str, tuple[float, int]]:
+        """path -> (mtime, size) of every indexed file in a folder (for the brain record)."""
+        with self._connect() as db:
+            return {row[0]: (row[1], row[2]) for row in db.execute("SELECT path, mtime, size FROM files WHERE folder_id = ?", (folder_id,))}
+
+    def stored_passages(self, folder_id: str, path: str) -> list[tuple[int, int, str]]:
+        """(first line, last line, text) of one indexed file, in reading order."""
+        with self._connect() as db:
+            return [tuple(row) for row in db.execute(
+                "SELECT start_line, end_line, text FROM passages WHERE folder_id = ? AND path = ? ORDER BY start_line, rowid", (folder_id, path))]
+
     def status(self) -> dict[str, Any]:
         if not self.available:
             return {"available": False, "folders": {}}

@@ -20,6 +20,9 @@ assist = ["uiautomation>=2.0.29,<3; sys_platform == 'win32'"]
 # pypdf (BSD-3): the file brain reads PDFs (a writing library, reports); Word .docx needs nothing extra.
 # [crypto] adds cryptography (Apache-2.0/BSD): publisher PDFs are often AES-encrypted with an empty password.
 documents = ["pypdf[crypto]>=4"]
+# Meaning search in shadow (meaning.py). numpy and onnxruntime (MIT) also come with the voice; tokenizers (Apache-2.0)
+# splits words the way the text model expects.
+meaning = ["numpy", "onnxruntime>=1.17", "tokenizers>=0.19"]
 # numpy and pillow: the stand-in face runtime in the tests (the real runtime brings its own).
 dev = ["pytest>=8.0", "numpy", "pillow", "pypdf[crypto]>=4", "uiautomation>=2.0.29,<3; sys_platform == 'win32'"]
 
