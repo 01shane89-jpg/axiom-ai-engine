@@ -37,6 +37,7 @@ Another model is one more entry in ``outside_seats``.
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -295,8 +296,9 @@ class ClaudeSeat:
         return [program, "-p", "--tools", "", "--setting-sources", "", "--strict-mcp-config", "--disable-slash-commands",
                 "--no-session-persistence", "--no-chrome", "--system-prompt-file", str(rules_file), "--output-format", "stream-json", "--verbose"]
 
-    def ask(self, rules: str, conversation: str, folder: Path, stop: threading.Event, model: str = "", level: str = "") -> Reply:
-        rules_file = folder.parent / "claude-rules.txt"
+    def ask(self, rules: str, conversation: str, folder: Path, stop: threading.Event, model: str = "", level: str = "", picture: bytes | None = None) -> Reply:
+        """picture: a JPEG to look at with the words (photo.py)."""
+        rules_file = folder.parent / ("claude-rules.txt" if picture is None else "claude-photo-rules.txt")
         rules_file.write_text(rules, encoding="utf-8")
         checked: list[bool] = []
         result: dict[str, Any] = {}
@@ -321,7 +323,12 @@ class ClaudeSeat:
             elif kind == "result":
                 result.update(event)
 
-        run_events(_with_choice(self.command(find_program("claude") or "claude", rules_file), model, level), conversation, folder, stop, on_event, DEEP_SECONDS.get(level, ANSWER_SECONDS))
+        command = self.command(find_program("claude") or "claude", rules_file)
+        if picture is not None:
+            command += ["--input-format", "stream-json"]
+            source = {"type": "base64", "media_type": "image/jpeg", "data": base64.b64encode(picture).decode("ascii")}
+            conversation = json.dumps({"type": "user", "message": {"role": "user", "content": [{"type": "image", "source": source}, {"type": "text", "text": conversation}]}}) + "\n"
+        run_events(_with_choice(command, model, level), conversation, folder, stop, on_event, DEEP_SECONDS.get(level, ANSWER_SECONDS))
         if not checked or not result:
             raise RoomError("Claude gave no answer. Update Claude Code, or check that it is signed in.")
         if result.get("is_error"):

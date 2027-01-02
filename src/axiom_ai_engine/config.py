@@ -92,6 +92,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # In the panel beside OSAP (panel.py): let Sam go to a place and put public layers on or off.
     # Off by default. The program lets her do it only in its sandbox, never on the real map.
     "osap_map": False,
+    # Suggest where a photo was taken (photo.py), for OSAP's own photo tool to measure. Off by
+    # default. Her own model then starts with its vision file, when there is one beside it.
+    "photo_places": False,
     # The owner's own model for the owner's own chats on this computer (a second model from the
     # library, such as one with fewer refusals). Off by default. Never used in kids' safe mode,
     # private or recording chats, from the phone page, or for other people: those keep the usual
@@ -299,6 +302,8 @@ def validate_settings(value: dict[str, Any]) -> dict[str, Any]:
         raise SettingsError("web_lookup must be true or false.")
     if not isinstance(result["osap_map"], bool):
         raise SettingsError("osap_map must be true or false.")
+    if not isinstance(result["photo_places"], bool):
+        raise SettingsError("photo_places must be true or false.")
     runtime = str(result.get("avatar_face_runtime") or "").strip().strip('"')
     if len(runtime) > 1024 or "\x00" in runtime:
         raise SettingsError("avatar_face_runtime is not a valid path.")
