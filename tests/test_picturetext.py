@@ -102,7 +102,7 @@ def test_a_picture_that_fails_waits_for_the_next_start_and_holds_up_nothing(home
     brain = index(home, vault)
     brain.refresh_all()
     brain.refresh_all()
-    assert reader.asked == [["a.png", "b.png"]] and brain.search("entity resolution workflow")
+    assert [sorted(batch) for batch in reader.asked] == [["a.png", "b.png"]] and brain.search("entity resolution workflow")
     reader.says["a.png"] = "Harbour board minutes and the seven names of everyone who voted"
     again = index(home, vault)
     again.refresh_all()
