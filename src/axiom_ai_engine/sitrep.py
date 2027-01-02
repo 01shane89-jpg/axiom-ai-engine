@@ -20,7 +20,7 @@ import shutil
 import subprocess
 import tempfile
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from difflib import SequenceMatcher
 from functools import lru_cache
 from pathlib import Path
@@ -41,7 +41,13 @@ LISTS: dict[str, tuple[int, dict[str, int]]] = {
 }
 PLAIN_LISTS = {"about": (6, 40), "other_places": (24, 60), "observations": (10, 400), "not_known": (10, 400)}
 NAMED_TWICE = re.compile(r"[\s:·,-]*\b(?:weekly|daily|event|24[\s-]?hour)?\s*(?:sit[\s-]?rep|situation report)\s*$", re.I)  # the page adds it itself
-ASKED = re.compile(r"\bsit[\s-]?reps?\b|\bsituation(?:al)? reports?\b", re.I)
+_NAME = r"(?:sit[\s-]?reps?|situation(?:al)? reports?)"
+_SITREP = re.compile(rf"\b{_NAME}\b", re.I)
+_MAKE = re.compile(rf"\b(?:make|making|write|writing|create|build|produce|draft|prepare|generate|compile|do|give|get|need|want|like|turn|put|update|change|redo|finish|format|lay)\b(?P<between>[^.?!;]{{0,120}}?)\b{_NAME}\b", re.I)
+# "write an email about the sitrep", "I need you to read this sitrep", "how do I write a sitrep"
+_ELSE = re.compile(r"\b(?:about|from|read|reading|check|review|proofread|summari[sz]e|summary|translate|explain|send|find|open|email|question|know|mean|means|understand|title|headline)\b", re.I)
+_QUESTION = re.compile(r"^\W*(?:what|why|when|who|which|where|how|is|are|was|were|does|do (?:you|i|we|they)|did|has|have|explain|define|tell me)\b|\bhow (?:to|do|does|you|i|we)\b", re.I)
+_TEXT_ONLY = re.compile(r"\b(?:one|two|three|a few|few|single|short)[\s-](?:lines?|sentences?|words?)\b|\b(?:text only|only text|just (?:the )?text|plain text|in the chat|as text|no (?:pdf|map|page))\b|\b(?:don['\u2019]?t|do not|never) (?:make|write|create|build|do)\b", re.I)
 URL = re.compile(r"https?://[^\s\"<>]+")
 # A report may be read months later: the date or the time, never "today". Quoted words are the speaker's own.
 TIME_WORDS = re.compile(r"\b(?:(?:about|just|right|as of|until|by) now|currently|at the moment|at present|today|tonight|yesterday|tomorrow|overnight|recently|(?:last|this|next|past) (?:night|morning|afternoon|evening|week|weekend|month|year)|(?:minutes?|hours?|days?|weeks?|months?) ago)\b", re.I)
@@ -51,6 +57,18 @@ OUTLETS = re.compile(r"\b(?:t[üu]rkiye|usa|russia|india|arab|egypt) today\b", r
 
 class SitrepError(ValueError):
     pass
+
+
+def asked_for(said: str) -> bool:
+    """The person asked for a SITREP to be made, in one of their sentences. Naming one isn't enough."""
+    for sentence in re.split(r"(?<=[.?!])\s+|\n+", said):
+        if not _SITREP.search(sentence) or _QUESTION.search(sentence) or _TEXT_ONLY.search(sentence):
+            continue
+        if any(not _ELSE.search(found["between"]) for found in _MAKE.finditer(sentence)):
+            return True
+        if len(sentence.split()) <= 8 and re.search(rf"^\W*(?:(?:a|an|weekly|daily|event|24[\s-]?h(?:ou)?r|new)\s+)*{_NAME}\b(?=\s*(?:$|[,:!.]|please|on|for|about))|\b{_NAME}\W*(?:please\W*)?$", sentence, re.I) and not _ELSE.search(sentence.split("sit")[0]):
+            return True  # "Sudan sitrep please"
+    return False
 
 
 # ---- checking what the model wrote ---------------------------------------------------
@@ -131,6 +149,44 @@ def _position(value: Any, place: str) -> list[float]:
     return [lat, lon]
 
 
+# What makes an item the same one when it is sent again with other details.
+SAME = {"places": ("place",), "numbers": ("means",), "claims": ("claim", "who"), "events": ("place", "text"), "timeline": ("what",)}
+
+
+def _when(text: str) -> tuple[str, ...]:
+    """(day and month, clock times), so that '1 Jan' and '1 January 2027' are the same day."""
+    text = text.casefold()
+    if iso := re.search(r"\b\d{4}-(\d\d)-(\d\d)\b", text):
+        day = f"{int(iso[2])} {'jan feb mar apr may jun jul aug sep oct nov dec'.split()[int(iso[1]) - 1]}" if 1 <= int(iso[1]) <= 12 else text
+    elif found := re.search(r"\b(\d{1,2}) ([a-z]{3})|\b([a-z]{3})[a-z]* (\d{1,2})\b", text):
+        day = f"{int(found[1] or found[4])} {found[2] or found[3]}"
+    else:
+        day = text
+    return (day, *re.findall(r"\b\d{2}:?\d{2}z\b", text))
+
+
+def _same(key: str, one: dict[str, Any], two: dict[str, Any]) -> bool:
+    if key == "timeline" and _when(one.get("when", "")) != _when(two.get("when", "")):
+        return False
+    a, b = (" ".join(re.findall(r"\w+", " ".join(item.get(part, "") for part in SAME[key]).casefold())) for item in (one, two))
+    if a == b:
+        return True
+    # The same sentence with a word changed is the same event; another figure is another event.
+    return key in ("events", "timeline") and re.findall(r"\d+", a) == re.findall(r"\d+", b) and min(len(a), len(b)) > 30 and SequenceMatcher(None, a, b, autojunk=False).ratio() >= 0.92
+
+
+def _once(key: str, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Each item once, where it first stood, with its newest details."""
+    out: list[dict[str, Any]] = []
+    for item in items:
+        at = next((at for at, one in enumerate(out) if _same(key, one, item)), None)
+        if at is None:
+            out.append(item)
+        else:
+            out[at] = {**item, **({"new": True} if item.get("new") or out[at].get("new") else {})}
+    return out
+
+
 def merged(old: dict[str, Any], new: dict[str, Any], add: bool) -> dict[str, Any]:
     """Parts that are given replace the old ones; with add, lists grow instead. The same item twice is one."""
     out = dict(old)
@@ -140,6 +196,54 @@ def merged(old: dict[str, Any], new: dict[str, Any], add: bool) -> dict[str, Any
         elif value not in (None, "", []):
             out[key] = value
     return out
+
+
+def without_repeats(report: dict[str, Any]) -> None:
+    for key in SAME:
+        if key in report:
+            report[key] = _once(key, report[key])
+
+
+# Hours from UTC. Some letters stand for more than one zone; then the clock she wrote has to settle it.
+ZONES: dict[str, tuple[float, ...]] = {
+    "UTC": (0,), "GMT": (0,), "WET": (0,), "WEST": (1,), "CET": (1,), "CEST": (2,), "EET": (2,), "EEST": (3,), "MSK": (3,), "TRT": (3,), "WAT": (1,), "CAT": (2,), "SAST": (2,), "EAT": (3,),
+    "IDT": (3,), "IRST": (3.5,), "GST": (4,), "AFT": (4.5,), "PKT": (5,), "NPT": (5.75,), "MMT": (6.5,), "ICT": (7,), "WIB": (7,), "WITA": (8,), "WIT": (9,), "HKT": (8,), "PHT": (8,), "SGT": (8,), "MYT": (8,),
+    "JST": (9,), "KST": (9,), "ChST": (10,), "AEST": (10,), "AEDT": (11,), "ACST": (9.5,), "AWST": (8,), "NZST": (12,), "NZDT": (13,), "EST": (-5,), "EDT": (-4,), "CDT": (-5,), "MST": (-7,), "MDT": (-6,), "PST": (-8,), "PDT": (-7,),
+    "AKST": (-9,), "AKDT": (-8,), "HST": (-10,), "BRT": (-3,), "ART": (-3,), "COT": (-5,), "VET": (-4,), "IST": (5.5, 2, 1), "CST": (-6, 8, -5), "AST": (3, -4), "BST": (1, 6),
+}
+_ZONE = re.compile(r"(?:(?P<clock>\b\d{1,2}:?\d{2})\s*(?:hrs?\s*)?\(?)?(?P<zone>\b(?:UTC|GMT)\s?[+\u2212-]\s?\d{1,2}(?::?\d{2})?\b|\b(?:" + "|".join(ZONES) + r")\b)")
+
+
+def real_local_time(report: dict[str, Any]) -> list[str]:
+    """The local time is worked out from the report's own time. She names the zone; her clock isn't used."""
+    text = report.get("local_time")
+    try:
+        at = datetime.strptime(report["time"], "%d%H%MZ %b %y")
+    except ValueError:
+        return []  # problems() asks for a proper time first
+    if not text:
+        return []
+    shown: dict[float, str] = {}
+    for found in _ZONE.finditer(text):
+        name = re.sub(r"\s", "", found["zone"]).replace("\u2212", "-")
+        if offset := re.fullmatch(r"(?:UTC|GMT)([+-])(\d{1,2}):?(\d{2})?", name):
+            hours = (int(offset[2]) + int(offset[3] or 0) / 60) * (-1 if offset[1] == "-" else 1)
+            fits = [hours] if -12 <= hours <= 14 else []
+        else:
+            fits = list(ZONES[name])
+            if len(fits) > 1:
+                clock = (found["clock"] or "").replace(":", "").zfill(4)
+                fits = [hours for hours in fits if f"{at + timedelta(hours=hours):%H%M}" == clock]
+        if fits and fits[0] not in shown:
+            shown[fits[0]] = f"{at + timedelta(hours=fits[0]):%Y-%m-%d %H:%M} {name}"
+    right = " · ".join(shown.values())
+    if right == text:
+        return []
+    if right:
+        report["local_time"] = right
+        return [f"local_time is now {right}, worked out from the report's time."]
+    del report["local_time"]
+    return [f"local_time '{text}' is taken out: I can't tell which zone it is. Give it like UTC+3 or EAT."]
 
 
 def placed(report: dict[str, Any]) -> dict[str, Any]:
@@ -463,7 +567,7 @@ SITREP_SPEC: dict[str, Any] = {
         "type": {"type": "string", "enum": list(TYPES)},
         "time": {"type": "string", "description": "Time of the report in UTC, like 2027-01-01T23:45Z."},
         "period": {"type": "string", "description": "From when to when it covers."},
-        "local_time": _TEXT,
+        "local_time": {"type": "string", "description": "Only the zone there, like EAT or UTC+3. The clock time is worked out for you."},
         "bottom_line": {"type": "string", "description": "Two to five sentences: what happened, who says so, what is not confirmed."},
         "about": {"type": "array", "items": _TEXT, "description": "The countries it is about."},
         "sources": _items("Every page you used. The first is number 1.", {"name": {"type": "string", "description": "Outlet, like 'AP 2215Z'."}, "url": _TEXT}, ["name", "url"]),

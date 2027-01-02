@@ -41,7 +41,7 @@ from typing import Any, Callable
 from .fileio import atomic_write_json, read_text_shared
 from .folders import _near_miss, _repair_copy
 from .safety import envelope_lines
-from .sitrep import ASKED, NAMED_TWICE, SITREP_SPEC, SitrepError, clean, file_name, make_pdf, merged, print_html, real_links, real_positions, report_back, view_html
+from .sitrep import NAMED_TWICE, SITREP_SPEC, SitrepError, asked_for, clean, file_name, make_pdf, merged, print_html, real_links, real_local_time, real_positions, report_back, view_html, without_repeats
 from .store import TRASH_DAYS
 
 KINDS = ("page", "document", "chart")  # and "sitrep", which only make_sitrep makes (sitrep.py)
@@ -750,7 +750,7 @@ class ChatArtifacts:
 
     def begin(self, said: str, read: Callable[[], str]) -> None:
         """said: the person's own words in this chat. read: everything that came from outside the model here."""
-        self.sitrep = bool(ASKED.search(said)) or any(item["kind"] == "sitrep" for item in self.store.list(self.chat))
+        self.sitrep = asked_for(said) or any(item["kind"] == "sitrep" for item in self.store.list(self.chat))
         self.read = read
 
     def tools(self) -> tuple[str, ...]:
@@ -768,7 +768,8 @@ class ChatArtifacts:
                 given = {key: tidy[key] for key in given if key in tidy}
                 given = merged(json.loads(self.store.get(self.chat, old["id"])[1]["content"]), given, args.get("add") is True)
             report = clean(given)
-            fixed = real_links(report, read) + real_positions(report, read) if read is not None else []
+            without_repeats(report)
+            fixed = real_local_time(report) + (real_links(report, read) + real_positions(report, read) if read is not None else [])
             about = self.store.make(self.chat, title, "sitrep", report, self.turn)
             back = report_back(about["title"], report, read)
         except SitrepError as error:

@@ -9,7 +9,7 @@ import pytest
 from axiom_ai_engine import artifacts, sitrep
 from axiom_ai_engine.agents import Run, run_turn
 from axiom_ai_engine.artifacts import ArtifactError, ArtifactStore, ChatArtifacts, artifacts_note, file_for
-from axiom_ai_engine.sitrep import SitrepError, clean, dtg, find_browser, make_pdf, placed, print_html, problems, report_back, view_html
+from axiom_ai_engine.sitrep import SitrepError, asked_for, clean, dtg, find_browser, make_pdf, placed, print_html, problems, report_back, view_html
 from axiom_ai_engine.sitrep_map import _map_data, draw, find_country, find_place, mgrs
 from conftest import ScriptedClient, answer, make_team, tool_call
 from test_server import app, request  # noqa: F401  (fixture)
@@ -198,9 +198,59 @@ def test_parts_add_up_and_the_same_part_twice_is_one(store, no_browser):
     assert json.loads(store.get(CHAT, "a1")[1]["content"])["time"] == "012345Z JAN 27"
 
 
+def test_a_timeline_sent_again_with_new_marks_is_not_listed_twice(store, no_browser):
+    """Seen on the ROG, 2 Jan 2027: all six events twice, the second ones marked NEW."""
+    events = [{"when": "1 Jan", "what": "Strikes reported near Mashhad by state media.", "sources": [1]}, {"when": "2 Jan", "what": "Strikes.", "sources": [1]}, {"when": "3 Jan", "what": "Strikes.", "sources": [1]}]
+    call(store, title="Iran", **REPORT, timeline=events)
+    again = [{**events[0], "when": "1 January 2027", "what": "Strikes were reported near Mashhad by state media.", "new": True}, *({**item, "new": True} for item in events[1:])]
+    call(store, title="Iran", add=True, timeline=again)
+    kept = json.loads(store.get(CHAT, "a1")[1]["content"])["timeline"]
+    assert [item["what"] for item in kept] == [item["what"] for item in again] and all(item["new"] for item in kept)
+    call(store, title="Iran", timeline=events + again)  # both in one list
+    assert len(json.loads(store.get(CHAT, "a1")[1]["content"])["timeline"]) == 3
+    call(store, title="Iran", add=True, timeline=[{"when": "1 Jan", "what": "State media said 3 were killed in Mashhad city.", "sources": [1]}, {"when": "1 Jan", "what": "State media said 9 were killed in Mashhad city.", "sources": [1]}])
+    assert len(json.loads(store.get(CHAT, "a1")[1]["content"])["timeline"]) == 5  # another figure is another event
+
+
+@pytest.mark.parametrize("time, said, shown", [
+    ("2027-01-02T00:00Z", "00:00 CET", "2027-01-02 01:00 CET"), ("2027-01-02T00:00Z", "2 Jan 08:00 CET", "2027-01-02 01:00 CET"),
+    ("2026-12-29T05:00Z", "2026-12-29 12:00 EAT", "2026-12-29 08:00 EAT"), ("2027-01-01T23:45Z", "Tehran, IRST; Tokyo, JST", "2027-01-02 03:15 IRST · 2027-01-02 08:45 JST"),
+    ("2027-01-01T23:45Z", "EAT (UTC+3)", "2027-01-02 02:45 EAT"), ("2027-01-01T02:00Z", "UTC-5", "2026-12-31 21:00 UTC-5"), ("2027-01-01T02:00Z", "07:30 IST", "2027-01-01 07:30 IST"),
+    ("2027-01-01T02:00Z", "09:00 IST", None), ("2027-01-01T02:00Z", "05:00 in Khartoum", None),
+])
+def test_the_local_time_is_worked_out_not_taken_from_her(store, no_browser, time, said, shown):
+    back = call(store, title="Iran", **{**REPORT, "time": time, "local_time": said})[0]
+    assert json.loads(store.get(CHAT, "a1")[1]["content"]).get("local_time") == shown
+    assert shown == said or said == "07:30 IST" or "local_time" in back["fixed"][0]
+
+
+def test_the_local_time_follows_when_the_report_time_changes(store, no_browser):
+    call(store, title="Iran", **{**REPORT, "local_time": "IRST"})
+    call(store, title="Iran", time="2027-01-02T12:00Z")
+    assert json.loads(store.get(CHAT, "a1")[1]["content"])["local_time"] == "2027-01-02 15:30 IRST"
+
+
+@pytest.mark.parametrize("said", [
+    "Make a sitrep on Sudan", "Write a SITREP on the strikes with a map", "Can you write me a situation report on Iran?", "I need a situation report", "Turn this into a sitrep", "Could you put this in a sitrep for me",
+    "Sudan sitrep please", "Weekly SITREP on Ukraine", "sitrep", "Read these three articles and make a sitrep from them.", "Update the sitrep with the El Obeid strike", "Here are the sources.\nDo a sit-rep for the week.",
+    "I'd like a 24 hour sitrep on Gaza", "What happened in Sudan? Write a sitrep on it.", "Give me a sitrep",
+])
+def test_an_ask_for_a_sitrep(said):
+    assert asked_for(said)
+
+
+@pytest.mark.parametrize("said", [
+    "What is a SITREP?", "How do I write a sitrep?", "Explain how to write a good situation report", "Give me a one-line sitrep on my day", "Write a short email about the sitrep to the team", "Summarize this sitrep",
+    "I need you to proofread this sitrep", "What does the sitrep say about Gedaref?", "Did you write the sitrep?", "The UN situation report says 40 were killed.", "Write a sitrep in two sentences, text only",
+    "Don't make a sitrep, just answer", "Who reads situation reports?", "Let's sit, reply later", "Is this sitrep any good?",
+])
+def test_naming_a_sitrep_is_not_asking_for_one(said):
+    assert not asked_for(said)
+
+
 def test_she_is_told_to_stop_polishing_after_three_tries(store, no_browser):
     chat = ChatArtifacts(store, CHAT)
-    chat.begin("sitrep", lambda: AP)
+    chat.begin("Make a sitrep", lambda: AP)
     said = [chat.call("make_sitrep", {"title": "Iran", "bottom_line": f"Words {at}."}, 9000)[0]["shown"] for at in range(3)]
     assert "only the parts that change" in said[1] and "Don't call it again" in said[2] and "unchecked draft" in said[2]
 
