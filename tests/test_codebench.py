@@ -80,6 +80,8 @@ def test_a_real_fix_passes_and_unsafe_commands_are_refused(tmp_path, repo):
     assert record["commands_refused"] == 1  # rm -rf was refused
     assert record["failed_steps"] == []  # nothing failed (a refused command is an answer, not a failure)
     assert isinstance(record["prompt_tokens"], list) and record["overflow_retries"] == 0
+    assert [step.get("path") for step in record["trail"] if step["tool"] == "edit_file"] == ["lib.mjs"]
+    assert [step.get("command") for step in record["trail"] if step["tool"] == "run_command"] == ["rm -rf ."]
     assert subprocess.run(["git", "-C", str(path), "worktree", "list"], capture_output=True, text=True).stdout.count("\n") == 1
 
 
