@@ -62,7 +62,7 @@ def test_streamed_text_arrives_in_pieces(model_server):
     pieces: list[str] = []
     reply = ChatClient(model_server).chat([{"role": "user", "content": "hi"}], on_text=pieces.append)
     assert pieces == ["Hello. ", "It is sunny."]
-    assert reply == {"content": "Hello. It is sunny.", "tool_calls": [], "usage": {"completion_tokens": 6}, "timings": {}}
+    assert reply == {"content": "Hello. It is sunny.", "tool_calls": [], "usage": {"completion_tokens": 6}, "timings": {}, "cut_off": False}
     assert StreamingModel.seen[0]["stream"] is True
 
 
