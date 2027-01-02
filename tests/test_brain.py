@@ -147,6 +147,12 @@ def test_context_note_stays_small():
     assert context_note([]) == ""
 
 
+def test_context_note_asks_for_the_file_behind_any_figure():
+    # A caption ask pulled in a note's figures and used them unnamed; the note says name it or leave it out.
+    note = context_note([{"folder": "vault", "path": "corrections.md", "lines": "1-3", "text": "1.7 million travellers"}])
+    assert "needs its file named" in note and "leave it out" in note
+
+
 def test_the_engines_own_data_folder_is_never_indexed(tmp_path):
     outer = tmp_path / "outer"
     home = outer / "data"

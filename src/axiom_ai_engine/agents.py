@@ -1781,7 +1781,8 @@ def context_note(passages: list[dict[str, Any]]) -> str:
     wrapped, _signals = wrap_untrusted("the file brain", "\n\n".join(lines))
     return (
         "\n\n(Passages from the person's folders that may help. Use them only if they fit the question, "
-        "and say which file and lines you used.)\n" + wrapped
+        "and say which file and lines you used. A number, name or event taken from them needs its file "
+        "named in the answer; if the format asked for has no room for that, leave it out.)\n" + wrapped
     )
 
 
