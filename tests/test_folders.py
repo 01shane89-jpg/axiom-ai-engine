@@ -286,3 +286,49 @@ def test_a_missed_item_points_at_the_line_with_the_same_id(parts, workspace):
     with pytest.raises(FolderError) as caught:
         files.edit_file(grant.id, "fill.json", '  {"id": "S20", "text": "SunStar reported NPA leaders killed in Abra."},', "")
     assert "closest line is 3" in str(caught.value)
+
+
+def test_search_reaches_code_before_a_big_data_folder(parts, workspace, monkeypatch):
+    # a code folder whose data/ alone used to fill the file limit, so the code was never searched
+    registry, files, *_ = parts
+    monkeypatch.setattr("axiom_ai_engine.folders.MAX_FOLDER_SEARCH_FILES", 50)
+    data = workspace / "data"
+    data.mkdir()
+    for i in range(200):
+        (data / f"row{i:03}.json").write_text('{"n": 1}', encoding="utf-8")
+    (workspace / "tools").mkdir()
+    (workspace / "tools" / "lib.mjs").write_text("export function termMissing(a, b) {}\n", encoding="utf-8")
+    grant = registry.add(str(workspace), "read")
+    result = files.search_files(grant.id, "termMissing")
+    assert [match["path"] for match in result["matches"]] == ["tools/lib.mjs"]
+    assert result["truncated"] is True and "data" in result["note"]
+
+
+def test_a_search_that_stops_on_time_says_what_it_did_not_reach(parts, workspace, monkeypatch):
+    registry, files, *_ = parts
+    monkeypatch.setattr("axiom_ai_engine.folders.FOLDER_SEARCH_SECONDS", -1)
+    (workspace / "docs").mkdir()
+    (workspace / "docs" / "guide.md").write_text("needle", encoding="utf-8")
+    grant = registry.add(str(workspace), "read")
+    result = files.search_files(grant.id, "needle")
+    assert result["truncated"] is True and result["matches"] == []
+    assert "docs" in result["note"] and "path" in result["note"]
+
+
+def test_a_search_still_finds_matches_inside_bulky_folders(parts, workspace):
+    registry, files, *_ = parts
+    (workspace / "docs").mkdir()
+    (workspace / "docs" / "guide.md").write_text("needle here", encoding="utf-8")
+    grant = registry.add(str(workspace), "read")
+    result = files.search_files(grant.id, "needle")
+    assert [match["path"] for match in result["matches"]] == ["docs/guide.md"] and result["truncated"] is False
+
+
+def test_one_file_full_of_hits_does_not_hide_the_others(parts, workspace):
+    registry, files, *_ = parts
+    (workspace / "a_test.mjs").write_text("termMissing()\n" * 100, encoding="utf-8")
+    (workspace / "z_lib.mjs").write_text("export function termMissing() {}\n", encoding="utf-8")
+    grant = registry.add(str(workspace), "read")
+    result = files.search_files(grant.id, "termMissing")
+    assert "z_lib.mjs" in {match["path"] for match in result["matches"]}
+    assert result["more_matches_in"] == {"a_test.mjs": 95}
