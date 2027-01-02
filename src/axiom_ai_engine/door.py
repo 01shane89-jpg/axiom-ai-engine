@@ -207,12 +207,15 @@ class OwnerDesk:
 
     def _room_page(self, room: dict[str, Any], after: int = 0) -> dict[str, Any]:
         """Only what is new since the phone last looked, and what is shared by name and size: the
-        whole of it can be long, and the phone asks again every few seconds."""
+        whole of it can be long, and the phone asks again every few seconds. Whether they are still
+        answering is read before the room itself: the other way round, an answer that lands in
+        between is missing from a page that says all is quiet, and the phone stops asking."""
+        seats = self._room_seats(self.services.room.status())
+        room = self.services.room.get(room["id"])
         view = self.services.room.view(room)
         return {"id": room["id"], "title": room["title"], "count": len(room["messages"]),
                 "messages": [{key: message[key] for key in MESSAGE_KEYS if key in message} for message in room["messages"][max(0, after):]],
-                "shared": [{"name": item["name"], "chars": len(item["text"]), "sam_reads": item["sam_reads"]} for item in view["shared"]],
-                **self._room_seats(self.services.room.status())}
+                "shared": [{"name": item["name"], "chars": len(item["text"]), "sam_reads": item["sam_reads"]} for item in view["shared"]], **seats}
 
     def rooms(self) -> dict[str, Any]:
         room = self._room()
