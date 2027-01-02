@@ -134,6 +134,11 @@ never over another file.
 - Charts and documents are the safe choice: for a chart the model only gives the numbers, and the app draws it.
   A small model writes pages without trying them, so try each button. In a trial with the 9B model a one-job page
   worked, and a week planner with many features mostly did not. Ask for one thing at a time.
+- **SITREPs:** ask for one ("make a SITREP on the Sudan war from these reports") and the assistant gives the words and the
+  sources; the app finds the towns, draws the map with lettered boxes, works out MGRS, and lays it out on one page, with
+  the timeline on a second. **Save PDF** prints it with the Edge or Chrome already on the computer, with the internet off
+  for it. Every page says it is an unchecked draft until you tick that you checked it, and an event without a source says
+  NO SOURCE. Nothing is published. Not in it yet: satellite heat on the map, and pictures.
 - None of this in kids' safe mode, for members on their own devices, or for the helpers.
 
 ## Add files to a chat

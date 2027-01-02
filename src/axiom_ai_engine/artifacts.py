@@ -41,16 +41,17 @@ from typing import Any, Callable
 from .fileio import atomic_write_json, read_text_shared
 from .folders import _near_miss, _repair_copy
 from .safety import envelope_lines
+from .sitrep import ASKED, SITREP_SPEC, SitrepError, clean, file_name, make_pdf, merged, print_html, report_back, view_html
 from .store import TRASH_DAYS
 
-KINDS = ("page", "document", "chart")
+KINDS = ("page", "document", "chart")  # and "sitrep", which only make_sitrep makes (sitrep.py)
 MAX_CHARS = 300_000
 MAX_VERSIONS = 50
 MAX_PER_CHAT = 100
 MAX_TITLE = 80
 MAX_SERIES = 6
 MAX_POINTS = 60
-SUFFIX = {"page": ".html", "document": ".md", "chart": ".html"}
+SUFFIX = {"page": ".html", "document": ".md", "chart": ".html", "sitrep": ".json"}
 _CHAT = re.compile(r"^c[0-9a-f]{12}$")
 _ID = re.compile(r"^a[1-9][0-9]{0,2}$")
 
@@ -142,6 +143,11 @@ def clean_chart(raw: Any) -> dict[str, Any]:
 def _checked(kind: str, content: Any) -> str:
     if kind == "chart":
         return json.dumps(clean_chart(content), ensure_ascii=False, indent=1)
+    if kind == "sitrep":
+        try:
+            return json.dumps(clean(content), ensure_ascii=False, indent=1)
+        except SitrepError as error:
+            raise ArtifactError(str(error)) from None
     text = str(content or "").replace("\r\n", "\n")
     if kind == "page":
         fenced = re.fullmatch(r"\s*```[a-zA-Z]*\n(.*?)\n?```\s*", text, re.S)  # small models wrap a page in a code block
@@ -246,7 +252,7 @@ class ArtifactStore:
 
     def make(self, chat: str, title: Any, kind: Any, content: Any, turn: str = "") -> dict[str, Any]:
         kind = str(kind or "page").lower()
-        if kind not in KINDS:
+        if kind not in KINDS and kind != "sitrep":
             raise ArtifactError("kind is page, document or chart.")
         title, content = _title(title), _checked(kind, content)
         with self._lock:
@@ -315,7 +321,7 @@ def artifacts_note(items: list[dict[str, Any]]) -> str:
     if not items:
         return ""
     lines = [f"{item['id']} '{item['title']}' ({item['kind']}, version {item['version']}, {item['chars']} characters)" for item in items[:5]]
-    return "\n\n(Artifacts beside this chat, newest first: " + "; ".join(lines) + ". If the person asks to change one, use change_artifact with its id.)"
+    return "\n\n(Artifacts beside this chat, newest first: " + "; ".join(lines) + ". If the person asks to change one, use change_artifact with its id; a sitrep: make_sitrep with its title.)"
 
 
 # ---- drawing them -----------------------------------------------------------------------
@@ -608,15 +614,24 @@ def render(about: dict[str, Any], content: str, theme: str = "light") -> str:
         return page_html(content)
     if about["kind"] == "chart":
         return chart_html(about["title"], clean_chart(content), theme)
+    if about["kind"] == "sitrep":
+        return view_html(about["title"], content)
     return _shell(about["title"], f"<main>{document_html(content)}</main>", theme, DOCUMENT_CSS)
 
 
-def file_for(about: dict[str, Any], content: str) -> tuple[str, str]:
-    """(file name, text) for saving into one of the person's folders. A saved page opens in
+def file_for(about: dict[str, Any], content: str, checked: bool = False) -> tuple[str, str | bytes]:
+    """(file name, what goes in it) for saving into one of the person's folders. A saved page opens in
     an ordinary browser, outside the frame, so it carries the no-network rules itself."""
     name = " ".join(re.sub(r'[\\/:*?"<>|\x00-\x1f]', " ", about["title"]).split()).strip(" .") or "Artifact"
     if about["kind"] == "document":
         return name + ".md", content
+    if about["kind"] == "sitrep":
+        # checked: the person says they read it; otherwise every page says it is a draft.
+        name = file_name(about["title"], clean(content))
+        try:
+            return name + ".pdf", make_pdf(about["title"], content, checked=checked)[0]
+        except SitrepError:  # no browser to print with: the same sheet as a page, which any browser prints
+            return name + ".html", print_html(about["title"], content, checked=checked)
     page = render(about, content)
     return name + ".html", page.replace("<!doctype html>", f'<!doctype html><meta http-equiv="Content-Security-Policy" content="{NO_NETWORK}">', 1)
 
@@ -688,9 +703,11 @@ class ArtifactServer:
 
 # ---- the lead's tools ------------------------------------------------------------------------
 ARTIFACT_TOOLS = ("make_artifact", "change_artifact", "read_artifact")
-ARTIFACT_WRITES = {"make_artifact", "change_artifact"}
+SITREP_TOOL = "make_sitrep"  # only offered in a chat where the person asked for one
+ARTIFACT_WRITES = {"make_artifact", "change_artifact", SITREP_TOOL}
 _WHICH = {"type": "string", "description": "Its id, like a1. Empty: the one changed last."}
 ARTIFACT_SPECS: dict[str, dict[str, Any]] = {
+    SITREP_TOOL: SITREP_SPEC,
     "make_artifact": {
         "description": (
             "Show the person a finished thing beside the chat: a page (a small tool, form, game, diagram or layout), a document, or a chart. "
@@ -727,6 +744,36 @@ class ChatArtifacts:
         self.store = store
         self.chat = chat
         self.turn = secrets.token_hex(8)
+        self.sitrep = False
+        self.was_read: Callable[[str], bool] | None = None
+
+    def begin(self, said: str, was_read: Callable[[str], bool]) -> None:
+        """said: the person's own words in this chat. was_read: is this address in what was read here?"""
+        self.sitrep = bool(ASKED.search(said)) or any(item["kind"] == "sitrep" for item in self.store.list(self.chat))
+        self.was_read = was_read
+
+    def tools(self) -> tuple[str, ...]:
+        return (*ARTIFACT_TOOLS, SITREP_TOOL) if self.sitrep else ARTIFACT_TOOLS
+
+    def _sitrep(self, args: dict[str, Any]) -> tuple[dict[str, Any], str, dict[str, Any]]:
+        title = _title(args.get("title"))
+        old = next((item for item in self.store.list(self.chat) if item["kind"] == "sitrep" and item["title"].casefold() == title.casefold()), None)
+        given = {key: value for key, value in args.items() if key not in ("title", "add")}
+        try:
+            if old:
+                # Tidied first, so that the same item sent twice with add is seen to be the same.
+                tidy = clean({"type": "event", **given})
+                given = {key: tidy[key] for key in given if key in tidy}
+                given = merged(json.loads(self.store.get(self.chat, old["id"])[1]["content"]), given, args.get("add") is True)
+            about = self.store.make(self.chat, title, "sitrep", given, self.turn)
+            report = clean(self.store.get(self.chat, about["id"])[1]["content"])
+            back = report_back(about["title"], report, self.was_read)
+        except SitrepError as error:
+            raise ArtifactError(str(error)) from None
+        answer = {"id": about["id"], "version": about["version"], **back}
+        answer["shown"] = ("Fix what is under fix with make_sitrep and the same title: a list you give replaces the old one. What you can't fix, tell the person. " if "fix" in back else "") + (
+            "The SITREP is beside the chat. Say in a sentence or two what it covers, that it is an unchecked draft, and that Save makes the PDF. Do not repeat its content.")
+        return answer, f"{'Changed' if old else 'Made'} the SITREP “{about['title']}”" + (f" (version {about['version']})" if about["version"] > 1 else ""), {"id": about["id"], "title": about["title"], "artifact_kind": "sitrep", "version": about["version"]}
 
     def call(self, name: str, args: dict[str, Any], read_limit: int) -> tuple[dict[str, Any], str, dict[str, Any] | None]:
         """(answer for the model, line for the person, what to show beside the chat)."""
@@ -743,6 +790,8 @@ class ChatArtifacts:
             if len(text) > read_limit:
                 answer["more"] = f"Cut here. Read on with start_line {start + text[:read_limit].count(chr(10))}."
             return answer, f"Read the artifact “{item['title']}”", None
+        if name == SITREP_TOOL:
+            return self._sitrep(args)
         note = ""
         if name == "make_artifact":
             kind = str(args.get("kind") or ("chart" if args.get("chart") else "page")).lower()
@@ -754,6 +803,8 @@ class ChatArtifacts:
         answer = {"id": about["id"], "version": number, "shown": "It is beside the chat now. Say in a sentence what it is, and that you have not tried it out if it is a page with buttons; do not repeat its content."}
         if note:
             answer["note"] = note
+        if about["kind"] == "sitrep":
+            return {**answer, **report_back(about["title"], clean(self.store.get(self.chat, about["id"])[1]["content"]), self.was_read)}, f"Changed the SITREP “{about['title']}” (version {number})", {"id": about["id"], "title": about["title"], "artifact_kind": "sitrep", "version": number}
         if about["kind"] == "page":
             source = self.store.get(self.chat, about["id"])[1]["content"]
             if re.search(r"\b(?:localStorage|sessionStorage|indexedDB)\b", source):

@@ -33,7 +33,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable
 from uuid import uuid4
 
-from .artifacts import ARTIFACT_SPECS, ARTIFACT_TOOLS, ARTIFACT_WRITES, ArtifactError, ChatArtifacts
+from .artifacts import ARTIFACT_SPECS, ARTIFACT_WRITES, SITREP_TOOL, ArtifactError, ChatArtifacts
 from .mathtext import CalcError, calculate, plain_maths
 from .audit import AuditLog
 from .brain import FileIndex
@@ -71,7 +71,7 @@ WRITE_TOOLS = CODE_TOOLS | {"write_draft"}
 FOLDER_TOOLS = set(READ_TOOLS) | {"write_draft"} | CODE_TOOLS
 # What still works in a chat that holds something from her own website (desktop.own_site).
 # Everything else could carry it off this computer or into another chat.
-PRIVATE_TOOLS = set(READ_TOOLS) | DESKTOP_TOOLS | {"use_computer", "read_attachment", "update_tasks", "calculate", "delegate", "use_skill", "system_status"} | set(ARTIFACT_TOOLS)
+PRIVATE_TOOLS = set(READ_TOOLS) | DESKTOP_TOOLS | {"use_computer", "read_attachment", "update_tasks", "calculate", "delegate", "use_skill", "system_status"} | set(ARTIFACT_SPECS)
 PRIVATE_REFUSAL = "This chat holds things from your own website, which stay on this computer, so {} is off in this chat. Give the answer here instead; for anything else the person can start a new chat."
 # A chat that has looked inside recorded traffic, or read the owner's security report
 # (security_report.py): packets show who this computer talks to, and
@@ -802,7 +802,7 @@ class AgentTeam:
         if role == "lead" and self.gpu is not None:
             tools.append({"type": "function", "function": {"name": "gpu_status", **TOOL_SPECS["gpu_status"]}})
         if role == "lead" and self.artifacts is not None and not self.read_only:
-            tools += [{"type": "function", "function": {"name": name, **ARTIFACT_SPECS[name]}} for name in ARTIFACT_TOOLS]
+            tools += [{"type": "function", "function": {"name": name, **ARTIFACT_SPECS[name]}} for name in self.artifacts.tools()]
         if self.read_only:
             tools = [tool for tool in tools if tool["function"]["name"] not in WRITE_TOOLS]
         if role == "lead" and self.desktop is not None and not self.read_only:
@@ -1060,7 +1060,8 @@ class AgentTeam:
             if size > 1500:  # almost always an answer that ran out of room part way through the call
                 if name in ARTIFACT_WRITES:
                     return json.dumps({"error": f"Your {name} call was cut off after about {size} characters, so nothing was made. "
-                                                "Make a shorter first version, then add to it with change_artifact and an empty old_text."})
+                                                + ("Send it in parts with the same title: first the bottom line, places and sources, then the events, then the rest." if name == SITREP_TOOL else
+                                                "Make a shorter first version, then add to it with change_artifact and an empty old_text.")})
                 return json.dumps({"error": f"Your {name} call was cut off after about {size} characters, so nothing was done. "
                                             "Make it smaller: change only the lines you need with edit_file, or write a long file in parts."})
             return json.dumps({"error": "Your tool arguments were not valid JSON. Nothing was done. Try again."})
@@ -1202,7 +1203,7 @@ class AgentTeam:
             return self._wireshark_capture(args, run, agent)
         if name == "wireshark_read":
             return self._wireshark_read(args, run)
-        if name in ARTIFACT_TOOLS and self.artifacts is not None:
+        if name in ARTIFACT_SPECS and self.artifacts is not None:
             result, summary, shown = self.artifacts.call(name, args, self._read_limit())
             if "text" in result:
                 self._budget(run, len(result["text"].encode("utf-8")))
@@ -1979,6 +1980,9 @@ def run_turn(team: AgentTeam, run: Run, history: list[dict[str, Any]], text: str
     run.notes = memory + "\n" + context_note(passages or [])
     run.said = "\n".join([str(item.get("content") or "") for item in history if item.get("role") == "user"] + [text])
     run.personal = any((call.get("function") or {}).get("name") not in IMPERSONAL_TOOLS for item in history for call in item.get("tool_calls") or [])
+    if team.artifacts is not None:
+        # A SITREP's links are checked against everything read in this chat, not what the model wrote.
+        team.artifacts.begin(run.said, lambda url: url in run.web_found or any(url in str(item.get("content") or "") for item in messages if item.get("role") != "assistant"))
     run.emit("started")
     try:
         user_message["content"] = files_note(team, run, files or []) + user_message["content"]

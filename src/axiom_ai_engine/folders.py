@@ -504,7 +504,7 @@ class FileTools:
 
     # ---- draft tool ----------------------------------------------------------------
     @_there_too
-    def write_draft(self, folder_id: str, name: str, content: str) -> dict[str, Any]:
+    def write_draft(self, folder_id: str, name: str, content: str | bytes) -> dict[str, Any]:
         grant, root = self._grant(folder_id, need="draft")
         if grant.id == COMPUTER_ID:
             raise FolderError("Drafts go in one of the person's own folders. Here, use write_file with a path, like Documents.")
@@ -514,8 +514,11 @@ class FileTools:
         if Path(clean).suffix.lower() in BLOCKED_DRAFT_SUFFIXES:
             raise FolderError("Drafts can't be programs or scripts. Use a document type like .md or .txt.")
         _relative_parts(clean)
-        self._refuse_envelope(str(content))
-        data = str(content).encode("utf-8")
+        if isinstance(content, bytes):  # a PDF the app itself made; a tool call only ever brings text
+            data = content
+        else:
+            self._refuse_envelope(str(content))
+            data = str(content).encode("utf-8")
         if len(data) > MAX_WRITE_BYTES:
             raise FolderError("That draft is too large.")
         drafts = resolve_inside(root, DRAFTS_FOLDER)
