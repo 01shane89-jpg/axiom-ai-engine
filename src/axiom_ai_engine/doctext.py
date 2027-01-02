@@ -1,8 +1,8 @@
-"""Plain text out of PDF and Word (.docx) files, so the file brain can search them.
+"""Plain text out of PDF, Word, Excel and PowerPoint files, so the file brain can search them.
 
 Documents are untrusted: a hostile or broken file must never hang or crash the engine. PDF text is read by
-pypdf (optional extra "documents") in a separate Python process with a time limit; .docx needs only the
-standard library (a zip of XML). The text is for searching and citing, never shown as instructions.
+pypdf (optional extra "documents") in a separate Python process with a time limit; the Office files need
+only the standard library (a zip of XML). The text is for searching and citing, never shown as instructions.
 """
 
 from __future__ import annotations
@@ -14,7 +14,12 @@ import zipfile
 from pathlib import Path
 from xml.etree import ElementTree
 
-DOC_EXTENSIONS = {".pdf", ".docx"}
+from . import office
+
+SHEET_EXTENSIONS = {".xlsx", ".xlsm"}
+OFFICE_EXTENSIONS = {".docx", ".pptx"} | SHEET_EXTENSIONS
+COPIED_EXTENSIONS = {".pptx"} | SHEET_EXTENSIONS  # from before Sam could read these, some have a text copy beside them
+DOC_EXTENSIONS = {".pdf"} | OFFICE_EXTENSIONS
 MAX_DOC_BYTES = 50 * 1024 * 1024
 MAX_TEXT_CHARS = 2_000_000
 MAX_PAGES = 600
@@ -72,8 +77,9 @@ def extract_why(path: Path) -> tuple[str | None, str]:
             return None, "unreadable"
     except OSError:
         return None, "unreadable"
-    if suffix == ".docx":
-        text = _docx(path)
+    if suffix in OFFICE_EXTENSIONS:
+        text = _docx(path) if suffix == ".docx" else office.slides(path) if suffix == ".pptx" else office.sheets(path)
+        text = text[:MAX_TEXT_CHARS] if text else None
         return text, "" if text is not None else "unreadable"
     if suffix == ".pdf":
         return _pdf(path)

@@ -12,13 +12,19 @@ Rules:
 - The engine's own data folder (chats, memory, this index) is never indexed.
 - The memory vault (an Obsidian vault, if the person set one) is indexed like a folder, and
   [[wikilinks]] in found passages are followed one hop to pull in the linked notes.
-- Only text files up to MAX_FILE_BYTES; binary files are skipped.
+- Only text files up to MAX_FILE_BYTES, and documents (doctext.py); other binary files are skipped.
+- The words in the vault's pictures are read too (picturetext.py), by the background thread only, so a
+  search never waits for it. Only the vault: an approved folder can hold years of photos. Their words have
+  an index of their own, with what read them and when: a picture that fits a question well comes along
+  after the notes, marked as read by machine, and never takes a note's place or changes how notes rank.
+- A file with its own text copy beside it (plan.xlsx and plan.xlsx.md) is left to that copy.
 - Passages are DATA. Whoever shows them to a model wraps them as untrusted content.
 - The index is a copy, never the source of truth: deleting brain.db is always safe.
 """
 
 from __future__ import annotations
 
+import math
 import os
 import re
 import sqlite3
@@ -28,9 +34,9 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
-from . import doctext
+from . import doctext, picturetext
 from .fileio import is_link_or_junction
-from .folders import SKIP_DIRS, VAULT_ID, FolderGrant, FolderRegistry
+from .folders import ONLINE_ONLY, SKIP_DIRS, VAULT_ID, FolderGrant, FolderRegistry
 
 TEXT_EXTENSIONS = {
     ".txt", ".md", ".markdown", ".rst", ".csv", ".tsv", ".json", ".jsonl", ".yaml", ".yml", ".toml", ".ini", ".cfg",
@@ -90,6 +96,10 @@ def _wanted(path: Path) -> bool:
     return path.suffix.lower() in TEXT_EXTENSIONS or path.suffix.lower() in doctext.DOC_EXTENSIONS or name.endswith(".env.example") or name in ("readme", "license", "makefile", "dockerfile")
 
 
+def _has_text_copy(path: Path, names: set[str]) -> bool:
+    return f"{path.name.lower()}.md" in names or f"{path.name.lower()}.txt" in names
+
+
 class FileIndex:
     def __init__(self, home: Path, registry: FolderRegistry, vault: Callable[[], str] | None = None) -> None:
         self.dir = home / "index"
@@ -109,6 +119,9 @@ class FileIndex:
         # the reader could open it (encrypted, 27 Dec: 26 of 42 library PDFs) isn't stuck empty for good.
         self._retried: set[tuple[str, str]] = set()
         self.progress: dict[str, dict[str, Any]] = {}
+        self._pictures: dict[str, dict[str, tuple[float, int]]] = {}  # folder id -> the pictures the last walk saw
+        self._unread: set[tuple[str, str, tuple[float, int]]] = set()  # pictures that failed: tried again after a restart
+        self._picture_reader = True  # until a first try finds this computer has none
         self.available = True
         try:
             with self._connect() as db:
@@ -117,6 +130,8 @@ class FileIndex:
                     PRAGMA journal_mode=WAL;
                     CREATE TABLE IF NOT EXISTS files (folder_id TEXT, path TEXT, mtime REAL, size INTEGER, PRIMARY KEY (folder_id, path));
                     CREATE TABLE IF NOT EXISTS folders (folder_id TEXT PRIMARY KEY, indexed_at REAL, files INTEGER, skipped INTEGER);
+                    CREATE TABLE IF NOT EXISTS pictures (folder_id TEXT, path TEXT, mtime REAL, size INTEGER, tool TEXT, version TEXT, read_at REAL,
+                        has_text INTEGER, PRIMARY KEY (folder_id, path));
                     """
                 )
                 columns = [row[1] for row in db.execute("PRAGMA table_info(passages)")]
@@ -129,6 +144,10 @@ class FileIndex:
                 db.executescript(
                     """
                     CREATE VIRTUAL TABLE IF NOT EXISTS passages USING fts5(
+                        text, folder_id UNINDEXED, path UNINDEXED, start_line UNINDEXED, end_line UNINDEXED,
+                        tokenize = 'porter unicode61 remove_diacritics 2'
+                    );
+                    CREATE VIRTUAL TABLE IF NOT EXISTS picture_passages USING fts5(
                         text, folder_id UNINDEXED, path UNINDEXED, start_line UNINDEXED, end_line UNINDEXED,
                         tokenize = 'porter unicode61 remove_diacritics 2'
                     );
@@ -191,18 +210,66 @@ class FileIndex:
             for gone in known - {grant.id for grant in grants}:
                 db.execute("DELETE FROM passages WHERE folder_id = ?", (gone,))
                 db.execute("DELETE FROM files WHERE folder_id = ?", (gone,))
+                db.execute("DELETE FROM picture_passages WHERE folder_id = ?", (gone,))
+                db.execute("DELETE FROM pictures WHERE folder_id = ?", (gone,))
                 db.execute("DELETE FROM folders WHERE folder_id = ?", (gone,))
                 self.progress.pop(gone, None)
         for grant in grants:
             if self._stop.is_set():
                 return
             self.refresh(grant)
+        for grant in grants:
+            if self._is_vault(grant):
+                self.read_pictures(grant)
+
+    def _is_vault(self, grant: FolderGrant) -> bool:
+        vault = self._vault()
+        return grant.id == VAULT_ID or bool(vault) and Path(grant.path) == Path(vault)
+
+    def read_pictures(self, grant: FolderGrant) -> int:
+        """Read the words in pictures that are new or changed, a few at a time. The reading happens outside
+        the lock, so searches and the quick re-check of the vault go on meanwhile."""
+        seen = self._pictures.get(grant.id, {})
+        with self._lock, self._connect() as db:
+            stored = {row[0]: (row[1], row[2]) for row in db.execute("SELECT path, mtime, size FROM pictures WHERE folder_id = ?", (grant.id,))}
+            for relative in set(stored) - set(seen):
+                db.execute("DELETE FROM picture_passages WHERE folder_id = ? AND path = ?", (grant.id, relative))
+                db.execute("DELETE FROM pictures WHERE folder_id = ? AND path = ?", (grant.id, relative))
+        waiting = [relative for relative, signature in seen.items()
+                   if stored.get(relative) != signature and (grant.id, relative, signature) not in self._unread]
+        done = 0
+        while waiting and self._picture_reader and not self._stop.is_set():
+            batch = waiting[:picturetext.BATCH]
+            reading = picturetext.read([Path(grant.path) / relative for relative in batch])
+            if not reading.tool:
+                self._picture_reader = False
+                break
+            with self._lock, self._connect() as db:
+                for number, text in reading.text.items():
+                    relative = batch[number]
+                    db.execute("DELETE FROM picture_passages WHERE folder_id = ? AND path = ?", (grant.id, relative))
+                    if text is None:
+                        self._unread.add((grant.id, relative, seen[relative]))
+                        db.execute("DELETE FROM pictures WHERE folder_id = ? AND path = ?", (grant.id, relative))
+                        continue
+                    db.executemany(
+                        "INSERT INTO picture_passages (text, folder_id, path, start_line, end_line) VALUES (?, ?, ?, ?, ?)",
+                        [(chunk, grant.id, relative, first, last) for first, last, chunk in split_passages(text)],
+                    )
+                    db.execute("INSERT OR REPLACE INTO pictures VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                               (grant.id, relative, *seen[relative], reading.tool, reading.version, time.time(), int(bool(text))))
+            done += len(reading.text)
+            read = {batch[number] for number in reading.text}
+            waiting = [relative for relative in waiting if relative not in read]
+        return done
 
     def refresh(self, grant: FolderGrant) -> dict[str, Any]:
         root = Path(grant.path)
         progress = self.progress.setdefault(grant.id, {"state": "indexing", "done": 0})
         progress.update(state="indexing", done=0)
         seen: dict[str, tuple[float, int]] = {}
+        pictures: dict[str, tuple[float, int]] = {}
+        in_vault = self._is_vault(grant)
         skipped = 0
         if root.is_dir() and not is_link_or_junction(root):
             for directory, folders, names in os.walk(root):
@@ -214,15 +281,25 @@ class FileIndex:
                 ]
                 if Path(directory).resolve() == self.home:
                     continue
+                lowered = {name.lower() for name in names}
                 for name in names:
                     path = Path(directory) / name
                     if grant.id == VAULT_ID and name == "Axiom Memory.md":
                         continue  # already sent in full with every message
-                    if not _wanted(path) or is_link_or_junction(path):
+                    suffix = path.suffix.lower()
+                    picture = in_vault and suffix in picturetext.PICTURE_EXTENSIONS
+                    if not (picture or _wanted(path)) or is_link_or_junction(path):
+                        continue
+                    if (picture or suffix in doctext.COPIED_EXTENSIONS) and _has_text_copy(path, lowered):
                         continue
                     try:
                         stat = path.stat()
                     except OSError:
+                        continue
+                    if picture:
+                        # A picture that is only in OneDrive's cloud waits until it is on this computer.
+                        if stat.st_size <= picturetext.MAX_PICTURE_BYTES and not getattr(stat, "st_file_attributes", 0) & ONLINE_ONLY:
+                            pictures[path.relative_to(root).as_posix()] = (stat.st_mtime, stat.st_size)
                         continue
                     if stat.st_size > (doctext.MAX_DOC_BYTES if path.suffix.lower() in doctext.DOC_EXTENSIONS else MAX_FILE_BYTES):
                         skipped += 1
@@ -233,6 +310,7 @@ class FileIndex:
                 if len(seen) >= MAX_FILES_PER_FOLDER:
                     skipped += 1
                     break
+        self._pictures[grant.id] = pictures
         with self._lock, self._connect() as db:
             stored = {row[0]: (row[1], row[2]) for row in db.execute("SELECT path, mtime, size FROM files WHERE folder_id = ?", (grant.id,))}
             for relative in set(stored) - set(seen):
@@ -295,7 +373,8 @@ class FileIndex:
 
     # ---- questions --------------------------------------------------------------------
     def search(self, text: str, folder_ids: list[str] | None = None, limit: int = 6, *, min_terms: int = 1) -> list[dict[str, Any]]:
-        """The best passages for a question, newest folder list applied (removed folders never show)."""
+        """The best passages for a question, newest folder list applied (removed folders never show).
+        Words from pictures that fit it well come after them, on top of the limit."""
         if not self.available:
             return []
         terms = query_terms(text)
@@ -330,7 +409,39 @@ class FileIndex:
             })
             if len(results) >= limit:
                 break
-        return results
+        return results + self._picture_hits(match, terms, allowed, max(1, limit // 3))
+
+    def _picture_hits(self, match: str, terms: list[str], allowed: dict[str, FolderGrant], limit: int) -> list[dict[str, Any]]:
+        """Pictures with most of the question's words in one place. One or two shared words are not enough:
+        a screenshot of a website has "check" and "laptop" in it too."""
+        need = max(min(3, len(terms)), math.ceil(len(terms) * 0.6))
+        if need < 2:
+            return []
+        marks = ",".join("?" for _ in allowed)
+        try:
+            with self._connect() as db:
+                rows = db.execute(
+                    f"SELECT p.folder_id, p.path, p.start_line, p.end_line, p.text, bm25(picture_passages), i.tool, i.read_at "
+                    f"FROM picture_passages p JOIN pictures i ON i.folder_id = p.folder_id AND i.path = p.path "
+                    f"WHERE picture_passages MATCH ? AND p.folder_id IN ({marks}) ORDER BY bm25(picture_passages) LIMIT 20",
+                    (match, *allowed),
+                ).fetchall()
+        except sqlite3.Error:
+            return []
+        results: dict[tuple[str, str], dict[str, Any]] = {}
+        for folder_id, path, first, last, passage, score, tool, read_at in rows:
+            lowered = passage.lower()
+            matched = [term for term in terms if term in lowered]
+            if len(matched) < need or (folder_id, path) in results:
+                continue
+            results[folder_id, path] = {
+                "folder_id": folder_id, "folder": allowed[folder_id].label, "path": path,
+                "lines": f"{first}-{last}", "text": passage[:900], "matched": matched, "score": round(-float(score), 2),
+                "machine_read": f"words in a picture, read by {tool} on {time.strftime('%Y-%m-%d', time.localtime(read_at))}; they can be wrong or out of order",
+            }
+            if len(results) >= limit:
+                break
+        return list(results.values())
 
     def follow_links(self, hits: list[dict[str, Any]], limit: int = 2) -> list[dict[str, Any]]:
         """Notes the found passages link to with [[Note name]] (Obsidian style), one hop.
@@ -378,6 +489,8 @@ class FileIndex:
                     folders[folder_id] = {"indexed_at": indexed_at, "files": files, "skipped": skipped}
                 for folder_id, count in db.execute("SELECT folder_id, count(*) FROM passages GROUP BY folder_id"):
                     folders.setdefault(folder_id, {})["passages"] = count
+                for folder_id, count, with_words in db.execute("SELECT folder_id, count(*), sum(has_text) FROM pictures GROUP BY folder_id"):
+                    folders.setdefault(folder_id, {})["pictures"] = {"read": count, "with_words": with_words}
         except sqlite3.Error:
             pass
         for folder_id, progress in self.progress.items():

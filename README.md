@@ -145,9 +145,13 @@ never over another file.
 
 Press **Add files** under the message box, drop files on the window, or paste them, then ask about them.
 
-- **What works:** PDF and Word (.docx) up to 50 MB, and text, Markdown, CSV and code files up to 2 MB. Up to
-  five files go with one message. Save Excel sheets as CSV and slides as PDF first.
+- **What works:** PDF, Word (.docx), Excel (.xlsx) and PowerPoint (.pptx) up to 50 MB, and text, Markdown, CSV and
+  code files up to 2 MB. Up to five files go with one message. A spreadsheet gives the values last saved in it.
 - **Not pictures or scans.** The chat model reads text only. Pictures would need a model that can see.
+- **Pictures in the vault are different.** On Windows, the words in the vault's diagrams and screenshots are read on this
+  computer with Windows' own text recognition, in the background, so a search finds them. They are marked as read by
+  machine, because small print can come out wrong, and they come after your notes, never in place of them. Photos
+  without words are left out, and so are pictures in other folders. To keep one picture out, move it out of the vault.
 - **Long files:** about 11,000 characters fit at once with the standard context size. The chat says how much was
   read. The rest is searched for the words of your question, and she can look further herself.
 - Only that chat can read the file. The app keeps a copy of its text in its data folder and never touches your
@@ -443,7 +447,7 @@ reaches the assistant's own chats or memory.
   opened. In the room the assistant reads nothing else, so she can't pass on your chats, memory or vault. Notes in the
   `room-notes` folder in the data folder are shared in every new room, and you can remove any of them
   there. You can also share test scores (never the tests), and the app's own code.
-- **Add documents** takes PDF, Word, text, CSV and code files, or drop them on the room or paste them.
+- **Add documents** takes PDF, Word, Excel, PowerPoint, text, CSV and code files, or drop them on the room or paste them.
   On the phone, tap **+** or paste. Text too long for a message goes in as a document.
   Only the text is kept, in that room, and it is checked like everything else. The assistant's model is
   small: each document says how much of it she can take in. Claude and ChatGPT get all of it.

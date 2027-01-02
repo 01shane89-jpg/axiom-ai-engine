@@ -31,6 +31,7 @@ from uuid import uuid4
 
 from . import doctext
 from .fileio import atomic_write_bytes, atomic_write_json, is_link_or_junction
+from .picturetext import PICTURE_EXTENSIONS
 from .safety import envelope_lines, wrap_untrusted
 
 MODES = ("read", "draft", "code")
@@ -312,7 +313,7 @@ class FileTools:
     def read_file(self, folder_id: str, path: str, offset: int = 0, max_bytes: int = MAX_READ_BYTES, start_line: int | None = None,
                   page: int | None = None) -> dict[str, Any]:
         """Read part of a text file: from a byte offset, or from a line number (1 = first line).
-        PDF and Word files are read as their extracted text (with [page N] lines in PDFs); page jumps to a PDF page."""
+        PDF and Office files are read as their extracted text (with [page N] lines in PDFs); page jumps to a PDF page."""
         grant, root = self._grant(folder_id)
         target = self._open(grant, root, path)
         if not target.is_file():
@@ -339,7 +340,7 @@ class FileTools:
             size = len(body)
         else:
             if page is not None:
-                raise FolderError("page is only for PDF and Word files; use start_line.")
+                raise FolderError("page is only for PDF files; use start_line.")
             opener = lambda: target.open("rb")  # noqa: E731
             size = target.stat().st_size
         offset = max(0, int(offset))
@@ -347,6 +348,8 @@ class FileTools:
         first_line: int | None = None
         with opener() as stream:
             head = stream.read(8192)
+            if not document and target.suffix.lower() in PICTURE_EXTENSIONS:
+                raise FolderError("That file is a picture. Words in the vault's pictures are found with find_passages; the picture itself can't be opened here.")
             if not document and _looks_binary(head):
                 raise FolderError("That file is binary (not text). It can't be read as text.")
             if start_line is not None:
@@ -828,7 +831,7 @@ _DOC_CACHE_LOCK = threading.Lock()
 
 
 def _document_text(target: Path) -> tuple[str | None, str]:
-    """(text, why) for a PDF or Word file (doctext.extract_why), kept for the last few files so reading on page by page doesn't re-parse."""
+    """(text, why) for a PDF or Office file (doctext.extract_why), kept for the last few files so reading on page by page doesn't re-parse."""
     stat = target.stat()
     key = (str(target), stat.st_size, int(stat.st_mtime_ns))
     with _DOC_CACHE_LOCK:

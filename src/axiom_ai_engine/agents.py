@@ -98,7 +98,7 @@ TOOL_SPECS: dict[str, dict[str, Any]] = {
         "parameters": {"type": "object", "properties": {"folder_id": _FOLDER, "path": _PATH}, "required": ["folder_id"]},
     },
     "read_file": {
-        "description": "Read a text, PDF or Word file, one part at a time. PDF and Word files come back as their text; PDFs have [page N] lines, and page jumps to a page. Big files: search first, then read from a line a little before the hit with start_line. Use next_line (or next_offset) from the result to read on.",
+        "description": "Read a text, PDF, Word, Excel or PowerPoint file, one part at a time. Documents come back as their text; PDFs have [page N] lines, and page jumps to a page. Big files: search first, then read from a line a little before the hit with start_line. Use next_line (or next_offset) from the result to read on.",
         "parameters": {"type": "object", "properties": {"folder_id": _FOLDER, "path": _PATH, "page": {"type": "integer", "description": "PDF only: page to start at (as in a search hit's [page N])."}, "start_line": {"type": "integer", "description": "Line to start at (1 = first line)."}, "offset": {"type": "integer", "description": "Byte to start at, when start_line and page are not given. Default 0."}}, "required": ["folder_id", "path"]},
     },
     "search_files": {
@@ -1851,6 +1851,7 @@ def memory_block(always: str, chat: str) -> str:
 
 
 CONTEXT_CHARS = 3600
+PICTURE_CHARS = 1300  # on top, for the words of a picture
 
 
 def context_note(passages: list[dict[str, Any]]) -> str:
@@ -1858,14 +1859,18 @@ def context_note(passages: list[dict[str, Any]]) -> str:
     if not passages:
         return ""
     lines = []
-    used = 0
-    for hit in passages:
-        linked = f", linked from {hit['linked_from']}" if hit.get("linked_from") else ""
-        piece = f"[{hit['folder']}/{hit['path']} lines {hit['lines']}{linked}]\n{hit['text']}"
-        if used + len(piece) > CONTEXT_CHARS:
-            break
-        lines.append(piece)
-        used += len(piece)
+    notes = [hit for hit in passages if not hit.get("machine_read")]
+    pictures = [hit for hit in passages if hit.get("machine_read")]  # last, so they never push out a note
+    for hits, room in ((notes, CONTEXT_CHARS), (pictures, PICTURE_CHARS)):
+        used = 0
+        for hit in hits:
+            linked = f", linked from {hit['linked_from']}" if hit.get("linked_from") else ""
+            where = f"lines {hit['lines']}{linked}" if hits is notes else hit["machine_read"]
+            piece = f"[{hit['folder']}/{hit['path']} {where}]\n{hit['text']}"
+            if used + len(piece) > room:
+                break
+            lines.append(piece)
+            used += len(piece)
     if not lines:
         return ""
     wrapped, _signals = wrap_untrusted("the file brain", "\n\n".join(lines))
