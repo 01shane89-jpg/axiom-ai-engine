@@ -168,6 +168,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--example", action="append", default=[], help="A past fix, as plain text, to give her with every task.")
     parser.add_argument("--label", default="", help="A name for this side of a comparison.")
     parser.add_argument("--sealed", action="store_true", help="Keep only pass or fail and the time for each task.")
+    parser.add_argument("--temperature", type=float, default=0.2)
+    parser.add_argument("--top-p", type=float, default=None, help="Sent only when given; otherwise the server decides.")
+    parser.add_argument("--top-k", type=int, default=None, help="Sent only when given; otherwise the server decides.")
+    parser.add_argument("--min-p", type=float, default=None, help="Sent only when given; otherwise the server decides.")
+    parser.add_argument("--presence-penalty", type=float, default=None, help="Sent only when given; otherwise the server decides.")
+    parser.add_argument("--thinking", action="store_true", help="Let the model think before each answer.")
+    parser.add_argument("--max-output", type=int, default=4096, help="Longest answer, in tokens.")
     parser.add_argument("--out", default=".")
     args = parser.parse_args(argv)
 
@@ -183,10 +190,12 @@ def main(argv: list[str] | None = None) -> int:
         tasks = [task for task in tasks if task["id"] in wanted]
     key = Path(args.key_file).read_text(encoding="utf-8").strip() if args.key_file else ""
     settings = {**DEFAULT_SETTINGS, "max_steps_per_turn": args.max_steps, "context_size": args.context,
-                "temperature": 0.2, "max_output_tokens": 4096, "memory_vault": "", "rules_note": ""}
+                "temperature": args.temperature, "max_output_tokens": args.max_output, "memory_vault": "", "rules_note": ""}
     home = Path(tempfile.mkdtemp(prefix="bench-home-"))
-    client = ChatClient(args.model_url, args.model or "local", temperature=0.2, max_tokens=4096, api_key=key,
-                        remote=not args.model_url.startswith(("http://127.", "http://localhost")))
+    sampling = {name: value for name, value in {"top_p": args.top_p, "top_k": args.top_k, "min_p": args.min_p,
+                                                 "presence_penalty": args.presence_penalty}.items() if value is not None}
+    client = ChatClient(args.model_url, args.model or "local", temperature=args.temperature, max_tokens=args.max_output, api_key=key, thinking=args.thinking,
+                        remote=not args.model_url.startswith(("http://127.", "http://localhost")), sampling=sampling)
     services = Services(home, client_factory=lambda url, model, s: client)
     rules = Path(args.rules).read_text(encoding="utf-8") if args.rules else ""
 
@@ -215,7 +224,8 @@ def main(argv: list[str] | None = None) -> int:
                "label": args.label, "sealed": args.sealed, "rules": bool(rules),
                "setup": {"engine": engine_digest(), "tasks": digest(*(json.dumps(task, sort_keys=True) for task in tasks)),
                          "rules": digest(rules) if rules else "", "context": args.context, "max_seconds": args.max_seconds,
-                         "max_steps": args.max_steps, "temperature": settings["temperature"], "max_output_tokens": settings["max_output_tokens"]},
+                         "max_steps": args.max_steps, "temperature": settings["temperature"], "max_output_tokens": settings["max_output_tokens"],
+                         **({"sampling": sampling} if sampling else {}), **({"thinking": True} if args.thinking else {})},
                "given": {"skills": [{"name": name, "digest": digest(text)} for name, text in extra["skills"]],
                          "lessons": [{"name": name, "digest": digest(text)} for name, text in extra["lessons"]],
                          "examples": [digest(text) for text in extra["examples"]]},

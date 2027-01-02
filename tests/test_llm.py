@@ -88,6 +88,25 @@ def test_thinking_is_off_by_default_and_an_empty_cut_off_answer_is_an_error():
         server.shutdown()
 
 
+def test_sampler_settings_are_sent_only_when_given():
+    server = HTTPServer(("127.0.0.1", 0), CutOffModel)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{server.server_address[1]}"
+        start = len(CutOffModel.seen)
+        with pytest.raises(LLMError):
+            ChatClient(url, max_tokens=64).chat([{"role": "user", "content": "hi"}])
+        sampling = {"top_p": 0.8, "top_k": 20, "presence_penalty": 1.5, "min_p": None, "seed": 7}
+        with pytest.raises(LLMError):
+            ChatClient(url, max_tokens=64, temperature=0.7, sampling=sampling).chat([{"role": "user", "content": "hi"}])
+        plain, tuned = CutOffModel.seen[start:start + 2]
+        assert not {"top_p", "top_k", "min_p", "presence_penalty", "seed"} & set(plain)
+        assert (tuned["temperature"], tuned["top_p"], tuned["top_k"], tuned["presence_penalty"]) == (0.7, 0.8, 20, 1.5)
+        assert "min_p" not in tuned and "seed" not in tuned  # unset and unknown settings are dropped
+    finally:
+        server.shutdown()
+
+
 def test_stream_keeps_llama_server_timings():
     from axiom_ai_engine.llm import _read_stream
     lines = [

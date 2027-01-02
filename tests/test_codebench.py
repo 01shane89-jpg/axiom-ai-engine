@@ -137,6 +137,30 @@ def test_a_result_says_exactly_what_it_was_run_with(tmp_path, repo, monkeypatch)
     assert [item["name"] for item in helped["given"]["skills"]] == ["signs"] and len(helped["given"]["examples"]) == 1
 
 
+def test_sampler_settings_are_recorded_in_the_setup(tmp_path, repo, monkeypatch):
+    made = []
+    monkeypatch.setattr("axiom_ai_engine.llm.ChatClient", lambda *a, **k: made.append(k) or Fixer())
+    plain, _ = run_main_with(tmp_path, repo)
+    tuned, _ = run_main_with(tmp_path, repo, "--temperature", "0.7", "--top-p", "0.8", "--top-k", "20", "--presence-penalty", "1.5")
+    assert "sampling" not in plain["setup"] and plain["setup"]["temperature"] == 0.2
+    assert tuned["setup"]["temperature"] == 0.7
+    assert tuned["setup"]["sampling"] == {"top_p": 0.8, "top_k": 20, "presence_penalty": 1.5}
+    assert made[0]["sampling"] == {} and made[1]["sampling"] == {"top_p": 0.8, "top_k": 20, "presence_penalty": 1.5}
+    assert made[0]["thinking"] is False and made[0]["max_tokens"] == 4096 and "thinking" not in plain["setup"]
+    thinking, _ = run_main_with(tmp_path, repo, "--thinking", "--max-output", "8192")
+    assert made[2]["thinking"] is True and made[2]["max_tokens"] == 8192
+    assert thinking["setup"]["thinking"] is True and thinking["setup"]["max_output_tokens"] == 8192
+
+
+def run_main_with(tmp_path, repo, *extra):
+    path, fix = repo
+    (tmp_path / "tasks.json").write_text(json.dumps([{"id": "add", "fix": fix, "test": "tests/add.test.mjs", "report": "2 + 3 gives -1"}]), encoding="utf-8")
+    out = tmp_path / f"out{len(list(tmp_path.glob('out*')))}"
+    out.mkdir()
+    assert codebench.main(["--repo", str(path), "--tasks", str(tmp_path / "tasks.json"), "--model-url", "http://127.0.0.1:1", "--out", str(out), *extra]) == 0
+    return json.loads(next(out.glob("codebench-*.json")).read_text(encoding="utf-8")), None
+
+
 def test_a_sealed_run_keeps_no_answer_and_no_diff(tmp_path, repo, monkeypatch):
     sealed, _ = run_main(tmp_path, repo, monkeypatch, "--sealed")
     assert sealed["sealed"] is True and sealed["passed"] == 1

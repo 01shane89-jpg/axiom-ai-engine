@@ -26,7 +26,7 @@ from typing import Any
 
 LUCK = 0.05
 NAMES = {"engine": "program", "tasks": "tasks", "rules": "rules", "context": "memory size", "max_seconds": "time limit",
-         "max_steps": "step limit", "temperature": "temperature", "max_output_tokens": "answer length", "model": "model", "model_url": "computer"}
+         "max_steps": "step limit", "temperature": "temperature", "max_output_tokens": "answer length", "sampling": "sampler settings", "thinking": "thinking", "model": "model", "model_url": "computer"}
 
 
 def chance(better: int, worse: int) -> float:
